@@ -70,9 +70,20 @@ class OfficeSettingsTests(unittest.TestCase):
         self.assertIn("Local Bank",html)
         self.assertIn("4321",html)
         self.assertNotIn("credential",html)
+        self.assertIn('<option value="0" selected>Paused</option>',html)
+        self.assertIn('<option value="1">Enabled</option>',html)
     def test_reject_full_account(self):
         with self.assertRaises(ValueError):
             office_settings.save_bank({"ABD_BANK_LAST4":"1234567890"})
+
+    def test_autosend_setting_has_valid_single_selection(self):
+        from outreach_settings import section
+        paused = section({})
+        enabled = section({"OUTREACH_AUTOSEND_ENABLED": "1"})
+        self.assertIn('<option value="0" selected>Paused</option>', paused)
+        self.assertIn('<option value="1">Enabled</option>', paused)
+        self.assertIn('<option value="0">Paused</option>', enabled)
+        self.assertIn('<option value="1" selected>Enabled</option>', enabled)
 
     def test_shop_handler_exposes_settings(self):
         self.assertTrue(hasattr(desk.Handler,"do_GET"))
