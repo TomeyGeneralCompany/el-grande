@@ -9,7 +9,6 @@ cover the guarantees that must never silently break:
 
 Offline: no network, no SMTP, temp DB only. Run: python tests/test_send_safety.py
 """
-import hashlib
 import json
 import os
 import smtplib
@@ -22,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.logbook import setup_logging          # noqa: E402
 setup_logging("test-send-safety")
+from enrichment import llm_writer               # noqa: E402
 
 passed = 0
 
@@ -33,30 +33,35 @@ def check(name, cond, detail=""):
     print(f"  ok: {name}")
 
 
+_SOURCE = ("Baker Roofing provides residential roof repair and roof replacement. "
+           "The company serves homes throughout Manistee County and operates a local crew. "
+           "Services include storm repair, roof inspections, shingle replacement, and gutters. "
+           "The company works on historic homes and new construction projects. "
+           "Business inquiries are handled through its website.")
+
+
+def _source_text():
+    return _SOURCE
+
+
 def emails_json(name="Baker Roofing"):
-    source = "Baker Roofing provides residential roof repair and roof replacement."
+    lead = {"place_key": "k1", "name": name, "category": "Roofer",
+            "fit_reason": "Roofing contractor", "website": "http://x.com"}
+    research = llm_writer._make_research(lead, _SOURCE)
     sections = {
         "greeting": f"Hello {name} team,",
         "thanks": "Thank you for taking the time to read this note.",
         "business_intro": ("All by Devoll offers low-cost cleanouts, scheduled trash pickup, "
                            "scrap metal collection, construction debris removal, and vehicle "
                            "service and maintenance."),
-        "tailored_benefit": ("For roofing crews, scheduled trash pickup can give you a lower-cost "
-                             "option to clear routine packaging and job-site waste."),
+        "tailored_benefit": ("For roofing contractors, scheduled trash pickup, scrap metal "
+                             "collection, construction debris removal, and vehicle maintenance "
+                             "can support cleanup and keep work vehicles ready for jobs."),
         "invitation": ("Contact us for more information, or reply with any questions about "
                        "service options."),
     }
-    research = {
-        "business_summary": source,
-        "facts": [{"claim": "The company provides roof repair and replacement.",
-                   "quote": source}],
-        "service_matches": [{"service_id": "routine_trash",
-                             "reason": "Roofing crews may have routine packaging and job-site waste."}],
-        "source_digest": hashlib.sha256(source.encode("utf-8")).hexdigest(),
-        "source_url": "https://example.test",
-    }
     return json.dumps({
-        "version": 2, "review_status": "pending", "business_research": research,
+        "version": 3, "business_research": research,
         "gate_checklist": {
             "evidence_quotes_verified": True,
             "all_three_emails_have_greeting": True,
@@ -68,15 +73,18 @@ def emails_json(name="Baker Roofing"):
         },
         "gates_passed": True,
         "steps": [{"subject": "a local service question",
-                   "body": "\\n\\n".join(sections[key] for key in
+                   "body": "\n\n".join(sections[key] for key in
                        ("thanks", "business_intro", "tailored_benefit", "invitation")),
-                   "sections": sections, "service_id": "routine_trash"} for _ in range(3)],
+                   "sections": sections, "service_id": research["service_matches"][0]["service_id"]}
+                  for _ in range(3)],
     })
 
 
-def save_approved_test_emails(conn, key, now):
+def save_gated_test_emails(conn, key, now):
+    conn.execute("UPDATE leads SET website_text=?,fit_reason='Roofing contractor' WHERE place_key=?",
+                 (_SOURCE, key))
+    conn.commit()
     store.save_llm_emails(conn, key, emails_json(), now)
-    store.set_email_review_status(conn, key, "approved", now)
 
 
 _db_counter = [0]
@@ -125,7 +133,7 @@ with patch.dict(config.SEQUENCE, {"dry_run": False}), \
 
 # ------------------------------------------- 2. dry run mutates nothing ----
 conn, path, now = fresh_db()
-save_approved_test_emails(conn, "k1", now)
+save_gated_test_emails(conn, "k1", now)
 before = conn.execute("SELECT current_step, status, next_send_at "
                       "FROM outreach_sequences WHERE place_key='k1'").fetchone()
 row = store.due_sequences(conn, now)[0]
@@ -136,6 +144,18 @@ check("dry run reports 'dry_run'", result == "dry_run", result)
 check("dry run does NOT advance the step or change state",
       before == after, f"{before} -> {after}")
 check("dry run leaves the lead still due", len(store.due_sequences(conn, now)) == 1)
+conn.execute("UPDATE leads SET qualify_status='qualified',location_verified=1 WHERE place_key='k1'")
+conn.execute("DELETE FROM outreach_sequences WHERE place_key='k1'")
+conn.commit()
+eligible = store.leads_ready_for_outreach(conn)
+check("controller-passed sequence enters the automatic queue without approval",
+      len(eligible) == 1 and eligible[0]["email_gate_status"] == "passed")
+from storage.gate_store import save_website_text
+save_website_text(conn, "k1", _SOURCE + " The company now offers appliance repair.")
+check("changed website source revokes the previous controller pass",
+      store.lead_row(conn, "k1")["email_gate_status"] == "blocked")
+check("changed source returns the lead to the controller writing queue",
+      len(store.leads_missing_emails_copy(conn)) == 1)
 
 # ------------------------------- 3. no generated copy -> skip, don't send ----
 conn2, path2, now2 = fresh_db()          # no llm_emails saved
@@ -149,7 +169,7 @@ check("...and the sequence stays active for a later backfill",
                     ).fetchone()[0] == "active")
 
 # --------------------------- 4. our network failure must not burn a lead ----
-save_approved_test_emails(conn2, "k1", now2)
+save_gated_test_emails(conn2, "k1", now2)
 row2 = store.due_sequences(conn2, now2)[0]
 with patch("sequencer.mailer.smtplib.SMTP",
            side_effect=socket.gaierror(11001, "getaddrinfo failed")), \
@@ -175,7 +195,7 @@ check("...and the sequence is stopped",
 
 # ------------------------------------- 5. suppression is always enforced ----
 conn3, path3, now3 = fresh_db()
-save_approved_test_emails(conn3, "k1", now3)
+save_gated_test_emails(conn3, "k1", now3)
 store.add_suppression(conn3, "a@x.com", "unsubscribe_reply", now3)
 row3 = store.due_sequences(conn3, now3)[0]
 with patch("sequencer.mailer.smtplib.SMTP") as smtp:
@@ -185,19 +205,28 @@ check("...and SMTP was never opened for it", not smtp.called)
 
 # --------------------------------------- 6. rendering never leaks/breaks ----
 from sequencer import templates                       # noqa: E402
-subj, text, html = templates.render_email("dental", 0, {"llm_emails": emails_json(), "email_review_status": "approved"})
+render_lead = {"llm_emails": emails_json(), "email_gate_status": "passed",
+               "website_text": _source_text(), "name": "Baker Roofing",
+               "category": "Roofer", "fit_reason": "Roofing contractor",
+               "website": "http://x.com"}
+subj, text, html = templates.render_email("dental", 0, render_lead)
 check("render uses the Qwen greeting and content without link placeholders",
       text.startswith("Hello Baker Roofing team,") and "[BOOK_LINK]" not in text)
 check("footer carries an opt-out", "UNSUBSCRIBE" in text.upper())
 check("no unfilled template braces", "{" not in html.split("<body")[1])
 evil_data = json.loads(emails_json())
-evil_data["steps"][0]["body"] += "\\n\\nNice <script>alert(1)</script> work in Dallas."
+evil_data["steps"][0]["sections"]["invitation"] = (
+    "Contact us for more information, or reply with any questions about "
+    "<script>alert(x)</script> service options.")
+evil_data["steps"][0]["body"] = "\n\n".join(
+    evil_data["steps"][0]["sections"][key] for key in
+    ("thanks", "business_intro", "tailored_benefit", "invitation"))
 evil = json.dumps(evil_data)
-_, _, ehtml = templates.render_email("dental", 0, {"llm_emails": evil, "email_review_status": "approved"})
+_, _, ehtml = templates.render_email("dental", 0, {**render_lead, "llm_emails": evil})
 check("injected markup is escaped in HTML",
       "<script>alert" not in ehtml and "&lt;script&gt;" in ehtml)
-check("unreviewed Qwen preview cannot render into a sendable message",
-      templates.render_email("dental", 0, {"llm_emails": emails_json(), "email_review_status": "pending"}) is None)
+check("a controller-passed sequence renders without a human approval flag",
+      templates.render_email("dental", 0, render_lead) is not None)
 check("lead with no copy renders None (caller must skip)",
       templates.render_email("dental", 0, {}) is None)
 
