@@ -39,6 +39,7 @@ import bank_ledger
 import bank_ui
 import bank_connect
 import invoice_pdf
+import controller_client
 import urllib.error
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -52,8 +53,6 @@ IMAP_PASSWORD = os.getenv("ABD_IMAP_APP_PASSWORD", "")
 IMAP_HOST = os.getenv("ABD_IMAP_HOST", "imap.gmail.com")
 IMAP_FOLDER = os.getenv("ABD_IMAP_FOLDER", "INBOX")
 POLL_SECONDS = max(30, int(os.getenv("ABD_POLL_SECONDS", "120")))
-OLLAMA_URL = os.getenv("ABD_OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
-OLLAMA_MODEL = os.getenv("ABD_OLLAMA_MODEL", "qwen3:4b")
 estimate_lock = threading.Lock()
 estimate_ticket = None
 CENT = Decimal("0.01")
@@ -380,18 +379,18 @@ def suggest(ticket_id):
             "Do not make up parts costs, part numbers, or customer prices. "
             "For scrap/trash jobs, describe collection/loading time rather than repair steps.\n"
             "CUSTOMER REQUEST:\n"+json.dumps({k:row[k] for k in FIELDS},ensure_ascii=True))
-    req=urllib.request.Request(OLLAMA_URL,data=json.dumps({
-        "model":OLLAMA_MODEL,"prompt":prompt,"stream":False,"format":"json",
-        "options":{"num_predict":850}
-    }).encode(),headers={"Content-Type":"application/json"},method="POST")
-    with urllib.request.urlopen(req,timeout=180) as response:
-        response_text=json.load(response).get("response","").strip()
-    if not response_text:raise ValueError("AI returned no diagnostic notes")
-    try:
-        out=json.loads(response_text)
-    except json.JSONDecodeError:
-        out={"raw_unstructured_output":response_text[:6000]}
-    if not isinstance(out,dict):out={"raw_unstructured_output":response_text[:6000]}
+    out=controller_client.complete_json(
+        service="el_grande", operation="internal_diagnostic_estimate",
+        system_prompt=prompt,
+        source_text=json.dumps({k:row[k] for k in FIELDS},ensure_ascii=True),
+        max_output_tokens=850,
+        output_schema={"type":"object","properties":{
+            "labor_hours_min":{"type":"number","minimum":0,"maximum":24},
+            "labor_hours_max":{"type":"number","minimum":0,"maximum":24},
+            "diagnostic_steps":{"type":"array","items":{"type":"string","minLength":1,"maxLength":180}},
+            "parts_to_check":{"type":"array","items":{"type":"string","minLength":1,"maxLength":120}},
+            "uncertainties":{"type":"array","items":{"type":"string","minLength":1,"maxLength":300}},
+        },"required":["labor_hours_min","labor_hours_max","diagnostic_steps","parts_to_check","uncertainties"],"additionalProperties":False})
     notes=["INTERNAL PRELIMINARY ESTIMATE — OPERATOR MUST INSPECT AND CONFIRM"]
     lo=hi=None
     try:
@@ -421,8 +420,6 @@ def suggest(ticket_id):
             notes.append("SUPPLIER CATALOGUE CANDIDATES (fitment NOT verified):")
             for part in found[:15]:
                 notes.append(f'{part["supplier"]} / {part["sku"]}: {part["description"]}; cost ${part["unit_cost"]}; checked {part["checked_at"]}; availability {part["availability"]}')
-    if "raw_unstructured_output" in out:
-        notes.append("Unstructured AI response (no automatic hours): "+str(out["raw_unstructured_output"])[:5000])
     msg="\n".join(notes)[:10000]
     with closing(db()) as con, con:
         con.execute("BEGIN IMMEDIATE")

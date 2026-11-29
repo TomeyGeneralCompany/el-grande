@@ -1,6 +1,6 @@
-# El Grande 0.14.0 installer
+# El Grande installer
 
-Run `bash packaging/build-deb.sh` to build `artifacts/el-grande_0.14.0_all.deb`. The package installs the Python job desk and one systemd user service. It requires Python 3.10 or later, Tk for launcher messages, and ReportLab for PDF invoices. Run `bash packaging/smoke-standalone.sh` to exercise the extracted package.
+Run `bash packaging/build-deb.sh` to build a Debian package. It installs the Python job desk and the local Qwen controller as two systemd user services. The launcher generates a 384-bit shared token in the user's mode-600 environment file. It requires Python 3.10 or later, Tk for launcher messages, ReportLab for PDF invoices, and a local Ollama installation with `qwen3:4b` available for inference. Run `bash packaging/smoke-standalone.sh` to exercise the extracted package.
 
 ## Existing installations
 

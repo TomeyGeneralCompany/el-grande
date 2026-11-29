@@ -1,0 +1,173 @@
+---
+title: "Email campaigns"
+description: "Build a multi-step email sequence, add leads, launch it, and see how sending, replies, bounces and unsubscribes are handled."
+icon: "send"
+---
+
+An email campaign sends a sequence of emails to a list of leads from your connected mailboxes. It sends slowly and inside working hours, and it stops for a lead as soon as that person replies, bounces or unsubscribes. You find campaigns under **Email → Campaigns**, on a page titled **Send campaigns**.
+
+<Frame caption="Summary figures on top, then one row per campaign with its status.">
+  <img src="/assets/screenshots/app/email-campaigns.png" alt="The Send campaigns page with summary figures and a list of campaigns showing status, leads, sent, replies and last send" />
+</Frame>
+
+<Info>
+Before you start, [connect Google Workspace and add at least one mailbox](/email/connect). A campaign cannot launch without a connected mailbox.
+</Info>
+
+## Create a campaign
+
+Click **Create campaign**. The wizard has four steps, shown on the left: **Campaign details**, **Add leads**, **Build sequence** and **Review & launch**.
+
+<Frame caption="Step 1 of 4. The steps are listed on the left with a running summary below them.">
+  <img src="/assets/screenshots/app/email-campaign-new.png" alt="The Create a send campaign wizard on step 1 of 4, Campaign details, asking for a campaign name" />
+</Frame>
+
+<Steps>
+  <Step title="Name it">
+    Enter a **Campaign name**, an internal name such as "Q3 Enterprise Outbound". A draft is saved when you continue. Going back edits the same draft instead of creating another.
+  </Step>
+  <Step title="Add leads">
+    Choose **Add from People** to reuse contacts already in your lead database (people already in the campaign are skipped), or **Upload CSV or XLSX**. For a file, you review a column mapping before anything is imported. See [Import leads](/leads/import) for the file format. Email is required.
+
+    After an import you see a summary: rows, imported, duplicate, suppressed and failed. Suppressed means the address is on the suppression list, so it is never imported into the campaign.
+  </Step>
+  <Step title="Build the sequence">
+    Write each email, set the waits between them, and preview it. Details below.
+  </Step>
+  <Step title="Review and launch">
+    The review shows the lead count, the number of steps and how many mailboxes are connected. Click **Launch campaign**, or **Save as draft** to come back later.
+  </Step>
+</Steps>
+
+**Launch campaign** is disabled until the campaign has a connected mailbox to send from, a complete sequence and at least one lead. You can also launch a draft from the campaign page.
+
+## Build the sequence
+
+The sequence editor lists each email as **Email step 1**, **Email step 2** and so on. Select a step to edit its **Subject** and **Email body**.
+
+- Step 1 is the **Initial email**. It needs a subject.
+- Click **Add follow-up** for more steps. Each follow-up has a **Wait** field: the number of days after the previous step it sends. New follow-ups default to 3 days, and the minimum is 1.
+- Every step needs a body. **Save** is blocked with a message if one is empty.
+- Click **Preview** on a step to see it rendered for a real lead and a real mailbox.
+
+### Threading
+
+Leave a follow-up's **Subject** blank ("Leave blank to continue the same thread") and it is sent as a reply in the same thread, with `Re:` added to the earlier subject. If you write a subject, that step is sent as a new, separate email.
+
+### Merge fields
+
+Click **Insert field** above the body to pick from a searchable list of fields. Fields look like `{{firstName}}`.
+
+The list always starts with the standard fields: **First name**, **Last name**, **Full name**, **Company**, **Job title**, **Email** and **Company domain**, even if none of the campaign's leads has them yet. After them comes every other column of the campaign's leads, so every column of an uploaded file appears. A column the importer does not recognise is turned into a camelCase key, so "Product Name" becomes `{{productName}}`. Matching ignores upper and lower case.
+
+Under each field the list shows how many leads are missing it, for example "Missing for 3 of 10".
+
+#### Fallback text
+
+Not every lead has every value. Write a field as `{{firstName|there}}` and a lead with no first name gets "there" instead:
+
+- A lead named Asha: "Hi Asha,"
+- A lead with no first name: "Hi there,"
+
+When you choose a field from **Insert field**, a second step asks for **Fallback if missing (optional)** and inserts the field with it. First name suggests "there". Leave it empty to insert the field without a fallback. You can also type or edit the fallback in the text yourself; it cannot contain `{`, `}` or a line break.
+
+<Warning>
+A merge field with no value and no fallback does not fail and is not left as text. It is replaced with an empty string, which can leave "Hi ," in the email. **Preview** lists the fields that are empty for the chosen lead, and the ones that use their fallback, so check several leads before you launch.
+</Warning>
+
+### Variants and signature
+
+- `{A|B|C}` picks one option at random for each email, so emails to different leads are not identical. A merge field's fallback, such as `{{firstName|there}}`, is not a variant: it is never picked at random.
+- Click **Signature** to insert `%signature%`, which is replaced with the sending mailbox's [signature](/email/connect). With no placeholder, the signature is appended.
+
+Every email also gets an unsubscribe link at the bottom, which you do not need to add yourself.
+
+## How sending works
+
+Sending is deliberately slow and spread out.
+
+- **Each campaign sends from its own mailboxes.** By default that is every connected mailbox in your organization; you can narrow it on the campaign's [Mailboxes tab](#choose-the-sending-mailboxes). New leads are shared across the campaign's mailboxes in turn, and a lead then stays with the mailbox that sent its first email, so follow-ups come from the same address.
+- **A queue is built once a day.** Each mailbox's queue for the day is filled first with follow-ups that are due (most overdue first), then with new leads, up to its daily limit. The daily counters also reset at that point.
+- **Then emails go out one at a time.** About once a minute, each mailbox with queued leads sends one email, if it is outside its random gap (18 to 24 minutes by default) and inside its [sending hours](/email/connect).
+- **Limits come from your rules.** Daily limits, gaps and hours are set in [Sending rules](/workspace/sending-rules).
+
+<Note>
+Because the queue is built once a day, a campaign launched mid-day may not send until the next build. The build runs from a scheduled job inside the app, at the start of your organization's day (Settings, Organization, Defaults: Time zone and New day starts at).
+</Note>
+
+A step is sent at most once per lead. If sending fails, the email is marked **Failed** instead of being retried automatically, and the campaign's analytics show it under **Failed sends** with a hint to check the mailbox.
+
+## Choose the sending mailboxes
+
+Open a campaign and go to the **Mailboxes** tab to see the email accounts it sends from. Use it to keep campaigns apart, for example one campaign from your sales team's mailboxes and another from a second team's.
+
+The table shows, for each mailbox:
+
+- **Sender email**: the display name and address recipients see.
+- **Signature**: **View** opens the mailbox's [signature](/email/connect), **Add** creates one.
+- **Active campaigns**: how many active campaigns use this mailbox. "(shared)" means another campaign sends from it too; hover to see which.
+- **Daily limit**: emails sent today against the mailbox's own limit.
+
+The footer adds up the daily limits, which is the most this campaign can send in a day if no other campaign shares its mailboxes.
+
+- A new campaign uses **all connected mailboxes**, including any you add later.
+- Click **+ Add email accounts** to pick mailboxes. Once you choose, the campaign uses only the chosen ones, and a mailbox added to the organization later is not included.
+- Click **×** on a row to remove a mailbox from this campaign. A campaign must keep at least one, so the last one cannot be removed.
+- Click **Use all mailboxes** to go back to every connected mailbox.
+
+Changes save straight away. They affect new leads from the next daily queue build. A lead that has already been emailed keeps its mailbox, so its follow-ups still go out from the same address even if you remove that mailbox from the campaign. Removing a mailbox from the organization also removes it from every campaign.
+
+When two campaigns share a mailbox, they share its daily limit too. Leads from both are queued in the order they were added.
+
+## Start, pause and resume
+
+The campaign page header shows its status: **Draft**, **Active**, **Paused** or **Completed**.
+
+- **Pause** stops further sends right away, including emails already queued for the day.
+- **Resume** (on a paused campaign) starts it again.
+- Campaigns can be deleted from the list.
+
+Pausing does not change leads' positions. They continue from the step they were on.
+
+## What stops a lead's sequence
+
+A lead leaves the sequence, and nothing more is sent to them, when:
+
+- **They reply.** When a reply from a lead arrives, the lead becomes **Replied**, their queued emails are removed, and the reply goes to [Action required](/crm/action-required). This applies to a reply on any channel, so an answer on LinkedIn also stops their email follow-ups. Reply detection needs the Gmail Pub/Sub topic described in [Connect email](/email/connect).
+- **Their email bounces.** AgentSDR reads delivery failure reports in your mailbox, marks the lead **Bounced**, and adds the address to the suppression list. A temporary "delay" notice does not suppress anyone, because delivery may still succeed.
+- **They unsubscribe.** Every email has an **Unsubscribe** link and a one-click unsubscribe header, so Gmail and Outlook can show their own button. Either way the address is added to the suppression list and the lead becomes **Suppressed**.
+- **They are marked Do Not Contact** anywhere in your workspace. This is checked again right before each send.
+- **The sequence ends.** After the last step the lead becomes **Completed**.
+
+A suppressed address is never mailed again from any campaign in your organization.
+
+## Track results
+
+Open a campaign for three tabs.
+
+- **Analytics**: leads, contacted, emails sent, replied, bounced and failed sends, where leads stand, send activity over time and sends by step. Replies are counted for the campaign as a whole, not per step.
+- **Leads**: filter by **Pending**, **In sequence**, **Replied**, **Completed**, **Bounced** or **Suppressed**, search by name, email or company, and import more leads.
+- **Sequence**: edit the steps. Changing a sequence on a live campaign affects the steps that have not yet sent.
+
+The cards above the tabs show follow-ups due today, new leads reached today and when the next email is due.
+
+<Frame caption="Inside a campaign: the cards above the tabs, then the Analytics tab.">
+  <img src="/assets/screenshots/app/email-campaign-detail.png" alt="A draft campaign page with the Analytics, Leads and Sequence tabs, summary cards, a Where leads stand chart and a Send activity chart" />
+</Frame>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Connect email" icon="mail" href="/email/connect">
+    Mailboxes, signatures, sending hours.
+  </Card>
+  <Card title="Inbox" icon="inbox" href="/email/inbox">
+    Read and answer replies.
+  </Card>
+  <Card title="Sending rules" icon="settings" href="/workspace/sending-rules">
+    Daily limits and gaps.
+  </Card>
+  <Card title="Responsible use" icon="shield-check" href="/responsible-use">
+    Compliance and deliverability.
+  </Card>
+</CardGroup>

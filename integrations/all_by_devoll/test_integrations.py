@@ -53,15 +53,13 @@ class SupplierTests(unittest.TestCase):
     app.import_parts(CSV.replace("in_stock","out_of_stock"),"test")
     with self.assertRaises(ValueError):app.save_part(self.id,"DemoSupplier","ST-123","1")
  def test_local_qwen_structured_estimate_is_internal(self):
-    import io
-    import json
     self.assertEqual(app.import_parts(CSV,"authorized vendor sample"),2)
-    response=json.dumps({"response":json.dumps({
+    response={
          "labor_hours_min":1.5,"labor_hours_max":2.5,
          "diagnostic_steps":["Check charging voltage"],
          "parts_to_check":["Starter assembly"],
-         "uncertainties":["Confirm engine specification"]})}).encode()
-    with patch.object(app.urllib.request,"urlopen",return_value=io.BytesIO(response)):
+         "uncertainties":["Confirm engine specification"]}
+    with patch.object(app.controller_client,"complete_json",return_value=response):
         app.suggest(self.id)
     with app.db() as con:
         row=con.execute("SELECT * FROM tickets WHERE id=?",(self.id,)).fetchone()
