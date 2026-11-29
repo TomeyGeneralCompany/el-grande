@@ -1,9 +1,9 @@
 """
-Email rendering for a stage-gated Qwen sequence.
+Email rendering for a controller-released Qwen sequence.
 
-The stored sequence contains research-backed sections and a gate checklist.
-Rendering requires both a valid gated draft and an explicit approved review
-status. Anything pending, rejected, malformed, or legacy is unrenderable.
+The stored sequence contains deterministic website evidence, controller
+assessment, and a gate checklist. Every send revalidates that full packet;
+there is no manual per-message approval state.
 """
 
 import html as html_lib
@@ -38,7 +38,7 @@ def _load(lead: dict) -> dict | None:
                     "all_three_have_researched_service_benefit",
                     "all_three_invite_contact",
                     "all_paragraphs_passed_sequential_gate")
-        if data.get("version") != 2 or data.get("gates_passed") is not True:
+        if data.get("version") != 3 or data.get("gates_passed") is not True:
             return None
         if not all(checklist.get(name) is True for name in required):
             return None
@@ -51,6 +51,11 @@ def _load(lead: dict) -> dict | None:
             or any(section not in step["sections"] for section in required_sections)
             for step in steps
         ):
+            return None
+        if lead.get("email_gate_status") != "passed":
+            return None
+        from enrichment.llm_writer import validate_saved_draft
+        if not validate_saved_draft(lead, data, lead.get("website_text") or ""):
             return None
         return data
     except (json.JSONDecodeError, AttributeError, TypeError):
@@ -66,7 +71,7 @@ def render_email(service_fit, step: int, lead: dict):
     """(subject, text_body, html_body) for one step — or None if this lead
     has no generated sequence yet (caller skips, never substitutes copy)."""
     data = _load(lead)
-    if data is None or lead.get("email_review_status") != "approved":
+    if data is None:
         return None
     step_data = data["steps"][min(step, 2)]
 
