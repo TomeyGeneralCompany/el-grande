@@ -129,14 +129,14 @@ def test_proposal():
                 "website_text": harvested.page_text}
         research = llm_writer._make_research(lead, harvested.page_text)
         if research is None:
-            return jsonify({"error": "The site did not provide enough readable evidence for the controller to assess. Nothing was sent."}), 422
+            return jsonify({"error": "The site text was captured, but the controller could not build a research packet. Check the configured service catalog."}), 422
         draft = llm_writer.compose_emails(lead, harvested.page_text)
         if not draft:
-            return jsonify({"error": "The controller found possible service fits, but Qwen did not pass a required paragraph gate. Nothing was sent."}), 422
+            return jsonify({"error": "Qwen's draft failed a paragraph gate before delivery. Open the outreach terminal to see the failed section and retry."}), 422
         lead.update({"llm_emails": draft, "email_gate_status": "passed"})
         rendered = templates.render_email("test", 0, lead)
         if rendered is None:
-            return jsonify({"error": "The full sequence failed controller revalidation. Nothing was sent."}), 422
+            return jsonify({"error": "The saved sequence failed controller revalidation before delivery. Review the controller gates and retry."}), 422
         subject, body, html_body = rendered
         sent = mailer.send_email(TEST_SEND_ADDRESS, subject, body,
                                  dry_run=False, html_body=html_body)
