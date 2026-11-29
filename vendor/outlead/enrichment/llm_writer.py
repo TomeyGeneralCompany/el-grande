@@ -35,7 +35,38 @@ def _words(value: str) -> list[str]:
 
 
 def _source_lines(text: str) -> list[str]:
-    return [_clean(s) for s in re.split(r"(?<=[.!?])\s+|\n+", text or "") if len(_clean(s)) >= 20]
+    """Split normalized visible text into bounded, exact source excerpts.
+
+    The harvester removes HTML layout and joins visible text with spaces, so
+    one readable page may arrive as a single multi-thousand-character line.
+    Split on sentence boundaries first, then on word boundaries; never discard
+    a page just because its extracted text has no punctuation.
+    """
+    normalized = _clean(text)
+    if not normalized:
+        return []
+    chunks = []
+    for sentence in re.split(r"(?<=[.!?])\s+", normalized):
+        current = ""
+        for word in sentence.split():
+            # A URL, identifier, or unusually long token should not prevent
+            # progress through the rest of the source text.
+            if len(word) > 300:
+                if current:
+                    chunks.append(current)
+                    current = ""
+                chunks.extend(word[offset:offset + 300]
+                              for offset in range(0, len(word), 300))
+                continue
+            candidate = f"{current} {word}".strip()
+            if len(candidate) > 300 and current:
+                chunks.append(current)
+                current = word
+            else:
+                current = candidate
+        if current:
+            chunks.append(current)
+    return chunks
 
 
 def _service_catalog() -> dict:
@@ -163,17 +194,15 @@ def _validate_research(data: dict, source_text: str, lead: dict | None = None) -
 def _make_research(lead: dict, site_text: str) -> dict | None:
     """Controller-only extraction and service-fit assessment; no model call."""
     catalog = _service_catalog()
-    if not site_text or len(site_text.strip()) < LLM["min_site_chars"] or not catalog:
+    if not site_text or not site_text.strip() or not catalog:
         return None
 
     quotes = []
     for line in _source_lines(site_text):
-        if 20 <= len(line) <= 350 and line not in quotes:
+        if line not in quotes:
             quotes.append(line)
         if len(quotes) == 5:
             break
-    if not quotes:
-        return None
     facts = [{"claim": "The public website contains this verified statement: " + quote[:130],
               "quote": quote} for quote in quotes]
 
@@ -219,6 +248,16 @@ def _make_research(lead: dict, site_text: str) -> dict | None:
                 service_matches.append({
                     "service_id": service_id,
                     "reason": fallback_reasons[service_id],
+                })
+        if not service_matches:
+            for service_id, description in list(catalog.items())[:3]:
+                service_matches.append({
+                    "service_id": service_id,
+                    "reason": (
+                        f"The website identifies {category}. If {description} "
+                        "would be useful, this is a possible option; no current "
+                        "need is assumed."
+                    ),
                 })
     return {
         "assessment_version": "rules-v1",
