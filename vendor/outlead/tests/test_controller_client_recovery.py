@@ -37,13 +37,13 @@ class ControllerClientRecoveryTests(unittest.TestCase):
         }).encode())
         transient = URLError(ConnectionRefusedError("connection refused"))
         with patch.object(controller_client.urllib.request, "urlopen",
-                          side_effect=[transient, response]) as request, \\
-             patch.object(controller_client.time, "sleep") as sleep:
-            result = controller_client.complete_json(
-                service="outlead", operation="write_outreach_tailored_benefit",
-                system_prompt="Write one paragraph", source_text="bounded facts",
-                output_schema={"type": "object"}, task_id="test:stable-id",
-            )
+                          side_effect=[transient, response]) as request:
+            with patch.object(controller_client.time, "sleep") as sleep:
+                result = controller_client.complete_json(
+                    service="outlead", operation="write_outreach_tailored_benefit",
+                    system_prompt="Write one paragraph", source_text="bounded facts",
+                    output_schema={"type": "object"}, task_id="test:stable-id",
+                )
 
         self.assertEqual(result, {"text": "paragraph"})
         self.assertEqual(request.call_count, 2)
