@@ -2,8 +2,12 @@
 import html
 import json
 
-from flask import Blueprint, Response
+from flask import Blueprint, Response, jsonify, request
 
+from config import TEST_SEND_ADDRESS
+from enrichment import llm_writer
+from enrichment.harvester import harvest_site
+from sequencer import mailer, templates
 from storage import store
 
 bp = Blueprint("prospects", __name__)
@@ -92,6 +96,55 @@ def _draft_card(row):
             "</p><ul>"+evidence+"</ul>"+ "".join(steps_html)+"</article>")
 
 
+
+@bp.route("/api/prospects/test-proposal", methods=["POST"])
+def test_proposal():
+    """Send a controller-passed proposal based on one website to the fixed test inbox."""
+    data = request.get_json(force=True, silent=True) or {}
+    website = str(data.get("website") or "").strip()
+    category = str(data.get("category") or "local business").strip()[:120]
+    if not website.startswith(("https://", "http://")):
+        return jsonify({"error": "Enter a website beginning with https:// or http://."}), 400
+    if not TEST_SEND_ADDRESS:
+        return jsonify({"error": "Set your test recipient or sending mailbox in Email outreach settings first."}), 400
+
+    from urllib.parse import urlsplit
+    from ipaddress import ip_address
+    parsed = urlsplit(website)
+    if not parsed.hostname or parsed.username or parsed.password:
+        return jsonify({"error": "Enter a public business website URL."}), 400
+    try:
+        if not ip_address(parsed.hostname).is_global:
+            return jsonify({"error": "The test website must use a public address."}), 400
+    except ValueError:
+        pass
+
+    name = str(data.get("name") or parsed.hostname.removeprefix("www.")).strip()[:160]
+    try:
+        harvested = harvest_site("qwen-proposal-test", website)
+        if not harvested.page_text:
+            return jsonify({"error": "Could not read usable text from that website."}), 422
+        lead = {"place_key": "qwen-proposal-test", "name": name,
+                "category": category, "fit_reason": "", "website": website,
+                "website_text": harvested.page_text}
+        draft = llm_writer.compose_emails(lead, harvested.page_text)
+        if not draft:
+            return jsonify({"error": "Controller blocked the proposal: no supported service fit or a paragraph failed its gate. Nothing was sent."}), 422
+        lead.update({"llm_emails": draft, "email_gate_status": "passed"})
+        rendered = templates.render_email("test", 0, lead)
+        if rendered is None:
+            return jsonify({"error": "The full sequence failed controller revalidation. Nothing was sent."}), 422
+        subject, body, html_body = rendered
+        sent = mailer.send_email(TEST_SEND_ADDRESS, subject, body,
+                                 dry_run=False, html_body=html_body)
+        if sent.status != "sent":
+            return jsonify({"error": sent.error or "SMTP did not send the test."}), 502
+        return jsonify({"ok": True, "message": f"Proposal sent to test address {TEST_SEND_ADDRESS}.",
+                        "subject": subject})
+    except Exception as exc:
+        return jsonify({"error": f"Proposal test failed ({type(exc).__name__}): {exc}"}), 502
+
+
 @bp.route("/prospects")
 def prospects_page():
     with store.connect() as conn:
@@ -145,6 +198,12 @@ border-bottom:1px solid #34453e;vertical-align:top}th{position:sticky;top:0;back
 <main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
 <div class="card"><strong>"""+str(phones)+"""</strong>public phone numbers</div></div>
+<section id="proposal-test"><strong>Send yourself a website-based proposal test</strong>
+<p class="hint">Enter a business website and type. The controller assesses the site, Qwen writes one gated proposal, and El Grande sends one email only to the configured test recipient.</p>
+<label>Business website<input id="proposal-test-website" type="url" placeholder="https://example.com" required></label>
+<label>Business type or category<input id="proposal-test-category" type="text" placeholder="Jewelry store, welder, construction company"></label>
+<button id="proposal-test-send" onclick="sendProposalTest()">Generate and send one test proposal</button>
+<p id="proposal-test-status" class="hint" aria-live="polite"></p></section>
 <section><strong>Find more Manistee businesses</strong><p class="hint">Scan the public Chamber member directory in resumable batches of 100.
 Use the button again to continue through later members.
 El Grande keeps county ZIP matches eligible for outreach, flags other locations for review,
@@ -174,4 +233,16 @@ s.textContent='Started. Follow live progress on the Outreach terminal.';
 function prepareContacts(){return startJob('prepare','/api/prospects/prepare',
 'Checking saved emails and preparing local Qwen drafts…')}
 function discoverBusinesses(){return startJob('discover','/api/prospects/discover',
-'Scanning Chamber listings, business websites and public emails…')}</script></html>"""
+'Scanning Chamber listings, business websites and public emails…')}
+function sendProposalTest(){const button=document.getElementById('proposal-test-send');
+const status=document.getElementById('proposal-test-status');
+const website=document.getElementById('proposal-test-website').value.trim();
+const category=document.getElementById('proposal-test-category').value.trim();
+if(!website){status.textContent='Enter the business website first.';return}
+button.disabled=true;status.textContent='Reading website, applying controller gates, and writing with Qwen…';
+fetch('/api/prospects/test-proposal',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({website,category})}).then(async response=>{const result=await response.json();
+status.textContent=response.ok?result.message:(result.error||'The test failed.');
+}).catch(()=>{status.textContent='Could not reach the local outreach service.';})
+.finally(()=>{button.disabled=false})}
+</script></html>"""
