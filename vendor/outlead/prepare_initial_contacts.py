@@ -3,8 +3,9 @@ from datetime import datetime
 
 from core.logbook import get_logger, setup_logging
 from enrichment import llm_writer, verify
+from enrichment.harvester import harvest_site
 from qualifier import qualify
-from storage import store
+from storage import gate_store, store
 
 setup_logging("prepare-initial-contacts")
 log = get_logger(__name__)
@@ -32,7 +33,19 @@ def main() -> int:
                 log.info("No email draft for %s: lead score is below the send threshold",
                          contact["name"])
                 continue
-            draft = llm_writer.compose_emails(lead, lead.get("website_text") or "")
+            website = lead.get("website") or ""
+            if not website:
+                counts["failed"] += 1
+                log.info("No website for %s; evidence-grounded draft blocked", lead["name"])
+                continue
+            harvested = harvest_site(contact["place_key"], website)
+            if not harvested.page_text:
+                counts["failed"] += 1
+                log.info("No readable website text for %s; draft blocked", lead["name"])
+                continue
+            gate_store.save_website_text(conn, contact["place_key"], harvested.page_text)
+            lead = store.lead_row(conn, contact["place_key"])
+            draft = llm_writer.compose_emails(lead, harvested.page_text)
             if not draft:
                 counts["failed"] += 1
                 continue
