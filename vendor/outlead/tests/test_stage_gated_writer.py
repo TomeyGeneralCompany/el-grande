@@ -122,6 +122,30 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertIn("possible fit", scrap["reason"])
         self.assertNotIn("needs scrap", scrap["reason"].lower())
 
+    def test_long_collapsed_site_text_is_split_into_verified_quotes(self):
+        lead = {**LEAD, "name": "Tommy General Company",
+                "category": "Holding company"}
+        site = ("Tommy General Company is a holding company with operating businesses "
+                "and commercial properties " * 18).strip()
+        research = llm_writer._make_research(lead, site)
+        self.assertIsNotNone(research)
+        quotes = [fact["quote"] for fact in research["facts"]]
+        self.assertTrue(quotes)
+        self.assertTrue(all(len(quote) <= 300 for quote in quotes))
+        self.assertTrue(all(quote in " ".join(site.split()) for quote in quotes))
+        self.assertIn("snow_removal",
+                      [item["service_id"] for item in research["service_matches"]])
+
+    def test_short_readable_site_text_uses_business_category(self):
+        lead = {**LEAD, "name": "Tommy General Company",
+                "category": "Holding company"}
+        site = "Tommy General Company"
+        research = llm_writer._make_research(lead, site)
+        self.assertIsNotNone(research)
+        self.assertEqual(research["facts"][0]["quote"], site)
+        self.assertIn("routine_trash",
+                      [item["service_id"] for item in research["service_matches"]])
+
     def test_unclassified_readable_business_is_not_rejected(self):
         lead = {**LEAD, "category": "Local organization", "fit_reason": "Unknown"}
         neutral = ("The organization shares information about its history, current leadership, "
