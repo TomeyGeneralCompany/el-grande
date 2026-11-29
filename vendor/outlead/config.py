@@ -266,8 +266,8 @@ OUTREACH_OFFER = {
     "what_you_sell": os.environ.get(
         "OUTREACH_WHAT_YOU_SELL",
         "All by Devoll provides affordable cleanouts, routine trash removal, scrap metal collection, construction debris removal, and business vehicle servicing and maintenance in Manistee County."),
-    # Service descriptions are the operator-editable catalog supplied to
-    # Qwen's research stage and required intro paragraph.
+    # Service descriptions are the operator-editable catalog used by the
+    # deterministic controller assessment and the required intro paragraph.
     "services": _DEFAULT_OUTREACH_SERVICES,
     "service_keywords": {
         "cleanouts": ["cleanout", "old", "stock", "fixture", "jewelry", "display"],

@@ -1,5 +1,4 @@
 """Offline checks for El Grande's Qwen paragraph gates."""
-import hashlib
 import os
 import sys
 import unittest
@@ -14,7 +13,8 @@ SOURCE = ("Baker Roofing provides residential roof repair and roof replacement. 
           "The company serves homes throughout Manistee County and operates a local crew. "
           "Services include emergency storm repair, roof inspections, shingle replacement, "
           "and gutter repair. It also works on historic homes and new construction projects "
-          "across several nearby townships.")
+          "across several nearby townships. Business inquiries are handled through its website. "
+          "The company owns an imaginary fleet of 19 trucks.")
 LEAD = {
     "place_key": "test-roofing",
     "name": "Baker Roofing",
@@ -22,19 +22,6 @@ LEAD = {
     "address": "Manistee County",
     "website": "https://example.test",
     "fit_reason": "Local roofing company",
-}
-RESEARCH = {
-    "business_summary": SOURCE,
-    "facts": [{
-        "claim": "The company provides roofing services.",
-        "quote": "Baker Roofing provides residential roof repair and roof replacement.",
-    }],
-    "service_matches": [{
-        "service_id": "routine_trash",
-        "reason": "Roofing contractors may have routine packaging and job-site waste.",
-    }],
-    "source_digest": hashlib.sha256(SOURCE.encode("utf-8")).hexdigest(),
-    "source_url": "https://example.test",
 }
 SECTIONS = {
     "greeting": "Hello Baker Roofing team,",
@@ -44,8 +31,9 @@ SECTIONS = {
         "collection, construction debris removal, and vehicle service and maintenance."
     ),
     "tailored_benefit": (
-        "For roofing crews, scheduled trash pickup can give you a lower-cost option "
-        "to clear routine packaging and job-site waste."
+        "For roofing contractors, routine trash pickup, scrap metal collection, "
+        "construction debris removal, and vehicle maintenance can support cleanup "
+        "and keep work vehicles ready for jobs."
     ),
     "invitation": (
         "Contact us for more information, or reply with any questions about our services."
@@ -54,13 +42,6 @@ SECTIONS = {
 
 
 def qwen_result(operation):
-    if operation == "research_business_for_outreach":
-        return {
-            "business_summary": "The company provides residential roof repair.",
-            "facts": RESEARCH["facts"],
-            "service_matches": RESEARCH["service_matches"],
-            "source_url": "https://example.test",
-        }
     section = operation.removeprefix("write_outreach_")
     return {"text": SECTIONS[section]}
 
@@ -68,21 +49,24 @@ def qwen_result(operation):
 class WriterStageGateTests(unittest.TestCase):
     def test_sections_run_sequentially_and_save_only_after_all_pass(self):
         calls = []
+        packets = []
 
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
+            packets.append(kwargs["source_text"])
             return qwen_result(kwargs["operation"])
 
         with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
             output = llm_writer.compose_emails(LEAD, SOURCE)
 
         self.assertIsNotNone(output)
-        self.assertEqual(len(calls), 16)  # research + 5 individually gated sections x 3
-        self.assertEqual(calls[1:6], [
+        self.assertEqual(len(calls), 15)  # 5 individually gated sections x 3; no Qwen research call
+        self.assertEqual(calls[:5], [
             "write_outreach_greeting", "write_outreach_thanks",
             "write_outreach_business_intro", "write_outreach_tailored_benefit",
             "write_outreach_invitation",
         ])
+        self.assertNotIn("imaginary fleet of 19 trucks", packets[0])
         draft = __import__("json").loads(output)
         self.assertTrue(llm_writer.validate_saved_draft(LEAD, draft, SOURCE))
         self.assertEqual(len(draft["steps"]), 3)
@@ -94,8 +78,6 @@ class WriterStageGateTests(unittest.TestCase):
 
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
-            if kwargs["operation"] == "research_business_for_outreach":
-                return qwen_result(kwargs["operation"])
             return {"text": "No greeting, so this must be rejected."}
 
         with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
@@ -103,10 +85,20 @@ class WriterStageGateTests(unittest.TestCase):
 
         self.assertIsNone(output)
         self.assertEqual(calls, [
-            "research_business_for_outreach",
             "write_outreach_greeting",
             "write_outreach_greeting",
         ])
+
+    def test_unclassified_business_is_blocked_before_qwen(self):
+        lead = {**LEAD, "category": "Unknown", "fit_reason": "Unknown"}
+        neutral = ("The organization shares information about its history, current leadership, "
+                   "and general values. Its website explains how visitors can find opening "
+                   "details, contact information, and recent announcements. The organization "
+                   "does not identify an operational category in the available public text.")
+        with patch.object(llm_writer, "complete_json") as complete:
+            output = llm_writer.compose_emails(lead, neutral)
+        self.assertIsNone(output)
+        complete.assert_not_called()
 
 
 if __name__ == "__main__":

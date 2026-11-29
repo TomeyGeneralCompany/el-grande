@@ -1,9 +1,8 @@
 """Local screen for the installed Manistee County starter contact list."""
 import html
 import json
-from datetime import datetime
 
-from flask import Blueprint, Response, redirect
+from flask import Blueprint, Response
 
 from storage import store
 
@@ -15,17 +14,17 @@ def email_drafts_page():
     with store.connect() as conn:
         cur = conn.execute(
             """SELECT place_key,name,email,category,website,website_text,
-                      llm_emails,email_review_status
+                      llm_emails,email_gate_status
                FROM leads WHERE llm_emails IS NOT NULL ORDER BY name"""
         )
         columns = [d[0] for d in cur.description]
         rows = [dict(zip(columns, row)) for row in cur.fetchall()]
     cards = "".join(_draft_card(row) for row in rows)
     if not cards:
-        cards = "<section>No Qwen draft previews yet. Use “Check and draft saved emails” on the prospects page.</section>"
+        cards = "<section>No Qwen sequences yet. Prepare the saved prospect emails to run the controller gates.</section>"
     return Response("""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen email previews | El Grande</title><style>
+<title>Qwen controller gates | El Grande</title><style>
 body{margin:0;background:#101512;color:#edf5f0;font:15px/1.55 system-ui,sans-serif}
 header,main{max-width:1100px;margin:auto;padding:22px}header{background:#164c48}
 a{color:#71ddd0}section,.draft{background:#1a2521;border:1px solid #33463f;
@@ -33,11 +32,12 @@ border-radius:12px;padding:18px;margin:16px 0}h1,h2,h3{line-height:1.2}
 .muted{color:#bed0c7;font-size:13px}.email{background:#fff;color:#111;
 border-radius:8px;padding:18px;margin:12px 0;max-width:650px}
 .email p{white-space:pre-wrap;margin:0 0 14px}.pass{color:#78e0a7}
-button{background:#0c9d91;color:white;border:0;border-radius:8px;padding:12px 16px;
-font-weight:700;cursor:pointer}.status{font-weight:700}
-</style><header><h1>Qwen email previews</h1>
-<p>Every draft is generated locally, checked paragraph by paragraph, and held for review.
-Nothing is sent while drafting. A sequence must be approved here before it can enter the send queue.</p>
+.status{font-weight:700}
+</style><header><h1>Qwen controller gates</h1>
+<p>The controller assesses source facts and service fit, then gives Qwen only that bounded packet.
+Every paragraph must pass in order. A complete passing sequence enters the automatic send queue;
+there is no per-message approval step. Sending still follows your mailbox setup, campaign switch,
+daily cap, reply pause, and opt-out rules.</p>
 <a href="/prospects">Back to Manistee County prospects</a></header><main>"""+cards+"""</main></html>""",
                     mimetype="text/html")
 
@@ -47,7 +47,7 @@ def _draft_card(row):
     try:
         draft = json.loads(row.get("llm_emails") or "")
     except (json.JSONDecodeError, TypeError):
-        return "<section>Blocked: the saved preview is not valid JSON.</section>"
+        return "<section>Blocked: the saved sequence is not valid JSON.</section>"
     gates = draft.get("gate_checklist") or {}
     names = (
         ("evidence_quotes_verified", "Research quotes match saved website text"),
@@ -76,11 +76,9 @@ def _draft_card(row):
             '<div class="email"><h3>'+f"Email {index}: "+esc(step.get("subject"))+
             "</h3>"+parts+"</div>"
         )
-    status = row.get("email_review_status") or draft.get("review_status") or "pending"
-    approve = ""
-    if status == "pending" and draft.get("gates_passed") is True:
-        approve = ('<form method="post" action="/email-drafts/'+esc(row["place_key"])+'/approve">'
-                   '<button type="submit">Approve this sequence for the send queue</button></form>')
+    status = row.get("email_gate_status") or "blocked"
+    status_label = ("Controller passed; queued automatically" if status == "passed"
+                    else "Blocked; will not send")
     source = research.get("source_url")
     if not isinstance(source, str) or not source.lower().startswith(("https://", "http://")):
         source = ""
@@ -88,30 +86,10 @@ def _draft_card(row):
                    if source else "No website URL saved")
     return ('<article class="draft"><h2>'+esc(row.get("name"))+
             '</h2><div class="muted">'+esc(row.get("category"))+" · "+
-            esc(row.get("email"))+" · Review status: <span class='status'>"+
-            esc(status)+"</span></div><h3>Controller gate checklist</h3><ul>"+
+            esc(row.get("email"))+" · <span class='status'>"+
+            esc(status_label)+"</span></div><h3>Controller gate checklist</h3><ul>"+
             checklist+"</ul><h3>Saved business research</h3><p>"+source_html+
-            "</p><ul>"+evidence+"</ul>"+ "".join(steps_html)+approve+"</article>")
-
-
-@bp.route("/email-drafts/<path:place_key>/approve", methods=["POST"])
-def approve_email_draft(place_key):
-    lead = None
-    with store.connect() as conn:
-        lead = store.lead_row(conn, place_key)
-        if not lead:
-            return Response("Prospect not found.", status=404)
-        try:
-            draft = json.loads(lead.get("llm_emails") or "")
-        except (json.JSONDecodeError, TypeError):
-            return Response("Draft is not valid JSON and cannot be approved.", status=409)
-        from enrichment.llm_writer import validate_saved_draft
-        if not validate_saved_draft(lead, draft, lead.get("website_text") or ""):
-            return Response("The saved research or email content failed revalidation; regenerate it before approval.", status=409)
-        store.set_email_review_status(
-            conn, place_key, "approved",
-            datetime.now().astimezone().isoformat(timespec="seconds"))
-    return redirect("/email-drafts", code=303)
+            "</p><ul>"+evidence+"</ul>"+ "".join(steps_html)+"</article>")
 
 
 @bp.route("/prospects")
@@ -170,17 +148,18 @@ border-bottom:1px solid #34453e;vertical-align:top}th{position:sticky;top:0;back
 <section><strong>Find more Manistee businesses</strong><p class="hint">Scan the public Chamber member directory in resumable batches of 100.
 Use the button again to continue through later members.
 El Grande keeps county ZIP matches eligible for outreach, flags other locations for review,
-then visits public business websites to find published emails and prepare local Qwen drafts.
+then visits public business websites to find published emails and prepare local Qwen sequences.
 The scan does not send email; automatic sending remains governed by your Email outreach setting.</p>
 <div class="actions"><button id="discover" onclick="discoverBusinesses()">Scan next Chamber batch and find emails</button>
 <button id="prepare" onclick="prepareContacts()">Check and draft saved emails</button></div>
 <strong>Email workflow</strong><p class="hint">Save your SMTP/IMAP account and sender identity in
 <a href="http://127.0.0.1:8765/settings#outreach-email">El Grande Settings</a>. Then prepare the listed emails:
-the app checks syntax and mail-domain DNS, qualifies the record, and asks local Qwen to draft a
-three-step sequence. Preparation never sends. Review drafts and test delivery first; the campaign timer
-respects the daily cap, reply pause and opt-out suppression.</p>
+the app checks syntax and mail-domain DNS, qualifies the record, and assesses website facts and service fit
+deterministically before asking local Qwen to write a three-step sequence from that bounded packet.
+Every paragraph must pass its controller gate before the sequence is eligible for automatic sending.
+No per-message approval is required; the campaign timer respects the daily cap, reply pause and opt-out suppression.</p>
 <div class="actions">
-<a href="/outreach">Open email campaigns</a><a href="/email-drafts">Review Qwen email previews</a><a href="/terminal">View run progress</a>
+<a href="/outreach">Open email campaigns</a><a href="/email-drafts">View Qwen controller gate results</a><a href="/terminal">View run progress</a>
 <a href="/">Open prospecting</a></div>
 <p id="status" class="hint" aria-live="polite"></p></section>
 <div class="table"><table><thead><tr><th>Business</th><th>Area</th><th>Source</th><th>Website</th><th>Public email</th>

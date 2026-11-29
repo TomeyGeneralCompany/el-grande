@@ -110,7 +110,7 @@ _MIGRATIONS = ([
   + [("llm_emails", "TEXT")]       # JSON: gated Qwen draft, research, and sections
   + [("business_research_json", "TEXT")]
   + [("business_research_at", "TEXT")]
-  + [("email_review_status", "TEXT")]
+  + [("email_gate_status", "TEXT")]  # passed | blocked; passed sequences may auto-send
   + [("reviews_text", "TEXT")]     # JSON: captured Google reviews (opt-in group)
   # Homepage text, kept so the gate can check accreditations and out-of-hours
   # claims without going back to the network. That's what makes a gate re-run
@@ -189,10 +189,11 @@ def migrate(conn) -> None:
         if column not in have:
             conn.execute(f"ALTER TABLE leads ADD COLUMN {column} {coltype}")
             log.debug("migration: added leads.%s", column)
-    # Old generated sequences predate the required content gates. Keep them
-    # visible for review, but never silently approve them for sending.
-    conn.execute("UPDATE leads SET email_review_status='pending' "
-                 "WHERE llm_emails IS NOT NULL AND email_review_status IS NULL")
+    # Existing v2 previews used model-generated research and required human
+    # approval. They are not eligible for the new deterministic release gate;
+    # the normal backfill regenerates them under the current rules.
+    conn.execute("UPDATE leads SET email_gate_status='blocked' "
+                 "WHERE llm_emails IS NOT NULL AND email_gate_status IS NULL")
     conn.commit()
 
 
@@ -417,43 +418,37 @@ def save_enrichment(conn, place_key, email, all_emails, source, status,
 
 
 def save_llm_emails(conn, place_key, emails_json, now) -> None:
-    """Store a gated Qwen preview and its durable evidence record."""
+    """Store a sequence only after the deterministic controller revalidates it."""
     try:
         payload = json.loads(emails_json)
     except (TypeError, json.JSONDecodeError):
         raise ValueError("Refusing to store non-JSON generated email")
-    if payload.get("version") != 2 or payload.get("gates_passed") is not True:
+    lead = lead_row(conn, place_key)
+    if not lead:
+        raise ValueError("Refusing to store an email for an unknown prospect")
+    from enrichment.llm_writer import validate_saved_draft
+    if not validate_saved_draft(lead, payload, lead.get("website_text") or ""):
         raise ValueError("Refusing to store an email that did not pass all gates")
     research = payload.get("business_research") or {}
     conn.execute(
         """UPDATE leads SET llm_emails = ?, business_research_json = ?,
-               business_research_at = ?, email_review_status = 'pending',
+               business_research_at = ?, email_gate_status = 'passed',
                last_seen = ? WHERE place_key = ?""",
         (emails_json, json.dumps(research, ensure_ascii=False), now, now, place_key),
     )
     conn.commit()
 
 
-def set_email_review_status(conn, place_key, status, now) -> None:
-    if status not in ("pending", "approved", "rejected"):
-        raise ValueError("Unknown email review status")
-    conn.execute(
-        "UPDATE leads SET email_review_status = ?, last_seen = ? WHERE place_key = ?",
-        (status, now, place_key),
-    )
-    conn.commit()
-
-
 def leads_missing_emails_copy(conn) -> list:
-    """Leads that are sendable (valid email) but have no LLM-written sequence
-    yet — the backfill worklist once an API key is available. Returns
+    """Verified-email leads missing a current controller-passed sequence.
+    Returns
     (place_key, name, category, query, rating, reviews, website) dicts."""
     cur = conn.execute(
         """SELECT place_key, name, category, query, rating, reviews, website,
                   reviews_text
            FROM leads
            WHERE email IS NOT NULL AND email != '' AND email_status = 'valid'
-             AND (llm_emails IS NULL OR llm_emails = '')
+             AND COALESCE(email_gate_status, 'blocked') != 'passed'
              AND website IS NOT NULL AND website != ''""")
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
@@ -551,7 +546,8 @@ def leads_ready_for_outreach(conn, query=None, vertical=None) -> list:
         WHERE l.qualify_status = 'qualified'
           AND l.email IS NOT NULL AND l.email != ''
           AND l.email_status = 'valid'
-          AND l.email_review_status = 'approved'
+          AND l.email_gate_status = 'passed'
+          AND l.llm_emails IS NOT NULL AND l.llm_emails != ''
           AND COALESCE(l.location_verified,1) = 1
           AND s.place_key IS NULL
           AND sup.email IS NULL
@@ -595,7 +591,7 @@ def sequence_row(conn, place_key) -> dict | None:
     cur = conn.execute(
         """SELECT s.place_key, s.service_fit, s.current_step, s.next_send_at,
                   s.first_sent_at, l.name, l.email, l.category, l.fit_reason,
-                  l.llm_emails, l.email_review_status
+                  l.website, l.llm_emails, l.email_gate_status, l.website_text
            FROM outreach_sequences s JOIN leads l ON l.place_key = s.place_key
            WHERE s.place_key = ?""",
         (place_key,),
@@ -617,7 +613,8 @@ def due_sequences(conn, now, vertical=None, latest=False, limit=None,
     is the legacy spelling of order='latest'."""
     sql = """SELECT s.place_key, s.service_fit, s.current_step, s.next_send_at,
                     s.first_sent_at, s.started_at, l.name, l.email, l.category,
-                    l.fit_reason, l.llm_emails, l.email_review_status
+                    l.fit_reason, l.website, l.llm_emails, l.email_gate_status,
+                    l.website_text
              FROM outreach_sequences s JOIN leads l ON l.place_key = s.place_key
              WHERE s.status = 'active' AND s.next_send_at <= ?"""
     params = [now]

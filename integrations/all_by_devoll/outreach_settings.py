@@ -56,15 +56,16 @@ def section(settings):
         _field(settings, "OUTREACH_WHAT_YOU_SELL", "Service or offer") +
         _field(settings, "OUTREACH_ANGLE", "Reason a prospect may need it") +
         _field(settings, "OUTREACH_REPLY_NOTE", "Email footer and opt-out instructions") +
-        '<p class="hint">Preparation creates drafts but sends nothing. Test delivery and review the Qwen drafts '
-        'before enabling this setting. When enabled, the background timer sends due first emails and later '
-        'steps within the daily cap. Any reply pauses the sequence; an opt-out suppresses that address. '
-        'New installations keep sending paused until you enable it.</p>'
+        '<p class="hint">Preparation checks the contact, then the controller assesses website evidence and service fit. '
+        'Qwen receives only that bounded packet and writes one paragraph at a time. Each paragraph and the full '
+        'sequence must pass the controller gates before it is eligible for automatic sending. There is no per-email '
+        'approval step. When enabled, the background timer sends due emails within the daily cap. Any reply pauses '
+        'the sequence; an opt-out suppresses that address. New installations keep sending paused until you enable it.</p>'
         '<label>Automatic campaign sending<select name="OUTREACH_AUTOSEND_ENABLED">' +
         options +
         '</select></label><button type="submit">Save email and outreach settings</button></form>'
         '<p><a href="http://127.0.0.1:5050/prospects">Open Manistee prospects</a></p>'
-        '<p><a href="http://127.0.0.1:5050/email-drafts">Review Qwen email previews</a></p>'
+        '<p><a href="http://127.0.0.1:5050/email-drafts">View Qwen controller gate results</a></p>'
         '<p><a href="http://127.0.0.1:5050/outreach/sender">Review email sends and test delivery</a></p>'
         '</details></section>'
     )
