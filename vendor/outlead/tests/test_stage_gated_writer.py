@@ -89,16 +89,20 @@ class WriterStageGateTests(unittest.TestCase):
             "write_outreach_greeting",
         ])
 
-    def test_unclassified_business_is_blocked_before_qwen(self):
-        lead = {**LEAD, "category": "Unknown", "fit_reason": "Unknown"}
+    def test_unclassified_business_gets_universal_conditional_service_fits(self):
+        lead = {**LEAD, "category": "Holding company", "fit_reason": "Unknown"}
         neutral = ("The organization shares information about its history, current leadership, "
                    "and general values. Its website explains how visitors can find opening "
                    "details, contact information, and recent announcements. The organization "
                    "does not identify an operational category in the available public text.")
-        with patch.object(llm_writer, "complete_json") as complete:
-            output = llm_writer.compose_emails(lead, neutral)
-        self.assertIsNone(output)
-        complete.assert_not_called()
+        research = llm_writer._make_research(lead, neutral)
+        self.assertIsNotNone(research)
+        ids = [item["service_id"] for item in research["service_matches"]]
+        self.assertIn("routine_trash", ids)
+        self.assertIn("cleanouts", ids)
+        self.assertTrue(all("not a claim" in item["reason"] or
+                            "does not assert" in item["reason"]
+                            for item in research["service_matches"]))
 
 
 if __name__ == "__main__":
