@@ -38,8 +38,9 @@ border-radius:8px;padding:18px;margin:12px 0;max-width:650px}
 .email p{white-space:pre-wrap;margin:0 0 14px}.pass{color:#78e0a7}
 .status{font-weight:700}
 </style><header><h1>Qwen controller gates</h1>
-<p>The controller assesses source facts and service fit, then gives Qwen only that bounded packet.
-Every paragraph must pass in order. A complete passing sequence enters the automatic send queue;
+<p>The controller assesses source facts and service fit, then fills a fixed greeting, thanks,
+service summary, and phone/email/website contact block. Qwen receives only the bounded packet
+and writes the researched service-benefit paragraph. Each section must pass in order. A complete sequence enters the automatic send queue;
 there is no per-message approval step. Sending still follows your mailbox setup, campaign switch,
 daily cap, reply pause, and opt-out rules.</p>
 <a href="/prospects">Back to Manistee County prospects</a></header><main>"""+cards+"""</main></html>""",
@@ -138,10 +139,14 @@ def test_proposal():
             reason = str(gate_failure.get("reason") or "the writer did not return a valid draft")
             attempt = gate_failure.get("attempt")
             attempt_text = f" after {attempt} attempts" if attempt else ""
-            return jsonify({"error": (
-                f"Controller stopped at {section}{attempt_text}: {reason}. "
-                "The section will be retried with this specific correction."
-            )}), 422
+            if section == "contact details":
+                message = f"Email template setup is incomplete: {reason}."
+            elif section == "tailored_benefit":
+                message = (f"Qwen could not complete the researched benefit paragraph{attempt_text}: "
+                           f"{reason}.")
+            else:
+                message = f"Controller stopped at {section}{attempt_text}: {reason}."
+            return jsonify({"error": message}), 422
         lead.update({"llm_emails": draft, "email_gate_status": "passed"})
         rendered = templates.render_email("test", 0, lead)
         if rendered is None:
@@ -251,7 +256,7 @@ const status=document.getElementById('proposal-test-status');
 const website=document.getElementById('proposal-test-website').value.trim();
 const category=document.getElementById('proposal-test-category').value.trim();
 if(!website){status.textContent='Enter the business website first.';return}
-button.disabled=true;status.textContent='Reading website, applying controller gates, and writing with Qwen…';
+button.disabled=true;status.textContent='Reading the website and filling the controller email template…';
 fetch('/api/prospects/test-proposal',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({website,category})}).then(async response=>{const result=await response.json();
 status.textContent=response.ok?result.message:(result.error||'The test failed.');
