@@ -1,0 +1,9 @@
+# gitleaks: reviewed false positives (fingerprint = file:rule:line).
+# A variable name that looks like a LinkedIn client secret:
+scripts/backfill-campaign-people.ts:linkedin-client-secret:322
+# The check that a pasted Google key is a PEM private key (a regex, not a key):
+src/lib/platform/clients.ts:private-key:26
+# A channel → pause-switch map ("linkedin: \"linkedinOutbound\""), not a secret:
+src/lib/crm/autoFollowUps.ts:linkedin-client-secret:72
+# A channel-to-pause-switch map whose "linkedin" key looks like a client secret:
+src/lib/crm/autoFollowUps.ts:linkedin-client-secret:80

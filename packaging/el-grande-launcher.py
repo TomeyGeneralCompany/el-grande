@@ -7,6 +7,7 @@ import subprocess
 import sqlite3
 import sys
 import time
+import secrets
 from tkinter import messagebox
 import urllib.request
 import webbrowser
@@ -55,16 +56,21 @@ def prepare_local_data():
 def ensure_first_run_defaults():
     # A brand-new install should open the shop directly. Email authorization
     # is offered in Settings when convenient, not as a startup obstacle.
-    if ENV.exists():return
     prepare_local_data()
-    write_env({
+    values={
         "ABD_OWNER_REPORT_TO":"isaiztomey7@gmail.com",
         "ABD_IMAP_USER":"allbydevoll@gmail.com",
         "ABD_IMAP_APP_PASSWORD":"",
         "ABD_DB":str(DATA / "data" / "tickets.sqlite3"),
         "ABD_BIND":"127.0.0.1",
-        "ABD_DASHBOARD_PASSWORD":""
-    })
+        "ABD_DASHBOARD_PASSWORD":"",
+        "EL_GRANDE_CONTROLLER_TOKEN":secrets.token_urlsafe(48),
+        "EL_GRANDE_CONTROLLER_URL":"http://127.0.0.1:8766",
+        "EL_GRANDE_QWEN_MODEL":"qwen3:4b",
+        "EL_GRANDE_OLLAMA_URL":"http://127.0.0.1:11434/api/chat"
+    }
+    existing=read_env()
+    write_env({key:value for key,value in values.items() if key not in existing})
 
 def try_dashboard(settings):
     request = urllib.request.Request(URL + "/ready")
@@ -86,8 +92,14 @@ def open_dashboard():
         messagebox.showerror("El Grande storage", str(err))
         return
     settings = read_env()
+    service("daemon-reload")
+    controller = service("enable", "el-grande-qwen-controller.service")
+    if not controller.returncode:
+        controller = service("restart", "el-grande-qwen-controller.service")
+    if controller.returncode:
+        messagebox.showerror("El Grande startup", controller.stderr.strip() or "Could not start the Qwen controller.")
+        return
     if not try_dashboard(settings):
-        service("daemon-reload")
         desk = service("enable", "el-grande-desk.service")
         if not desk.returncode:
             # Also replaces any still-running pre-upgrade desk with no readiness route.

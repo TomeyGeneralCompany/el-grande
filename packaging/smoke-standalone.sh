@@ -18,7 +18,7 @@ assert 'URL + ("/settings" if "--setup" in sys.argv else "")' in source, "Launch
 PY
 app="$work/package/opt/el-grande/integrations/all_by_devoll"
 test ! -e "$work/package/opt/el-grande/java"
-test "$(find "$work/package/usr/lib/systemd/user" -type f | wc -l)" -eq 1
+test "$(find "$work/package/usr/lib/systemd/user" -type f | wc -l)" -eq 2
 if dpkg-deb -f "$package" Depends | grep -Ei 'jre|jdk|java'; then exit 1; fi
 python="$(command -v python3)"
 mkdir "$work/no-java"
@@ -33,7 +33,7 @@ cd "$work"
 PATH="$work/no-java:$PATH" PYTHONPATH="$app:$root/integrations/all_by_devoll" "$python" -c '
 import desk, os, unittest
 assert "/opt/el-grande/" in desk.__file__, desk.__file__
-suite = unittest.defaultTestLoader.loadTestsFromNames(["test_standalone", "test_stock"])
+suite = unittest.defaultTestLoader.loadTestsFromNames(["test_standalone", "test_stock", "test_qwen_controller"])
 raise SystemExit(not unittest.TextTestRunner().run(suite).wasSuccessful())
 '
 test ! -e "$JAVA_ATTEMPT"
