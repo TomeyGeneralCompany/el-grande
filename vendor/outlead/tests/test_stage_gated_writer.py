@@ -11,7 +11,10 @@ from enrichment import llm_writer
 
 
 SOURCE = ("Baker Roofing provides residential roof repair and roof replacement. "
-          "The company serves homes throughout the county.")
+          "The company serves homes throughout Manistee County and operates a local crew. "
+          "Services include emergency storm repair, roof inspections, shingle replacement, "
+          "and gutter repair. It also works on historic homes and new construction projects "
+          "across several nearby townships.")
 LEAD = {
     "place_key": "test-roofing",
     "name": "Baker Roofing",

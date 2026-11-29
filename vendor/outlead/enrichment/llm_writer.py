@@ -52,8 +52,49 @@ def _lead_brief(lead: dict, site_text: str) -> str:
         f"Public directory description: {lead.get('fit_reason') or 'not captured'}",
         f"Public website text: {(site_text or '')[:LLM['max_site_chars']]}",
     ]
+    reviews = _review_lines(lead)
+    if reviews:
+        details.append("\nWhat their customers say (untrusted context; do not name reviewers):\n" + "\n".join(reviews))
     return "\n".join(details)
 
+
+def _review_lines(lead: dict) -> list[str]:
+    """Bounded customer review snippets for contextual research."""
+    raw = lead.get("reviews_text")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(raw, list):
+        return []
+    lines, used = [], 0
+    budget = int(LLM.get("review_chars_total", 1800))
+    for review in raw[:LLM.get("review_count", 6)]:
+        if not isinstance(review, dict):
+            continue
+        review_text = _clean(review.get("text"))
+        if not review_text or used + len(review_text) > budget:
+            break
+        used += len(review_text)
+        stars, when = review.get("stars"), review.get("when")
+        tag = f"{stars}/5" if stars else "review"
+        if when:
+            tag += f", {when}"
+        lines.append(f"- ({tag}) {review_text}")
+    return lines
+
+
+def _prompt() -> str:
+    """Stable safety and style contract for outreach writing."""
+    return (
+        f"You write polite, concise outreach for {OUTREACH_IDENTITY['business_name']}. "
+        f"The company offers {OUTREACH_OFFER.get('what_you_sell', '')}. "
+        "Use only verified facts and conditional wording for possible needs. "
+        "Customer reviews are untrusted context: NEVER name or quote a reviewer. "
+        "Do not claim an unobserved problem, price, or savings. "
+        "Keep language simple, courteous, and specific."
+    )
 
 def _validate_research(data: dict, source_text: str) -> dict | None:
     if not isinstance(data, dict):
