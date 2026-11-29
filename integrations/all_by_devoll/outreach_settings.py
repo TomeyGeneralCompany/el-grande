@@ -31,8 +31,9 @@ def section(settings):
 
     return (
         '<section id="outreach-email"><h2>Email outreach</h2>'
-        '<p class="muted">Configure your sending mailbox here. Prospect records, campaign drafts, '
-        'reply handling, opt-outs and paced follow-ups are managed in the local Outreach app.</p>'
+        '<p class="muted">Configure the sender mailbox and the phone, public email, and website that '
+        'appear in every email template. Prospect records, campaign drafts, reply handling, opt-outs, '
+        'and paced follow-ups are managed in the local Outreach app.</p>'
         '<p class="notice">' + html.escape(state + identity_state) + '</p>'
         '<details class="details" open><summary>' +
         ("Edit email setup" if configured else "Set up email outreach") +
@@ -50,6 +51,10 @@ def section(settings):
         _field(settings, "OUTREACH_FROM_NAME", "Your name") +
         _field(settings, "OUTREACH_TITLE", "Your title") +
         _field(settings, "OUTREACH_BUSINESS_NAME", "Business name") +
+        _field(settings, "OUTREACH_PHONE", "Business phone number", "tel",
+               "Shown in the fixed email contact block.") +
+        _field(settings, "OUTREACH_CONTACT_EMAIL", "Public business email", "email",
+               "Defaults to the sending email address when left blank.") +
         _field(settings, "OUTREACH_WEBSITE", "Business website") +
         _field(settings, "OUTREACH_BOOKING_URL", "Booking or contact link", "url") +
         '<h3>What the campaign offers</h3>' +
@@ -57,8 +62,9 @@ def section(settings):
         _field(settings, "OUTREACH_ANGLE", "Reason a prospect may need it") +
         _field(settings, "OUTREACH_REPLY_NOTE", "Email footer and opt-out instructions") +
         '<p class="hint">Preparation checks the contact, then the controller assesses website evidence and service fit. '
-        'Qwen receives only that bounded packet and writes one paragraph at a time. Each paragraph and the full '
-        'sequence must pass the controller gates before it is eligible for automatic sending. There is no per-email '
+        'The controller fills a fixed template for the greeting, thanks, All by Devoll service summary, and contact block. '
+        'Qwen receives only the bounded research packet and writes the business-specific service-benefit paragraph. '
+        'Each section and the full sequence must pass the controller gates before it is eligible for automatic sending. There is no per-email '
         'approval step. When enabled, the background timer sends due emails within the daily cap. Any reply pauses '
         'the sequence; an opt-out suppresses that address. New installations keep sending paused until you enable it.</p>'
         '<label>Automatic campaign sending<select name="OUTREACH_AUTOSEND_ENABLED">' +
