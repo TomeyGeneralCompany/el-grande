@@ -109,8 +109,10 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
         phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
         email = str(OUTREACH_IDENTITY.get("email") or "").strip()
         website = _website_url()
-        return (f"For more information, contact us by phone at {phone}, "
-                f"by email at {email}, or visit {website}.")
+        if phone:
+            return (f"For more information, contact us by phone at {phone}, "
+                    f"by email at {email}, or visit {website}.")
+        return f"For more information, contact us by email at {email} or visit {website}."
     return ""
 
 
@@ -399,12 +401,14 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         if "contact us" not in lower or "more information" not in lower:
             errors.append("must invite contact and offer more information")
         for label, contact in (
-            ("phone", str(OUTREACH_IDENTITY.get("phone") or "").strip()),
             ("email", str(OUTREACH_IDENTITY.get("email") or "").strip()),
             ("website", _website_url()),
         ):
             if not contact or contact.lower() not in lower:
                 errors.append(f"must include the configured business {label}")
+        phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
+        if phone and phone.lower() not in lower:
+            errors.append("must include the configured business phone")
     return errors
 
 
@@ -571,7 +575,6 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
         return None
     missing_contact = [
         label for label, value in (
-            ("business phone", OUTREACH_IDENTITY.get("phone")),
             ("business email", OUTREACH_IDENTITY.get("email")),
             ("business website", OUTREACH_IDENTITY.get("website")),
         ) if not str(value or "").strip()
