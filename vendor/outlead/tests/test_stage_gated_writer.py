@@ -48,6 +48,17 @@ def qwen_result(operation):
 
 
 class WriterStageGateTests(unittest.TestCase):
+    def setUp(self):
+        self.contact_patch = patch.dict(llm_writer.OUTREACH_IDENTITY, {
+            "phone": "(231) 555-0100",
+            "email": "contact@allbydevoll.test",
+            "website": "allbydevoll.test",
+        })
+        self.contact_patch.start()
+
+    def tearDown(self):
+        self.contact_patch.stop()
+
     def test_sections_run_sequentially_and_save_only_after_all_pass(self):
         calls = []
         packets = []
@@ -61,42 +72,42 @@ class WriterStageGateTests(unittest.TestCase):
             output = llm_writer.compose_emails(LEAD, SOURCE)
 
         self.assertIsNotNone(output)
-        self.assertEqual(len(calls), 15)  # 5 individually gated sections x 3; no Qwen research call
-        self.assertEqual(calls[:5], [
-            "write_outreach_greeting", "write_outreach_thanks",
-            "write_outreach_business_intro", "write_outreach_tailored_benefit",
-            "write_outreach_invitation",
-        ])
+        self.assertEqual(len(calls), 3)  # Qwen supplies only the personalized slot
+        self.assertEqual(calls, ["write_outreach_tailored_benefit"] * 3)
         self.assertNotIn("imaginary fleet of 19 trucks", packets[0])
         draft = __import__("json").loads(output)
         self.assertTrue(llm_writer.validate_saved_draft(LEAD, draft, SOURCE))
         self.assertEqual(len(draft["steps"]), 3)
         self.assertEqual(draft["steps"][0]["sections"]["greeting"],
-                         SECTIONS["greeting"])
+                         "Hello Baker Roofing,")
+        self.assertIn("Thank you", draft["steps"][0]["sections"]["thanks"])
+        self.assertIn("All by Devoll", draft["steps"][0]["sections"]["business_intro"])
+        invitation = draft["steps"][0]["sections"]["invitation"]
+        self.assertIn("(231) 555-0100", invitation)
+        self.assertIn("contact@allbydevoll.test", invitation)
+        self.assertIn("https://allbydevoll.test", invitation)
+        self.assertEqual(draft["steps"][0]["sections"]["tailored_benefit"],
+                         SECTIONS["tailored_benefit"])
 
-    def test_bad_greeting_retries_with_exact_gate_feedback(self):
+    def test_invalid_benefit_retries_with_exact_gate_feedback(self):
         calls = []
         prompts = []
 
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
             prompts.append(kwargs["system_prompt"])
-            return {"text": "No greeting, so this must be rejected."}
+            return {"text": "The business may benefit."}
 
         failure = {}
         with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
             output = llm_writer.compose_emails(LEAD, SOURCE, diagnostics=failure)
 
         self.assertIsNone(output)
-        self.assertEqual(calls, [
-            "write_outreach_greeting",
-            "write_outreach_greeting",
-            "write_outreach_greeting",
-        ])
+        self.assertEqual(calls, ["write_outreach_tailored_benefit"] * 3)
         self.assertNotIn("REWRITE THE PARAGRAPH", prompts[0])
-        self.assertIn("must be a polite greeting ending with a comma", prompts[1])
-        self.assertEqual(failure["section"], "greeting")
-        self.assertIn("polite greeting", failure["reason"])
+        self.assertIn("REWRITE THE PARAGRAPH", prompts[1])
+        self.assertEqual(failure["section"], "tailored_benefit")
+        self.assertIn("word count", failure["reason"])
         self.assertEqual(failure["attempt"], 3)
 
     def test_property_holding_company_gets_operations_based_service_fits(self):

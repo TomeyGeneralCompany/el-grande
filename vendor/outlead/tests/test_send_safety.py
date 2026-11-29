@@ -23,6 +23,13 @@ from core.logbook import setup_logging          # noqa: E402
 setup_logging("test-send-safety")
 from enrichment import llm_writer               # noqa: E402
 
+_contact_patch = patch.dict(llm_writer.OUTREACH_IDENTITY, {
+    "phone": "(231) 555-0100",
+    "email": "contact@allbydevoll.test",
+    "website": "allbydevoll.com",
+})
+_contact_patch.start()
+
 passed = 0
 
 
@@ -48,18 +55,19 @@ def emails_json(name="Baker Roofing"):
     lead = {"place_key": "k1", "name": name, "category": "Roofer",
             "fit_reason": "Roofing contractor", "website": "http://x.com"}
     research = llm_writer._make_research(lead, _SOURCE)
+    service_id = research["service_matches"][0]["service_id"]
+    service = {"id": service_id, "service_id": service_id,
+               "description": llm_writer._service_catalog()[service_id],
+               "reason": next(item["reason"] for item in research["service_matches"]
+                              if item["service_id"] == service_id)}
     sections = {
-        "greeting": f"Hello {name} team,",
-        "thanks": "Thank you for taking the time to read this note.",
-        "business_intro": ("All by Devoll offers low-cost cleanouts, scheduled trash pickup, "
-                           "scrap metal collection, construction debris removal, and vehicle "
-                           "service and maintenance."),
-        "tailored_benefit": ("For roofing contractors, scheduled trash pickup, scrap metal "
-                             "collection, construction debris removal, and vehicle maintenance "
-                             "can support cleanup and keep work vehicles ready for jobs."),
-        "invitation": ("Contact us for more information, or reply with any questions about "
-                       "service options."),
+        section: llm_writer._template_section(section, lead, service)
+        for section in ("greeting", "thanks", "business_intro", "invitation")
     }
+    sections["tailored_benefit"] = (
+        "For roofing contractors, scheduled trash pickup can support cleanup "
+        "for roofing work and help keep the site orderly when useful."
+    )
     return json.dumps({
         "version": 3, "business_research": research,
         "gate_checklist": {
@@ -75,10 +83,9 @@ def emails_json(name="Baker Roofing"):
         "steps": [{"subject": "a local service question",
                    "body": "\n\n".join(sections[key] for key in
                        ("thanks", "business_intro", "tailored_benefit", "invitation")),
-                   "sections": sections, "service_id": research["service_matches"][0]["service_id"]}
+                   "sections": sections, "service_id": service_id}
                   for _ in range(3)],
     })
-
 
 def save_gated_test_emails(conn, key, now):
     conn.execute("UPDATE leads SET website_text=?,fit_reason='Roofing contractor' WHERE place_key=?",
@@ -210,14 +217,22 @@ render_lead = {"llm_emails": emails_json(), "email_gate_status": "passed",
                "category": "Roofer", "fit_reason": "Roofing contractor",
                "website": "http://x.com"}
 subj, text, html = templates.render_email("dental", 0, render_lead)
-check("render uses the Qwen greeting and content without link placeholders",
-      text.startswith("Hello Baker Roofing team,") and "[BOOK_LINK]" not in text)
+check("render uses the fixed greeting and content without link placeholders",
+      text.startswith("Hello Baker Roofing,") and "[BOOK_LINK]" not in text)
+check("template includes configured phone, email, and website",
+      "(231) 555-0100" in text and "contact@allbydevoll.test" in text
+      and "https://allbydevoll.com" in text)
+check("contact details are clickable in HTML",
+      'href="tel:2315550100"' in html
+      and 'href="mailto:contact@allbydevoll.test"' in html
+      and 'href="https://allbydevoll.com"' in html)
 check("footer carries an opt-out", "UNSUBSCRIBE" in text.upper())
 check("no unfilled template braces", "{" not in html.split("<body")[1])
 evil_data = json.loads(emails_json())
-evil_data["steps"][0]["sections"]["invitation"] = (
-    "Contact us for more information, or reply with any questions about "
-    "<script>alert(x)</script> service options.")
+evil_data["steps"][0]["sections"]["tailored_benefit"] = (
+    "For roofing contractors, scheduled trash pickup can support cleanup "
+    "for roofing jobs. <script>alert(x)</script> This stays conditional and "
+    "does not assume a current need.")
 evil_data["steps"][0]["body"] = "\n\n".join(
     evil_data["steps"][0]["sections"][key] for key in
     ("thanks", "business_intro", "tailored_benefit", "invitation"))
@@ -235,4 +250,5 @@ for c, p in ((conn, path), (conn2, path2), (conn3, path3)):
     if os.path.exists(p):
         os.remove(p)
 
+_contact_patch.stop()
 print(f"\nALL {passed} SEND-SAFETY CHECKS PASSED")

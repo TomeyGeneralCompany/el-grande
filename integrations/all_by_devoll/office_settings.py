@@ -15,6 +15,7 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "SMTP_EMAIL","SMTP_APP_PASSWORD","TEST_SEND_ADDRESS",
           "SMTP_HOST","SMTP_PORT","IMAP_HOST","IMAP_PORT",
           "OUTREACH_FROM_NAME","OUTREACH_TITLE","OUTREACH_BUSINESS_NAME",
+          "OUTREACH_PHONE","OUTREACH_CONTACT_EMAIL",
           "OUTREACH_WEBSITE","OUTREACH_BOOKING_URL","OUTREACH_REPLY_NOTE",
           "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED")
 DEFAULT_OWNER="isaiztomey7@gmail.com"
@@ -59,10 +60,13 @@ def save(payload):
     for address in (owner,business):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
             raise ValueError("Enter a valid email address")
-    for key in ("SMTP_EMAIL","TEST_SEND_ADDRESS"):
+    for key in ("SMTP_EMAIL","TEST_SEND_ADDRESS","OUTREACH_CONTACT_EMAIL"):
         address=updates.get(key,old.get(key,""))
         if address and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
             raise ValueError("Enter a valid outreach email address")
+    phone=updates.get("OUTREACH_PHONE",old.get("OUTREACH_PHONE",""))
+    if phone and not re.fullmatch(r"\+?[0-9][0-9 .()\-]{5,24}",phone):
+        raise ValueError("Enter the business phone with digits, spaces, parentheses, or hyphens")
     old.update(updates)
     old["ABD_OWNER_REPORT_TO"]=owner
     old["ABD_IMAP_USER"]=business
