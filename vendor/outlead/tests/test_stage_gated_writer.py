@@ -28,7 +28,8 @@ SECTIONS = {
     "thanks": "Thank you for taking the time to read this note.",
     "business_intro": (
         "All by Devoll offers low-cost cleanouts, scheduled trash pickup, scrap metal "
-        "collection, construction debris removal, and vehicle service and maintenance."
+        "collection, construction debris removal, vehicle service and maintenance, and commercial snow "
+        "plowing and winter lot clearing."
     ),
     "tailored_benefit": (
         "For roofing contractors, routine trash pickup, scrap metal collection, "
@@ -89,8 +90,40 @@ class WriterStageGateTests(unittest.TestCase):
             "write_outreach_greeting",
         ])
 
-    def test_unclassified_business_gets_universal_conditional_service_fits(self):
-        lead = {**LEAD, "category": "Holding company", "fit_reason": "Unknown"}
+    def test_property_holding_company_gets_operations_based_service_fits(self):
+        lead = {**LEAD, "name": "Tommy General Company",
+                "category": "Holding company",
+                "fit_reason": "Portfolio company with commercial property operations"}
+        site = ("Tommy General Company is a holding company with a portfolio of operating "
+                "businesses and commercial properties. The company owns and manages facilities "
+                "used by its subsidiaries, including shared offices and service locations. "
+                "Its website lists its business divisions, leadership, and contact details. "
+                "The company describes its long-term ownership of local operating businesses.")
+        research = llm_writer._make_research(lead, site)
+        self.assertIsNotNone(research)
+        ids = [item["service_id"] for item in research["service_matches"]]
+        self.assertIn("routine_trash", ids)
+        self.assertIn("snow_removal", ids)
+        self.assertTrue(all("possible fit" in item["reason"] or
+                            "If " in item["reason"]
+                            for item in research["service_matches"]))
+
+    def test_industrial_site_maps_operations_to_scrap_without_claiming_need(self):
+        lead = {**LEAD, "category": "Metal fabrication and manufacturing"}
+        site = ("The company manufactures metal components and operates a fabrication "
+                "shop with welding, machining, and production capabilities. Its team builds "
+                "custom steel assemblies for industrial customers. The website describes "
+                "its services, capabilities, and local facility. Contact the company for "
+                "information about its fabrication work.")
+        research = llm_writer._make_research(lead, site)
+        self.assertIsNotNone(research)
+        scrap = next(item for item in research["service_matches"]
+                     if item["service_id"] == "scrap_metal")
+        self.assertIn("possible fit", scrap["reason"])
+        self.assertNotIn("needs scrap", scrap["reason"].lower())
+
+    def test_unclassified_readable_business_is_not_rejected(self):
+        lead = {**LEAD, "category": "Local organization", "fit_reason": "Unknown"}
         neutral = ("The organization shares information about its history, current leadership, "
                    "and general values. Its website explains how visitors can find opening "
                    "details, contact information, and recent announcements. The organization "
@@ -98,11 +131,8 @@ class WriterStageGateTests(unittest.TestCase):
         research = llm_writer._make_research(lead, neutral)
         self.assertIsNotNone(research)
         ids = [item["service_id"] for item in research["service_matches"]]
-        self.assertIn("routine_trash", ids)
-        self.assertIn("cleanouts", ids)
-        self.assertTrue(all("not a claim" in item["reason"] or
-                            "does not assert" in item["reason"]
-                            for item in research["service_matches"]))
+        self.assertEqual(ids, ["routine_trash", "cleanouts", "snow_removal"])
+        self.assertTrue(all("If " in item["reason"] for item in research["service_matches"]))
 
 
 if __name__ == "__main__":
