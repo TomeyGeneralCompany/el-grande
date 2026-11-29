@@ -5,7 +5,7 @@
  *   bun run --conditions=react-server scripts/migrate-env-to-integrations.ts --apply  # save
  *
  * The app stopped reading UNIPILE_*, GOOGLE_SERVICE_ACCOUNT_*,
- * OUTREACH_GMAIL_WATCH_TOPIC, R2_* and CALL_TRANSCRIPTION_*
+ * OUTREACH_GMAIL_WATCH_TOPIC and R2_*
  * when those moved into the database, and LANGFUSE_PUBLIC_KEY / _SECRET_KEY /
  * _BASE_URL when Langfuse became an integration (Nov 2026). A deployment that still has them only
  * in its env has every one of those features switched off until they are
@@ -23,7 +23,6 @@
  * Runs in ORGANIZATION_ID, or the initial organization when it is unset.
  */
 import { runScriptInOrganization } from "./lib/organization";
-import { getByokSettings, saveByokSettings } from "@/lib/ai/byok";
 import { getPlatformIntegration, type PlatformKey } from "@/lib/platform/catalog";
 import { isPlatformConnected, savePlatformIntegration } from "@/lib/platform/credentials";
 
@@ -90,34 +89,6 @@ async function migratePlatform(key: keyof typeof FROM_ENV): Promise<boolean> {
   }
 }
 
-async function migrateTranscriptionModel(): Promise<boolean> {
-  const label = "Transcription".padEnd(18);
-  const provider = env("CALL_TRANSCRIPTION_PROVIDER");
-  const modelId = env("CALL_TRANSCRIPTION_MODEL");
-  if (!provider || !modelId) {
-    console.log(`${label} skipped — CALL_TRANSCRIPTION_PROVIDER / _MODEL not in env`);
-    return true;
-  }
-  const current = await getByokSettings();
-  if (!overwrite && current.transcriptionModel) {
-    console.log(`${label} already chosen in AI settings — left alone (--overwrite to replace)`);
-    return true;
-  }
-  // Normalization drops a model that is not enabled in AI settings, so
-  // check before saving rather than silently storing null.
-  if (!current.modelsByProvider[provider]?.includes(modelId)) {
-    console.log(`${label} FAILED — ${provider} / ${modelId} is not enabled in Settings → AI provider; enable it there first`);
-    return false;
-  }
-  if (!apply) {
-    console.log(`${label} would be set to ${provider} / ${modelId}`);
-    return true;
-  }
-  await saveByokSettings({ ...current, transcriptionModel: { provider, modelId } });
-  console.log(`${label} set to ${provider} / ${modelId}`);
-  return true;
-}
-
 async function main() {
   if (!process.env.INTEGRATION_CREDENTIALS_KEY) {
     throw new Error("INTEGRATION_CREDENTIALS_KEY is not set — nothing can be encrypted");
@@ -125,7 +96,6 @@ async function main() {
   console.log(apply ? "Migrating env → Integrations\n" : "Dry run (pass --apply to save)\n");
   const results = [];
   for (const key of Object.keys(FROM_ENV) as (keyof typeof FROM_ENV)[]) results.push(await migratePlatform(key));
-  results.push(await migrateTranscriptionModel());
   return results.every(Boolean);
 }
 

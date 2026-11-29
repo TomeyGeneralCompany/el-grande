@@ -9,7 +9,16 @@ export async function resolveParentDomain(domain: string): Promise<string | null
 export async function resolveParentDomainWithDebug(domain: string): Promise<{ parentDomain: string | null; debug: NonNullable<QualificationDebugTrace["parentLookup"]> }> {
   const startedAt = new Date().toISOString();
   const systemPrompt = await getPrompt("qualification/parent-domain-system");
-  const request = { provider: "el_grande_qwen", endpoint: process.env.EL_GRANDE_CONTROLLER_URL ?? "http://127.0.0.1:8766", model: "qwen3:4b", instructions: systemPrompt.text, input: domain, maxOutputTokens: 256, tool: "report_parent_domain" };
+  const request: NonNullable<QualificationDebugTrace["parentLookup"]>["request"] = {
+    provider: "el_grande_qwen",
+    endpoint: process.env.EL_GRANDE_CONTROLLER_URL ?? "http://127.0.0.1:8766",
+    model: "qwen3:4b",
+    instructions: systemPrompt.text,
+    input: domain,
+    maxOutputTokens: 256,
+    tool: "report_parent_domain",
+    tools: [],
+  };
   try {
     const result = await completeStructuredWithQwen({
       timeoutMs: 120_000,

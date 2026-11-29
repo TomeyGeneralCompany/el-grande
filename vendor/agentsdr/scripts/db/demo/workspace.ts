@@ -18,6 +18,7 @@ import {
   gridCellRuns,
   gridColumns,
   gridFolders,
+  gridProviderCredentials,
   gridProviders,
   gridRows,
   gridTables,
@@ -37,6 +38,7 @@ import type {
   TableView,
 } from "@/lib/grid/types";
 import { cleanDomains } from "@/lib/schema";
+import { encryptIntegrationCredentials } from "@/lib/integrations/credentials";
 import { buildApolloPeopleSearchUrl } from "@/lib/qualification/apolloLink";
 import { campaigns, qualificationJobs, targetedDomains } from "@/lib/qualification/schema";
 import type { ApolloLeadDebugTrace, ApolloSearchDebugTrace, QualificationDebugTrace } from "@/lib/qualification/types";
@@ -265,7 +267,7 @@ type Account = DemoContext["companies"][number];
 // Tables
 // ---------------------------------------------------------------------------
 
-async function seedProviders(ctx: DemoContext): Promise<{ apollo: string }> {
+async function seedProviders(ctx: DemoContext): Promise<{ apollo: string; qwen: string }> {
   const at = daysAgo(ctx, 95);
   const [apollo] = await db
     .insert(gridProviders)
@@ -279,8 +281,26 @@ async function seedProviders(ctx: DemoContext): Promise<{ apollo: string }> {
       updatedAt: at,
     })
     .returning({ id: gridProviders.id });
-  count(ctx, "integration accounts for Tables (Apollo)", 1);
-  return { apollo: apollo.id };
+  const [qwen] = await db
+    .insert(gridProviders)
+    .values({
+      organizationId: ctx.organizationId,
+      key: `ai-el_grande_qwen-${randomUUID()}`,
+      name: "El Grande local Qwen",
+      config: { aiProviderKey: "el_grande_qwen", verification: { status: "verified", verifiedAt: at.toISOString() } },
+      enabled: true,
+      createdAt: at,
+      updatedAt: at,
+    })
+    .returning({ id: gridProviders.id });
+  await db.insert(gridProviderCredentials).values({
+    providerId: qwen.id,
+    encryptedPayload: encryptIntegrationCredentials({
+      apiKey: process.env.EL_GRANDE_CONTROLLER_TOKEN || "demo-controller-token-not-for-use",
+    }),
+  });
+  count(ctx, "integration and local-Qwen accounts for Tables", 2);
+  return { apollo: apollo.id, qwen: qwen.id };
 }
 
 const AI_MODEL = "qwen3:4b";
@@ -347,7 +367,7 @@ function stageFor(ctx: DemoContext, icp: number): string {
 async function seedAccountsWorkbook(
   ctx: DemoContext,
   folderId: string,
-  connections: { apollo: string },
+  connections: { apollo: string; qwen: string },
 ): Promise<{ accounts: Account[]; contactIds: Set<string> }> {
   const importedAt = workTime(ctx, 41);
   const lastTouched = workTime(ctx, 2);
@@ -372,6 +392,7 @@ async function seedAccountsWorkbook(
     useCase: "content",
     providerKey: "el_grande_qwen",
     modelKey: AI_MODEL,
+    connectionId: connections.qwen,
             prompt:
       "You are a sales researcher at Northwind. Account: {{company}} ({{website}}), {{industry}}, {{employees}} employees, funding stage {{funding}}. " +
       "In one specific sentence say why this account is worth prioritising now, and suggest the angle for the first email.",
@@ -466,7 +487,7 @@ async function seedAccountsWorkbook(
       techStack: stack,
       whyNowResearch: "Completed", whyNow: why, suggestedAngle: angle,
     };
-    const aiCost = Math.round((0.14 + ctx.rand.next() * 0.3) * 1000) / 1000;
+    const aiCost = 0;
     const meta: Record<string, CellMeta> = {
       icpTier: doneMeta(addMs(importedAt, 90_000), undefined, 0),
       enrichCompanyByDomain: doneMeta(apolloAt, "apollo", linkedinMiss ? 0 : 1, linkedinMiss ? "miss" : "hit"),
