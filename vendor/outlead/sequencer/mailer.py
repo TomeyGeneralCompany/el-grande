@@ -16,9 +16,9 @@ import random
 import smtplib
 import time
 from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
+from email.utils import formataddr, formatdate, make_msgid
 
-from config import SMTP
+from config import OUTREACH_IDENTITY, SMTP
 from core.logbook import get_logger
 
 log = get_logger(__name__)
@@ -57,7 +57,8 @@ def _credentials() -> tuple[str, str]:
 def _build_message(from_email: str, to_email: str, subject: str, body: str,
                    html_body: str | None = None) -> EmailMessage:
     msg = EmailMessage()
-    msg["From"] = from_email
+    from_name = OUTREACH_IDENTITY["from_name"]
+    msg["From"] = formataddr((from_name, from_email)) if from_name else from_email
     msg["To"] = to_email
     msg["Reply-To"] = from_email
     msg["Subject"] = subject

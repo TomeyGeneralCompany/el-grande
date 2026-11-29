@@ -187,6 +187,62 @@ def migrate(conn) -> None:
     conn.commit()
 
 
+def seed_contact_file(conn, filename: str, source_key: str) -> int:
+    """Import one bundled CSV once, preserving edits to contacts already present."""
+    import re
+    from pathlib import Path
+
+    marker = f"seed:{source_key}"
+    if conn.execute("SELECT 1 FROM settings WHERE key = ?", (marker,)).fetchone():
+        return 0
+    inserted = 0
+    with Path(filename).open(newline="", encoding="utf-8-sig") as source:
+        for row in csv.DictReader(source):
+            name = (row.get("name") or "").strip()
+            if not name:
+                continue
+            key = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+            place_key = f"manistee-initial:{key}"
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO leads
+                   (place_key,name,category,address,phone,website,email,email_status,
+                    query,vertical,fit_reason,website_text,status,first_seen,last_seen)
+                   VALUES (?,?,?,?,?,?,?,'unknown',?,'local',?,?, 'extracted',?,?)""",
+                (place_key, name, row.get("category") or "Local prospect",
+                 row.get("address") or "", row.get("phone") or "",
+                 row.get("website") or "", row.get("email") or "",
+                 "Manistee County initial contacts",
+                 row.get("work_to_pitch") or "",
+                 "Publicly listed contact details from the initial list. "
+                 "Potential service fit noted in that list: "
+                 + (row.get("work_to_pitch") or "not specified"),
+                 now, now),
+            )
+            inserted += cur.rowcount
+    conn.execute("INSERT INTO settings(key,value) VALUES(?,?)",
+                 (marker, json.dumps({"inserted": inserted})))
+    conn.commit()
+    return inserted
+
+
+def initial_contacts(conn) -> list[dict]:
+    """Return the bundled initial list for the installed prospect screen."""
+    cur = conn.execute(
+        """SELECT place_key,name,category,address,phone,email,email_status,fit_reason
+           FROM leads WHERE place_key LIKE 'manistee-initial:%' ORDER BY name""")
+    cols = [column[0] for column in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def set_manual_email_status(conn, place_key: str, status: str, now: str) -> None:
+    """Save the syntax-and-MX result for a user-supplied email address."""
+    conn.execute(
+        "UPDATE leads SET email_status=?, status='enriched', last_seen=? WHERE place_key=?",
+        (status, now, place_key))
+    conn.commit()
+
+
 # --------------------------------------------------------------- leads ----
 
 def save_lead(conn, lead, now: str, vertical=None) -> bool:

@@ -29,9 +29,11 @@ from config import (IDENTITY_IS_PLACEHOLDER, SEQUENCE,  # noqa: E402
 from sequencer import mailer                  # noqa: E402
 from storage import campaigns, store          # noqa: E402
 from webui.outreach_api import bp as outreach_api_bp  # noqa: E402
+from webui.prospects import bp as prospects_bp        # noqa: E402
 
 app = Flask(__name__)
 app.register_blueprint(outreach_api_bp)
+app.register_blueprint(prospects_bp)
 
 _state = {"proc": None, "events": [], "done": True, "kind": None,
           "label": None, "lock": threading.Lock()}
@@ -213,6 +215,14 @@ def qualify_start():
     if data.get("force"):
         cmd += ["--force"]
     return _run_subprocess(cmd, "qualify.py", kind="qualify")
+
+
+@app.route("/api/prospects/prepare", methods=["POST"])
+def prepare_initial_prospects():
+    """Verify the starter list's public email domains and draft local-Qwen copy."""
+    cmd = [sys.executable, "-u", "prepare_initial_contacts.py"]
+    return _run_subprocess(cmd, "prepare initial Manistee contacts",
+                           kind="prepare_initial_contacts")
 
 
 @app.route("/api/outreach/start", methods=["POST"])

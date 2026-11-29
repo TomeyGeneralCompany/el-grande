@@ -11,7 +11,12 @@ import tempfile
 
 HOME_CONFIG=Path.home()/".config"/"el-grande"/"desk.env"
 EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
-          "ABD_BANK_NAME","ABD_BANK_LABEL","ABD_BANK_LAST4")
+          "ABD_BANK_NAME","ABD_BANK_LABEL","ABD_BANK_LAST4",
+          "SMTP_EMAIL","SMTP_APP_PASSWORD","TEST_SEND_ADDRESS",
+          "SMTP_HOST","SMTP_PORT","IMAP_HOST","IMAP_PORT",
+          "OUTREACH_FROM_NAME","OUTREACH_TITLE","OUTREACH_BUSINESS_NAME",
+          "OUTREACH_WEBSITE","OUTREACH_BOOKING_URL","OUTREACH_REPLY_NOTE",
+          "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED")
 DEFAULT_OWNER="isaiztomey7@gmail.com"
 DEFAULT_BUSINESS="allbydevoll@gmail.com"
 
@@ -33,11 +38,18 @@ def save(payload):
         v=str(payload[key]).strip()
         if key=="ABD_IMAP_APP_PASSWORD":
             v=v.replace(" ","") if v else old.get(key,"")
+        elif key=="SMTP_APP_PASSWORD":
+            v=v.replace(" ","") if v else old.get(key,"")
         elif key=="ABD_BANK_LAST4":
             if v and not re.fullmatch(r"[0-9]{4}",v):
                 raise ValueError("Enter only the last four account digits")
         elif key in ("ABD_BANK_NAME","ABD_BANK_LABEL"):
             if len(v)>100:raise ValueError("Bank name or nickname is too long")
+        elif key in ("SMTP_PORT","IMAP_PORT"):
+            if not v.isdecimal() or not 1<=int(v)<=65535:
+                raise ValueError("Mail server ports must be between 1 and 65535")
+        elif key=="OUTREACH_AUTOSEND_ENABLED" and v not in ("0","1"):
+            raise ValueError("Automatic email sending must be enabled or disabled")
         if any(c in v for c in ("\r","\n","'","\"","\\","%")):
             raise ValueError("Invalid characters in settings")
         if len(v)>320:raise ValueError("Setting too long")
@@ -47,6 +59,10 @@ def save(payload):
     for address in (owner,business):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
             raise ValueError("Enter a valid email address")
+    for key in ("SMTP_EMAIL","TEST_SEND_ADDRESS"):
+        address=updates.get(key,old.get(key,""))
+        if address and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
+            raise ValueError("Enter a valid outreach email address")
     old.update(updates)
     old["ABD_OWNER_REPORT_TO"]=owner
     old["ABD_IMAP_USER"]=business
@@ -72,7 +88,7 @@ def save(payload):
         if os.path.exists(tmp):os.unlink(tmp)
     for key in ("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
                 "ABD_REPORT_SMTP_USER","ABD_REPORT_SMTP_APP_PASSWORD",
-                "ABD_BANK_NAME","ABD_BANK_LABEL","ABD_BANK_LAST4"):
+                "ABD_BANK_NAME","ABD_BANK_LABEL","ABD_BANK_LAST4",*EDITABLE):
         os.environ[key]=old.get(key,"")
     return old
 
@@ -102,6 +118,8 @@ def page(settings,status):
     escape=lambda v:html.escape(str(v or ""),quote=True)
     status_text={
         "saved":"Gmail connection settings saved.",
+        "outreach-saved":"Email outreach settings saved; the local outreach service was restarted.",
+        "outreach-failed":"Email settings could not be saved or the outreach service could not restart.",
         "connected":"Gmail login successful.",
         "failed":"Gmail login could not be verified.",
         "bank-saved":"Bank information saved.",
@@ -174,4 +192,6 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
 <p><a href="/bank">Open money ledger and bank connections</a></p>
 </section>
 </main></body></html>"""
+    import outreach_settings
+    page_html=page_html.replace("</main>",outreach_settings.section(settings)+"</main>")
     return page_html.replace("</style>","</style><style>"+mavis_theme.CSS+"</style>")

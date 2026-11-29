@@ -5,12 +5,16 @@ on:
       - 'LICENSE'
       - 'packaging/**'
       - 'integrations/all_by_devoll/**'
+      - 'vendor/outlead/**'
+      - 'vendor/UPSTREAMS.md'
       - '.github/workflows/el-grande-installer.yml'
   pull_request:
     paths:
       - 'LICENSE'
       - 'packaging/**'
       - 'integrations/all_by_devoll/**'
+      - 'vendor/outlead/**'
+      - 'vendor/UPSTREAMS.md'
       - '.github/workflows/el-grande-installer.yml'
   workflow_dispatch:
 permissions:
@@ -27,18 +31,18 @@ jobs:
         run: python3 -m pip install reportlab
       - name: Compile and test Python
         run: |
-          python3 -m compileall -q integrations/all_by_devoll packaging
+          python3 -m compileall -q integrations/all_by_devoll packaging vendor/outlead
           python3 -m unittest discover -s integrations/all_by_devoll -p 'test_*.py' -v
-      - name: Package and inspect the Python-only installer
+      - name: Package and inspect the local operations and outreach installer
         run: |
           bash packaging/build-deb.sh
-          dpkg-deb -I artifacts/el-grande_0.14.0_all.deb
-          dpkg-deb -c artifacts/el-grande_0.14.0_all.deb | grep -E 'el-grande-launcher.py|desk.py|el-grande.desktop'
+          dpkg-deb -I artifacts/el-grande_0.15.0_all.deb
+          dpkg-deb -c artifacts/el-grande_0.15.0_all.deb | grep -E 'el-grande-launcher.py|desk.py|el-grande.desktop|outreach.service|manistee-county'
       - name: Exercise installed workflows
-        run: bash packaging/smoke-standalone.sh artifacts/el-grande_0.14.0_all.deb
+        run: bash packaging/smoke-standalone.sh artifacts/el-grande_0.15.0_all.deb
       - name: Upload double-click installer
         uses: actions/upload-artifact@v4
         with:
           name: el-grande-zorin-deb
-          path: artifacts/el-grande_0.14.0_all.deb
+          path: artifacts/el-grande_0.15.0_all.deb
           retention-days: 14

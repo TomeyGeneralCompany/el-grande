@@ -27,7 +27,7 @@ class DashboardGoldTests(unittest.TestCase):
         return desk.render_dashboard()
     def test_two_real_logos_are_bundled_pngs(self):
         root=Path(shop_ui.__file__).parent/"brand"
-        for name in ("tomey.png","devoll.png"):
+        for name in ("tomey.png",):
             raw=(root/name).read_bytes()
             self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertGreater(len(raw),2000)
@@ -36,14 +36,15 @@ class DashboardGoldTests(unittest.TestCase):
             self.assertEqual(width,height)
         html=self.page()
         self.assertIn('src="/brand/tomey.png"',html)
-        self.assertIn('src="/brand/devoll.png"',html)
+        self.assertNotIn('src="/brand/devoll.png"',html)
         self.assertIn('class="sidebar-brand"',html)
         self.assertIn("Tomey General Company LLC logo",html)
-        self.assertIn("All by Devoll, LLC logo",html)
+        self.assertNotIn("All by Devoll",html)
+        self.assertNotIn("All by Devoll, LLC",html)
     def test_house_gold_red_box_and_teal_cards(self):
         css=mavis_theme.CSS
         for phrase in ("background:#e09915","background:#c9031e","border:3px solid #00c4bf",
-                       ".dashboard-overview",".sidebar-links",".dashboard-company"):
+                       ".dashboard-overview",".sidebar-links"):
             self.assertIn(phrase,css)
     def test_real_job_data_and_no_fake_activity(self):
         job,_=desk.create_ticket({

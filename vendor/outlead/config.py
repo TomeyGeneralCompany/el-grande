@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 # ---------------------------------------------------------------- paths ----
 BASE_DIR = Path(__file__).parent
+OUTLEAD_HOME = Path(os.environ.get("OUTLEAD_HOME", str(BASE_DIR)))
 
 # Loads a local .env file (SMTP_EMAIL / SMTP_APP_PASSWORD) into the real
 # environment if one exists at the project root — path given explicitly so
@@ -18,15 +19,15 @@ BASE_DIR = Path(__file__).parent
 # gitignored — never commit real credentials. A missing .env is a silent
 # no-op (fine for every script except outreach.py --live, which needs these
 # two variables set).
-load_dotenv(BASE_DIR / ".env")
-LOGS_DIR = BASE_DIR / "logs"
+load_dotenv(os.environ.get("OUTLEAD_ENV_FILE", str(BASE_DIR / ".env")))
+LOGS_DIR = OUTLEAD_HOME / "logs"
 # Dedicated Chrome profile so a one-time manual login persists across runs
 # (defeats Google's logged-out "sign in to see more" feed truncation).
 # Never commit this folder — it holds live session cookies. Use a BURNER
 # Google account here, never a personal or business one.
 PROFILE_DIR = BASE_DIR / "profile"
-DB_PATH = BASE_DIR / "leads.db"          # SQLite store (dedupe + accumulation)
-EXPORTS_DIR = BASE_DIR / "exports"       # CSV spreadsheets, one per run
+DB_PATH = OUTLEAD_HOME / "leads.db"      # SQLite store (dedupe + accumulation)
+EXPORTS_DIR = OUTLEAD_HOME / "exports"   # CSV spreadsheets, one per run
 
 # -------------------------------------------------------------- browser ----
 BROWSER = {
@@ -219,10 +220,10 @@ QUALIFY = {
 #                       create one at https://myaccount.google.com/apppasswords
 #                       (requires 2-Step Verification to be turned on first)
 SMTP = {
-    "host": "smtp.gmail.com",
-    "port": 587,
-    "imap_host": "imap.gmail.com",   # for reading replies
-    "imap_port": 993,
+    "host": os.environ.get("SMTP_HOST", "smtp.gmail.com"),
+    "port": int(os.environ.get("SMTP_PORT", "587")),
+    "imap_host": os.environ.get("IMAP_HOST", "imap.gmail.com"),
+    "imap_port": int(os.environ.get("IMAP_PORT", "993")),
 }
 
 # Who your emails come from. Shown in every footer — an honest sender
