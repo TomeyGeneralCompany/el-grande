@@ -8,6 +8,7 @@ there is no manual per-message approval state.
 
 import html as html_lib
 import json
+import re
 from pathlib import Path
 
 from config import OUTREACH_IDENTITY
@@ -87,6 +88,32 @@ def render_email(service_fit, step: int, lead: dict):
     return step_data["subject"], text, html
 
 
+def _link_contact_details(escaped_text: str) -> str:
+    """Link only configured phone, public email, and website values."""
+    website = str(OUTREACH_IDENTITY.get("website") or "").strip()
+    if website:
+        href = website if website.lower().startswith(("https://", "http://")) else "https://" + website
+        href = href.rstrip("/")
+        visible = html_lib.escape(href, quote=True)
+        escaped_text = escaped_text.replace(
+            visible, f'<a href="{visible}">{visible}</a>')
+    email = str(OUTREACH_IDENTITY.get("email") or "").strip()
+    if email:
+        visible = html_lib.escape(email, quote=True)
+        target = html_lib.escape("mailto:" + email, quote=True)
+        escaped_text = escaped_text.replace(
+            visible, f'<a href="{target}">{visible}</a>')
+    phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
+    digits = re.sub(r"\D", "", phone)
+    if digits:
+        visible = html_lib.escape(phone, quote=True)
+        prefix = "+" if phone.startswith("+") else ""
+        target = html_lib.escape("tel:" + prefix + digits, quote=True)
+        escaped_text = escaped_text.replace(
+            visible, f'<a href="{target}">{visible}</a>')
+    return escaped_text
+
+
 def _render_html(greeting: str, body_raw: str, note: str) -> str:
     """Fill the minimal HTML wrapper. All generated copy is HTML-escaped."""
     global _html_template_cache
@@ -98,7 +125,7 @@ def _render_html(greeting: str, body_raw: str, note: str) -> str:
         para = para.strip()
         if not para:
             continue
-        safe = html_lib.escape(para)
+        safe = _link_contact_details(html_lib.escape(para))
         paragraphs.append(
             f'<p style="margin:0 0 16px 0;line-height:1.6;">{safe}</p>')
 
