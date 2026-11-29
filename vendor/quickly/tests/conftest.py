@@ -21,11 +21,35 @@ os.environ.setdefault("QUICKLY_PREBUILT_IMAGE", "0")
 
 import contextlib
 import uuid
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from datetime import datetime
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+
+
+@pytest.fixture
+def authenticated_client():
+    """TestClient for protected application routes without testing auth itself."""
+    from fastapi.testclient import TestClient
+    from app.auth import get_current_user
+    from app.main import app
+
+    previous = app.dependency_overrides.get(get_current_user)
+
+    async def _test_user():
+        return SimpleNamespace(id=1, role="admin", is_active=True, email="test@example.com")
+
+    app.dependency_overrides[get_current_user] = _test_user
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous
 
 from app.database import Base
 from app.models import (

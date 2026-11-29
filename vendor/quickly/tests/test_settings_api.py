@@ -66,7 +66,7 @@ async def test_test_mode_settings_api(engine):
 
 
 @pytest.mark.asyncio
-async def test_add_opens_setting_endpoint(session):
+async def test_add_opens_setting_endpoint(session, authenticated_client):
     """Verify the ``POST /api/settings/add-opens`` helper adds events.
 
     Create a minimal email log then invoke the new endpoint via HTTP;
@@ -86,12 +86,11 @@ async def test_add_opens_setting_endpoint(session):
     log_id = log.id  # save before expiring
     await session.commit()
 
-    with TestClient(app) as client:
-        resp = client.post("/api/settings/add-opens")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["added"] == 1
-        assert data["total"] == 1
+    resp = authenticated_client.post("/api/settings/add-opens")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["added"] == 1
+    assert data["total"] == 1
 
     # expire the session cache so we read fresh data committed by the endpoint
     session.expire_all()

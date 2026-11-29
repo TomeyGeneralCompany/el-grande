@@ -5,10 +5,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 
-def test_mcp_setup_public():
-    """MCP setup is public (URLs + Cursor fragment only; secrets are placeholders)."""
-    with TestClient(app) as client:
-        r = client.get("/api/settings/mcp-setup")
+def test_mcp_setup_authenticated(authenticated_client):
+    """The MCP setup response is available to an authenticated operator."""
+    r = authenticated_client.get("/api/settings/mcp-setup")
     assert r.status_code == 200
     data = r.json()
     assert "mcp_http_url" in data and "cursor_mcp_fragment" in data

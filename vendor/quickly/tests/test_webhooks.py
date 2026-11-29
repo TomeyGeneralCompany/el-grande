@@ -5,12 +5,22 @@ monkeypatches / unittest.mock for HTTP calls so no real network is needed.
 """
 from __future__ import annotations
 
+import socket
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.models import Webhook
 from app.webhooks import fire_webhook_event, _post_webhook
+
+
+@pytest.fixture(autouse=True)
+def _resolve_test_hosts_to_public_ip(monkeypatch):
+    """Keep dispatch tests offline while exercising the strict DNS guard."""
+    def fake_getaddrinfo(host, port, *_args, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+
+    monkeypatch.setattr("app.security.socket.getaddrinfo", fake_getaddrinfo)
 
 
 # ---------------------------------------------------------------------------

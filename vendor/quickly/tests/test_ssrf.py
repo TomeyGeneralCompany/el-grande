@@ -63,7 +63,13 @@ def test_is_private_ip_blocks_unparseable():
 # ---------------------------------------------------------------------------
 
 
-def test_validate_webhook_url_accepts_public_https():
+def test_validate_webhook_url_accepts_public_https(monkeypatch):
+    monkeypatch.setattr(
+        "app.security.socket.getaddrinfo",
+        lambda host, port, *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))
+        ],
+    )
     assert validate_webhook_url("https://example.com/hook") is None
 
 
@@ -233,7 +239,13 @@ async def test_dispatch_blocks_dns_rebind_to_private(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dispatch_does_not_follow_redirects():
+async def test_dispatch_does_not_follow_redirects(monkeypatch):
+    monkeypatch.setattr(
+        "app.security.socket.getaddrinfo",
+        lambda host, port, *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))
+        ],
+    )
     wh = Webhook(id=1, url="https://example.com/hook", secret="", events=[], active=True)
     mock_client = _mock_client()
 
