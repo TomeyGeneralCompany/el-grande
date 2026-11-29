@@ -44,6 +44,8 @@ def prepare_local_data():
     DATA.chmod(0o700)
     (DATA / "data").mkdir(exist_ok=True)
     (DATA / "data").chmod(0o700)
+    (DATA / "outreach").mkdir(exist_ok=True)
+    (DATA / "outreach").chmod(0o700)
     local_db=DATA / "data" / "tickets.sqlite3"
     if not local_db.exists():
         # Migrate any tickets from the earlier developer checkout.
@@ -67,7 +69,12 @@ def ensure_first_run_defaults():
         "EL_GRANDE_CONTROLLER_TOKEN":secrets.token_urlsafe(48),
         "EL_GRANDE_CONTROLLER_URL":"http://127.0.0.1:8766",
         "EL_GRANDE_QWEN_MODEL":"qwen3:4b",
-        "EL_GRANDE_OLLAMA_URL":"http://127.0.0.1:11434/api/chat"
+        "EL_GRANDE_OLLAMA_URL":"http://127.0.0.1:11434/api/chat",
+        "SMTP_HOST":"smtp.gmail.com",
+        "SMTP_PORT":"587",
+        "IMAP_HOST":"imap.gmail.com",
+        "IMAP_PORT":"993",
+        "OUTREACH_AUTOSEND_ENABLED":"0"
     }
     existing=read_env()
     write_env({key:value for key,value in values.items() if key not in existing})
@@ -107,6 +114,18 @@ def open_dashboard():
         if desk.returncode:
             messagebox.showerror("El Grande startup", desk.stderr.strip() or "Could not start the service.")
             return
+    outreach = service("enable", "el-grande-outreach.service")
+    if not outreach.returncode:
+        outreach = service("restart", "el-grande-outreach.service")
+    if outreach.returncode:
+        messagebox.showerror(
+            "El Grande outreach startup",
+            outreach.stderr.strip() or "The local prospecting and email service could not start.")
+    timer = service("enable", "--now", "el-grande-outreach-send.timer")
+    if timer.returncode:
+        messagebox.showerror(
+            "El Grande email scheduler",
+            timer.stderr.strip() or "The email scheduler could not start.")
     for _ in range(40):
         if try_dashboard(settings):
             webbrowser.open(URL + ("/settings" if "--setup" in sys.argv else ""))

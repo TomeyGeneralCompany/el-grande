@@ -1,5 +1,6 @@
 build/
 artifacts/
+packaging/private/
 __pycache__/
 # All by Devoll local runtime and credentials
 integrations/all_by_devoll/data/

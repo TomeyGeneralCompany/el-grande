@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 # ---------------------------------------------------------------- paths ----
 BASE_DIR = Path(__file__).parent
+OUTLEAD_HOME = Path(os.environ.get("OUTLEAD_HOME", str(BASE_DIR)))
 
 # Loads a local .env file (SMTP_EMAIL / SMTP_APP_PASSWORD) into the real
 # environment if one exists at the project root — path given explicitly so
@@ -18,15 +19,15 @@ BASE_DIR = Path(__file__).parent
 # gitignored — never commit real credentials. A missing .env is a silent
 # no-op (fine for every script except outreach.py --live, which needs these
 # two variables set).
-load_dotenv(BASE_DIR / ".env")
-LOGS_DIR = BASE_DIR / "logs"
+load_dotenv(os.environ.get("OUTLEAD_ENV_FILE", str(BASE_DIR / ".env")))
+LOGS_DIR = OUTLEAD_HOME / "logs"
 # Dedicated Chrome profile so a one-time manual login persists across runs
 # (defeats Google's logged-out "sign in to see more" feed truncation).
 # Never commit this folder — it holds live session cookies. Use a BURNER
 # Google account here, never a personal or business one.
 PROFILE_DIR = BASE_DIR / "profile"
-DB_PATH = BASE_DIR / "leads.db"          # SQLite store (dedupe + accumulation)
-EXPORTS_DIR = BASE_DIR / "exports"       # CSV spreadsheets, one per run
+DB_PATH = OUTLEAD_HOME / "leads.db"      # SQLite store (dedupe + accumulation)
+EXPORTS_DIR = OUTLEAD_HOME / "exports"   # CSV spreadsheets, one per run
 
 # -------------------------------------------------------------- browser ----
 BROWSER = {
@@ -219,10 +220,10 @@ QUALIFY = {
 #                       create one at https://myaccount.google.com/apppasswords
 #                       (requires 2-Step Verification to be turned on first)
 SMTP = {
-    "host": "smtp.gmail.com",
-    "port": 587,
-    "imap_host": "imap.gmail.com",   # for reading replies
-    "imap_port": 993,
+    "host": os.environ.get("SMTP_HOST", "smtp.gmail.com"),
+    "port": int(os.environ.get("SMTP_PORT", "587")),
+    "imap_host": os.environ.get("IMAP_HOST", "imap.gmail.com"),
+    "imap_port": int(os.environ.get("IMAP_PORT", "993")),
 }
 
 # Who your emails come from. Shown in every footer — an honest sender
@@ -232,7 +233,7 @@ SMTP = {
 OUTREACH_IDENTITY = {
     "from_name": os.environ.get("OUTREACH_FROM_NAME", "Your Name"),
     "title": os.environ.get("OUTREACH_TITLE", "Founder"),
-    "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "Your Company"),
+    "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "All by Devoll"),
     # href target; the email displays the business name, not the raw URL
     "website": os.environ.get("OUTREACH_WEBSITE", "example.com"),
     "calendly_url": os.environ.get("OUTREACH_BOOKING_URL",
@@ -254,15 +255,32 @@ IDENTITY_IS_PLACEHOLDER = (
 # WHAT YOU SELL. This is the only description of your offer in the system —
 # the LLM writes every email from it (enrichment/llm_writer.py), so make it
 # concrete. Two sentences beats a paragraph. Set in .env.
+_DEFAULT_OUTREACH_SERVICES = {
+    "cleanouts": "low-cost cleanouts and removal of old stock and fixtures",
+    "routine_trash": "scheduled business trash pickup",
+    "scrap_metal": "scrap metal collection for welders and contractors",
+    "construction_debris": "construction debris and trash removal",
+    "vehicle_maintenance": "business vehicle service and maintenance",
+}
 OUTREACH_OFFER = {
     "what_you_sell": os.environ.get(
         "OUTREACH_WHAT_YOU_SELL",
-        "a service that helps local businesses win more customers."),
-    # The pain you lead with — the reason a stranger should care in line one.
+        "All by Devoll provides affordable cleanouts, routine trash removal, scrap metal collection, construction debris removal, and business vehicle servicing and maintenance in Manistee County."),
+    # Service descriptions are the operator-editable catalog supplied to
+    # Qwen's research stage and required intro paragraph.
+    "services": _DEFAULT_OUTREACH_SERVICES,
+    "service_keywords": {
+        "cleanouts": ["cleanout", "old", "stock", "fixture", "jewelry", "display"],
+        "routine_trash": ["routine", "trash", "pickup", "waste"],
+        "scrap_metal": ["scrap", "metal", "welding", "welder", "fabrication"],
+        "construction_debris": ["construction", "debris", "job-site", "contractor"],
+        "vehicle_maintenance": ["vehicle", "servicing", "maintenance", "fleet"],
+    },
+    # Keep the business value claim careful: no invented savings or fixed
+    # quote. The owner can set the exact offer in El Grande Settings.
     "angle": os.environ.get(
         "OUTREACH_ANGLE",
-        "they are losing customers they already paid to attract, and a small "
-        "fix would recover them."),
+        "offer a practical, lower-cost option for routine removal and maintenance; never invent a price or savings amount."),
 }
 
 # ------------------------------------------------ mailbox verification ----

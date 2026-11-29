@@ -107,7 +107,10 @@ _MIGRATIONS = ([
      ("fit_reason", "TEXT"), ("qualify_status", "TEXT")]
   + [("vertical", "TEXT")]
   + [("personal_line", "TEXT")]    # legacy (superseded by llm_emails)
-  + [("llm_emails", "TEXT")]       # JSON: LLM-written 3-step sequence + greeting
+  + [("llm_emails", "TEXT")]       # JSON: gated Qwen draft, research, and sections
+  + [("business_research_json", "TEXT")]
+  + [("business_research_at", "TEXT")]
+  + [("email_review_status", "TEXT")]
   + [("reviews_text", "TEXT")]     # JSON: captured Google reviews (opt-in group)
   # Homepage text, kept so the gate can check accreditations and out-of-hours
   # claims without going back to the network. That's what makes a gate re-run
@@ -124,7 +127,9 @@ _MIGRATIONS = ([
      ("quality_ratio", "REAL"), ("praise_point", "TEXT"),
      ("quotes", "TEXT"),          # JSON: the 1-2 quotes with date + stars
      ("judge_verdict", "TEXT"),   # JSON: cached LLM verdict, so re-runs are free
-     ("gated_at", "TEXT")])
+     ("gated_at", "TEXT"),
+     ("discovery_source", "TEXT"), ("discovery_url", "TEXT"),
+     ("discovered_at", "TEXT"), ("location_verified", "INTEGER")])
 
 
 # Field groups the operator can switch on/off per run. Maps-side groups are
@@ -184,6 +189,134 @@ def migrate(conn) -> None:
         if column not in have:
             conn.execute(f"ALTER TABLE leads ADD COLUMN {column} {coltype}")
             log.debug("migration: added leads.%s", column)
+    # Old generated sequences predate the required content gates. Keep them
+    # visible for review, but never silently approve them for sending.
+    conn.execute("UPDATE leads SET email_review_status='pending' "
+                 "WHERE llm_emails IS NOT NULL AND email_review_status IS NULL")
+    conn.commit()
+
+
+def seed_contact_file(conn, filename: str, source_key: str) -> int:
+    """Import one bundled CSV once, preserving edits to contacts already present."""
+    import re
+    from pathlib import Path
+
+    marker = f"seed:{source_key}"
+    if conn.execute("SELECT 1 FROM settings WHERE key = ?", (marker,)).fetchone():
+        return 0
+    inserted = 0
+    with Path(filename).open(newline="", encoding="utf-8-sig") as source:
+        for row in csv.DictReader(source):
+            name = (row.get("name") or "").strip()
+            if not name:
+                continue
+            key = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+            place_key = f"manistee-initial:{key}"
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO leads
+                   (place_key,name,category,address,phone,website,email,email_status,
+                    query,vertical,fit_reason,website_text,status,first_seen,last_seen)
+                   VALUES (?,?,?,?,?,?,?,'unknown',?,'local',?,?, 'extracted',?,?)""",
+                (place_key, name, row.get("category") or "Local prospect",
+                 row.get("address") or "", row.get("phone") or "",
+                 row.get("website") or "", row.get("email") or "",
+                 "Manistee County initial contacts",
+                 row.get("work_to_pitch") or "",
+                 "Publicly listed contact details from the initial list. "
+                 "Potential service fit noted in that list: "
+                 + (row.get("work_to_pitch") or "not specified"),
+                 now, now),
+            )
+            inserted += cur.rowcount
+    conn.execute("INSERT INTO settings(key,value) VALUES(?,?)",
+                 (marker, json.dumps({"inserted": inserted})))
+    conn.commit()
+    return inserted
+
+
+def initial_contacts(conn) -> list[dict]:
+    """Return bundled and directory-discovered Manistee contacts."""
+    cur = conn.execute(
+        """SELECT place_key,name,category,address,phone,email,email_status,fit_reason,
+                  website,discovery_source,discovery_url,location_verified
+           FROM leads
+           WHERE place_key LIKE 'manistee-initial:%' OR discovery_source IS NOT NULL
+           ORDER BY name""")
+    cols = [column[0] for column in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def record_directory_lead(conn, item: dict, source: str, now: str,
+                          location_verified: bool) -> tuple[str, bool]:
+    """Persist one public directory listing and merge exact existing contacts."""
+    import hashlib
+    import unicodedata
+
+    def norm(value):
+        folded = unicodedata.normalize("NFKD", str(value or "")).encode(
+            "ascii", "ignore").decode().lower()
+        return re.sub(r"[^a-z0-9]+", "", folded)
+
+    name = (item.get("name") or "").strip()
+    if not name:
+        return "", False
+    phone = re.sub(r"\D", "", item.get("phone") or "")
+    name_key = norm(name)
+    rows = conn.execute(
+        """SELECT place_key,name,phone FROM leads
+           WHERE place_key LIKE 'manistee-initial:%' OR discovery_source IS NOT NULL"""
+    ).fetchall()
+    match = next((row for row in rows if norm(row[1]) == name_key), None)
+    if match is None and len(phone) >= 10:
+        match = next((row for row in rows
+                      if re.sub(r"\D", "", row[2] or "") == phone), None)
+
+    if match:
+        place_key = match[0]
+        trusted_location = location_verified or place_key.startswith("manistee-initial:")
+        conn.execute(
+            """UPDATE leads SET
+                 category=COALESCE(NULLIF(category,''), ?),
+                 address=COALESCE(NULLIF(address,''), ?),
+                 phone=COALESCE(NULLIF(phone,''), ?),
+                 website=COALESCE(NULLIF(website,''), ?),
+                 discovery_source=?, discovery_url=?, discovered_at=?,
+                 location_verified=MAX(COALESCE(location_verified,0),?), last_seen=?
+               WHERE place_key=?""",
+            (item.get("category"), item.get("address"), item.get("phone"),
+             item.get("website"), source, item.get("source_url"), now,
+             int(trusted_location), now,
+             place_key),
+        )
+        conn.commit()
+        return place_key, False
+
+    signature = "|".join((name_key, norm(item.get("address")), phone))
+    suffix = hashlib.sha256(signature.encode()).hexdigest()[:20]
+    place_key = f"manistee-directory:{suffix}"
+    conn.execute(
+        """INSERT OR IGNORE INTO leads
+           (place_key,name,category,address,phone,website,maps_url,query,vertical,
+            status,first_seen,last_seen,discovery_source,discovery_url,discovered_at,
+            location_verified)
+           VALUES (?,?,?,?,?,?, '', 'Manistee public directory', 'local',
+                   'extracted',?,?,?,?,?,?)""",
+        (place_key, name, item.get("category"), item.get("address"),
+         item.get("phone"), item.get("website"), now, now, source,
+         item.get("source_url"), now, int(location_verified)),
+    )
+    conn.commit()
+    return place_key, conn.execute(
+        "SELECT changes()"
+    ).fetchone()[0] == 1
+
+
+def set_manual_email_status(conn, place_key: str, status: str, now: str) -> None:
+    """Save the syntax-and-MX result for a user-supplied email address."""
+    conn.execute(
+        "UPDATE leads SET email_status=?, status='enriched', last_seen=? WHERE place_key=?",
+        (status, now, place_key))
     conn.commit()
 
 
@@ -244,17 +377,20 @@ def save_lead(conn, lead, now: str, vertical=None) -> bool:
 
 # ------------------------------------------------ email enrichment ----
 
-def leads_needing_email(conn, query=None, limit=None) -> list:
+def leads_needing_email(conn, query=None, limit=None, discovery_source=None) -> list:
     """Leads that have a website but haven't been through enrichment yet.
     Returns (place_key, name, website) tuples. This IS the resume list —
     already-enriched leads are excluded, so a re-run only does what's left."""
     sql = ("SELECT place_key, name, website, category, query, rating, reviews, "
-           "reviews_text FROM leads WHERE website IS NOT NULL AND website != '' "
+           "reviews_text, fit_reason, address FROM leads WHERE website IS NOT NULL AND website != '' "
            "AND status = 'extracted'")
     params = []
     if query:
         sql += " AND query = ?"
         params.append(query)
+    if discovery_source:
+        sql += " AND discovery_source = ?"
+        params.append(discovery_source)
     sql += " ORDER BY reviews DESC"   # richest businesses first
     if limit:
         sql += " LIMIT ?"
@@ -281,10 +417,29 @@ def save_enrichment(conn, place_key, email, all_emails, source, status,
 
 
 def save_llm_emails(conn, place_key, emails_json, now) -> None:
-    """Store the validated LLM-written email sequence (JSON) for one lead."""
+    """Store a gated Qwen preview and its durable evidence record."""
+    try:
+        payload = json.loads(emails_json)
+    except (TypeError, json.JSONDecodeError):
+        raise ValueError("Refusing to store non-JSON generated email")
+    if payload.get("version") != 2 or payload.get("gates_passed") is not True:
+        raise ValueError("Refusing to store an email that did not pass all gates")
+    research = payload.get("business_research") or {}
     conn.execute(
-        "UPDATE leads SET llm_emails = ?, last_seen = ? WHERE place_key = ?",
-        (emails_json, now, place_key),
+        """UPDATE leads SET llm_emails = ?, business_research_json = ?,
+               business_research_at = ?, email_review_status = 'pending',
+               last_seen = ? WHERE place_key = ?""",
+        (emails_json, json.dumps(research, ensure_ascii=False), now, now, place_key),
+    )
+    conn.commit()
+
+
+def set_email_review_status(conn, place_key, status, now) -> None:
+    if status not in ("pending", "approved", "rejected"):
+        raise ValueError("Unknown email review status")
+    conn.execute(
+        "UPDATE leads SET email_review_status = ?, last_seen = ? WHERE place_key = ?",
+        (status, now, place_key),
     )
     conn.commit()
 
@@ -306,7 +461,8 @@ def leads_missing_emails_copy(conn) -> list:
 
 # ------------------------------------------------------ lead qualifier ----
 
-def leads_for_qualification(conn, query=None, force=False, limit=None) -> list:
+def leads_for_qualification(conn, query=None, force=False, limit=None,
+                            discovery_source=None) -> list:
     """Full rows (as dicts) ready to score. Runs on whatever data exists — the
     qualifier is rule-based and works with or without enrichment. By default
     only leads not yet qualified (this IS the resume behavior); force=True
@@ -316,6 +472,9 @@ def leads_for_qualification(conn, query=None, force=False, limit=None) -> list:
     if query:
         where.append("query = ?")
         params.append(query)
+    if discovery_source:
+        where.append("discovery_source = ?")
+        params.append(discovery_source)
     if not force:
         where.append("qualify_status IS NULL")
     if where:
@@ -392,6 +551,8 @@ def leads_ready_for_outreach(conn, query=None, vertical=None) -> list:
         WHERE l.qualify_status = 'qualified'
           AND l.email IS NOT NULL AND l.email != ''
           AND l.email_status = 'valid'
+          AND l.email_review_status = 'approved'
+          AND COALESCE(l.location_verified,1) = 1
           AND s.place_key IS NULL
           AND sup.email IS NULL
     """
@@ -434,7 +595,7 @@ def sequence_row(conn, place_key) -> dict | None:
     cur = conn.execute(
         """SELECT s.place_key, s.service_fit, s.current_step, s.next_send_at,
                   s.first_sent_at, l.name, l.email, l.category, l.fit_reason,
-                  l.llm_emails
+                  l.llm_emails, l.email_review_status
            FROM outreach_sequences s JOIN leads l ON l.place_key = s.place_key
            WHERE s.place_key = ?""",
         (place_key,),
@@ -456,7 +617,7 @@ def due_sequences(conn, now, vertical=None, latest=False, limit=None,
     is the legacy spelling of order='latest'."""
     sql = """SELECT s.place_key, s.service_fit, s.current_step, s.next_send_at,
                     s.first_sent_at, s.started_at, l.name, l.email, l.category,
-                    l.fit_reason, l.llm_emails
+                    l.fit_reason, l.llm_emails, l.email_review_status
              FROM outreach_sequences s JOIN leads l ON l.place_key = s.place_key
              WHERE s.status = 'active' AND s.next_send_at <= ?"""
     params = [now]

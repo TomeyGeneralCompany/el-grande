@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import threading
 import time
 import urllib.request
@@ -842,6 +843,17 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/settings/save":
                 office_settings.save(data)
                 return self.redirect("/settings?status=saved")
+            if path=="/settings/save-outreach":
+                try:
+                    office_settings.save(data)
+                    restarted=subprocess.run(
+                        ["systemctl","--user","restart","el-grande-outreach.service"],
+                        capture_output=True,text=True,timeout=15)
+                    if restarted.returncode:
+                        return self.redirect("/settings?status=outreach-failed")
+                except (ValueError,OSError,subprocess.SubprocessError):
+                    return self.redirect("/settings?status=outreach-failed")
+                return self.redirect("/settings?status=outreach-saved")
             if path=="/settings/save-bank":
                 try:
                     office_settings.save_bank(data)

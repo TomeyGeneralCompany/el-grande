@@ -9,6 +9,7 @@ cover the guarantees that must never silently break:
 
 Offline: no network, no SMTP, temp DB only. Run: python tests/test_send_safety.py
 """
+import hashlib
 import json
 import os
 import smtplib
@@ -32,13 +33,50 @@ def check(name, cond, detail=""):
     print(f"  ok: {name}")
 
 
-def body(text="Their roofing work across Dallas is clearly busy this season. "):
-    return text * 4 + "[BOOK_LINK]"
-
-
 def emails_json(name="Baker Roofing"):
-    return json.dumps({"greeting_name": name,
-                       "steps": [{"subject": "missed calls", "body": body()}] * 3})
+    source = "Baker Roofing provides residential roof repair and roof replacement."
+    sections = {
+        "greeting": f"Hello {name} team,",
+        "thanks": "Thank you for taking the time to read this note.",
+        "business_intro": ("All by Devoll offers low-cost cleanouts, scheduled trash pickup, "
+                           "scrap metal collection, construction debris removal, and vehicle "
+                           "service and maintenance."),
+        "tailored_benefit": ("For roofing crews, scheduled trash pickup can give you a lower-cost "
+                             "option to clear routine packaging and job-site waste."),
+        "invitation": ("Contact us for more information, or reply with any questions about "
+                       "service options."),
+    }
+    research = {
+        "business_summary": source,
+        "facts": [{"claim": "The company provides roof repair and replacement.",
+                   "quote": source}],
+        "service_matches": [{"service_id": "routine_trash",
+                             "reason": "Roofing crews may have routine packaging and job-site waste."}],
+        "source_digest": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "source_url": "https://example.test",
+    }
+    return json.dumps({
+        "version": 2, "review_status": "pending", "business_research": research,
+        "gate_checklist": {
+            "evidence_quotes_verified": True,
+            "all_three_emails_have_greeting": True,
+            "all_three_emails_thank_reader": True,
+            "all_three_identify_business_and_services": True,
+            "all_three_have_researched_service_benefit": True,
+            "all_three_invite_contact": True,
+            "all_paragraphs_passed_sequential_gate": True,
+        },
+        "gates_passed": True,
+        "steps": [{"subject": "a local service question",
+                   "body": "\\n\\n".join(sections[key] for key in
+                       ("thanks", "business_intro", "tailored_benefit", "invitation")),
+                   "sections": sections, "service_id": "routine_trash"} for _ in range(3)],
+    })
+
+
+def save_approved_test_emails(conn, key, now):
+    store.save_llm_emails(conn, key, emails_json(), now)
+    store.set_email_review_status(conn, key, "approved", now)
 
 
 _db_counter = [0]
@@ -87,7 +125,7 @@ with patch.dict(config.SEQUENCE, {"dry_run": False}), \
 
 # ------------------------------------------- 2. dry run mutates nothing ----
 conn, path, now = fresh_db()
-store.save_llm_emails(conn, "k1", emails_json(), now)
+save_approved_test_emails(conn, "k1", now)
 before = conn.execute("SELECT current_step, status, next_send_at "
                       "FROM outreach_sequences WHERE place_key='k1'").fetchone()
 row = store.due_sequences(conn, now)[0]
@@ -111,7 +149,7 @@ check("...and the sequence stays active for a later backfill",
                     ).fetchone()[0] == "active")
 
 # --------------------------- 4. our network failure must not burn a lead ----
-store.save_llm_emails(conn2, "k1", emails_json(), now2)
+save_approved_test_emails(conn2, "k1", now2)
 row2 = store.due_sequences(conn2, now2)[0]
 with patch("sequencer.mailer.smtplib.SMTP",
            side_effect=socket.gaierror(11001, "getaddrinfo failed")), \
@@ -137,7 +175,7 @@ check("...and the sequence is stopped",
 
 # ------------------------------------- 5. suppression is always enforced ----
 conn3, path3, now3 = fresh_db()
-store.save_llm_emails(conn3, "k1", emails_json(), now3)
+save_approved_test_emails(conn3, "k1", now3)
 store.add_suppression(conn3, "a@x.com", "unsubscribe_reply", now3)
 row3 = store.due_sequences(conn3, now3)[0]
 with patch("sequencer.mailer.smtplib.SMTP") as smtp:
@@ -147,17 +185,19 @@ check("...and SMTP was never opened for it", not smtp.called)
 
 # --------------------------------------- 6. rendering never leaks/breaks ----
 from sequencer import templates                       # noqa: E402
-subj, text, html = templates.render_email("dental", 0, {"llm_emails": emails_json()})
-check("render fills the booking link, no placeholder left",
-      "[BOOK_LINK]" not in text and config.OUTREACH_IDENTITY["calendly_url"] in text)
+subj, text, html = templates.render_email("dental", 0, {"llm_emails": emails_json(), "email_review_status": "approved"})
+check("render uses the Qwen greeting and content without link placeholders",
+      text.startswith("Hello Baker Roofing team,") and "[BOOK_LINK]" not in text)
 check("footer carries an opt-out", "UNSUBSCRIBE" in text.upper())
 check("no unfilled template braces", "{" not in html.split("<body")[1])
-evil = json.dumps({"greeting_name": "Baker Roofing", "steps": [
-    {"subject": "hi", "body": "Nice <script>alert(1)</script> work in Dallas. " * 4
-                              + "[BOOK_LINK]"}] * 3})
-_, _, ehtml = templates.render_email("dental", 0, {"llm_emails": evil})
+evil_data = json.loads(emails_json())
+evil_data["steps"][0]["body"] += "\\n\\nNice <script>alert(1)</script> work in Dallas."
+evil = json.dumps(evil_data)
+_, _, ehtml = templates.render_email("dental", 0, {"llm_emails": evil, "email_review_status": "approved"})
 check("injected markup is escaped in HTML",
       "<script>alert" not in ehtml and "&lt;script&gt;" in ehtml)
+check("unreviewed Qwen preview cannot render into a sendable message",
+      templates.render_email("dental", 0, {"llm_emails": emails_json(), "email_review_status": "pending"}) is None)
 check("lead with no copy renders None (caller must skip)",
       templates.render_email("dental", 0, {}) is None)
 

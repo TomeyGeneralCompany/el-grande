@@ -49,6 +49,8 @@ def _parse_args():
                    help="enqueue at most N new leads this run")
     p.add_argument("--skip-replies", action="store_true",
                    help="don't check the inbox this pass")
+    p.add_argument("--follow-ups-only", action="store_true",
+                   help="send due later steps only; never enroll or send a first email")
     p.add_argument("--vertical", default=None, metavar="KEY",
                    help="only touch this business type (e.g. dental, insurance) "
                         "-- both enqueueing and sending are restricted to it")
@@ -199,7 +201,7 @@ def send_one_step(conn, row, dry_run: bool, now: str) -> str:
 
 
 def send_due(conn, dry_run: bool, now: str, vertical=None, count=None,
-            latest=False, campaign=None, order=None) -> dict:
+            latest=False, campaign=None, order=None, follow_ups_only=False) -> dict:
     """Send (or preview) whatever's due. `vertical` restricts to one business
     type; `campaign` to one scrape query (the Email Sender page's scope);
     `count` caps how many get touched this pass; `order`/`latest` pick who
@@ -215,6 +217,8 @@ def send_due(conn, dry_run: bool, now: str, vertical=None, count=None,
 
     due = store.due_sequences(conn, now, vertical=vertical, latest=latest,
                               limit=count, query=campaign, order=order)
+    if follow_ups_only:
+        due = [row for row in due if row["current_step"] > 0]
     for i, row in enumerate(due):
         if not dry_run and counts["sent"] >= remaining:
             log.info("  Daily send cap reached — %d lead(s) remain for next run.",
@@ -252,8 +256,8 @@ def main() -> int:
         # User-edited timing (Sequences page) wins over the config default.
         sequence.set_delays(campaigns.step_delays(conn))
 
-        new_count = enqueue_new_leads(conn, args.query, args.limit, now,
-                                      vertical=args.vertical)
+        new_count = 0 if args.follow_ups_only else enqueue_new_leads(
+            conn, args.query, args.limit, now, vertical=args.vertical)
         log.info("  Enqueued %d new lead(s) into sequences.", new_count)
 
         if not args.skip_replies:
@@ -265,7 +269,8 @@ def main() -> int:
         log.info("\n  Sending due steps...")
         send_counts = send_due(conn, dry_run, now, vertical=args.vertical,
                                count=args.count, latest=args.latest,
-                               campaign=args.campaign, order=args.order)
+                               campaign=args.campaign, order=args.order,
+                               follow_ups_only=args.follow_ups_only)
 
         log.info("\n  ===== SUMMARY =====")
         log.info("  New sequences started : %d", new_count)

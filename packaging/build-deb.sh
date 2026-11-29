@@ -2,12 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
-VERS="${1:-0.14.0}"
+VERS="${1:-0.17.0}"
 OUT="$ROOT/artifacts"
 PKG="$ROOT/build/el-grande-package"
 rm -rf "$PKG"
 mkdir -p "$PKG/DEBIAN" "$PKG/opt/el-grande/integrations/all_by_devoll" \
     "$PKG/opt/el-grande/packaging" \
+    "$PKG/opt/el-grande/outreach" \
     "$PKG/usr/share/applications" "$PKG/usr/lib/systemd/user" "$OUT"
 find integrations/all_by_devoll -maxdepth 1 -type f -name '*.py' \
     ! -name 'test_*.py' \
@@ -17,6 +18,16 @@ cp -a integrations/all_by_devoll/brand/*.png "$PKG/opt/el-grande/integrations/al
 cp -a packaging/el-grande-launcher.py "$PKG/opt/el-grande/packaging/"
 cp -a packaging/el-grande.desktop "$PKG/usr/share/applications/"
 cp -a packaging/el-grande-*.service "$PKG/usr/lib/systemd/user/"
+cp -a packaging/el-grande-*.timer "$PKG/usr/lib/systemd/user/"
+tar -C vendor/outlead --exclude='__pycache__' --exclude='*.pyc' \
+    --exclude='.env' --exclude='leads.db' --exclude='logs' \
+    --exclude='exports' --exclude='profile' --exclude='tests' \
+    --exclude='frontend/node_modules' -cf - . | \
+    tar -C "$PKG/opt/el-grande/outreach" -xf -
+if [[ -f packaging/private/manistee-county-prospects.csv ]]; then
+    install -D -m 0644 packaging/private/manistee-county-prospects.csv \
+        "$PKG/opt/el-grande/outreach/data/manistee-county-prospects.csv"
+fi
 install -D -m 0644 LICENSE "$PKG/usr/share/doc/el-grande/copyright"
 cat >"$PKG/DEBIAN/control" <<EOF
 Package: el-grande
@@ -25,10 +36,10 @@ Section: office
 Priority: optional
 Architecture: all
 Maintainer: Tomey General Company <noreply@github.com>
-Depends: python3 (>= 3.10), python3-tk, python3-reportlab
-Description: All by Devoll local job desk
- Work orders, stock, purchasing, receipts, PDF invoices and the cashbook
- use one local SQLite database.
+Depends: python3 (>= 3.10), python3-tk, python3-reportlab, python3-flask, python3-httpx, python3-dnspython, python3-dotenv
+Description: El Grande local operations and outreach
+ Local jobs, inventory, invoicing, cashbook, prospect management, and paced
+ email outreach with an authenticated local Qwen controller.
 EOF
 chmod 755 "$PKG/opt/el-grande/packaging/el-grande-launcher.py"
 dpkg-deb --root-owner-group --build "$PKG" "$OUT/el-grande_${VERS}_all.deb"
