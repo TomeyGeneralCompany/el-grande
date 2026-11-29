@@ -124,7 +124,9 @@ _MIGRATIONS = ([
      ("quality_ratio", "REAL"), ("praise_point", "TEXT"),
      ("quotes", "TEXT"),          # JSON: the 1-2 quotes with date + stars
      ("judge_verdict", "TEXT"),   # JSON: cached LLM verdict, so re-runs are free
-     ("gated_at", "TEXT")])
+     ("gated_at", "TEXT"),
+     ("discovery_source", "TEXT"), ("discovery_url", "TEXT"),
+     ("discovered_at", "TEXT"), ("location_verified", "INTEGER")])
 
 
 # Field groups the operator can switch on/off per run. Maps-side groups are
@@ -227,12 +229,80 @@ def seed_contact_file(conn, filename: str, source_key: str) -> int:
 
 
 def initial_contacts(conn) -> list[dict]:
-    """Return the bundled initial list for the installed prospect screen."""
+    """Return bundled and directory-discovered Manistee contacts."""
     cur = conn.execute(
-        """SELECT place_key,name,category,address,phone,email,email_status,fit_reason
-           FROM leads WHERE place_key LIKE 'manistee-initial:%' ORDER BY name""")
+        """SELECT place_key,name,category,address,phone,email,email_status,fit_reason,
+                  website,discovery_source,discovery_url,location_verified
+           FROM leads
+           WHERE place_key LIKE 'manistee-initial:%' OR discovery_source IS NOT NULL
+           ORDER BY name""")
     cols = [column[0] for column in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def record_directory_lead(conn, item: dict, source: str, now: str,
+                          location_verified: bool) -> tuple[str, bool]:
+    """Persist one public directory listing and merge exact existing contacts."""
+    import hashlib
+    import unicodedata
+
+    def norm(value):
+        folded = unicodedata.normalize("NFKD", str(value or "")).encode(
+            "ascii", "ignore").decode().lower()
+        return re.sub(r"[^a-z0-9]+", "", folded)
+
+    name = (item.get("name") or "").strip()
+    if not name:
+        return "", False
+    phone = re.sub(r"\D", "", item.get("phone") or "")
+    name_key = norm(name)
+    rows = conn.execute(
+        """SELECT place_key,name,phone FROM leads
+           WHERE place_key LIKE 'manistee-initial:%' OR discovery_source IS NOT NULL"""
+    ).fetchall()
+    match = next((row for row in rows if norm(row[1]) == name_key), None)
+    if match is None and len(phone) >= 10:
+        match = next((row for row in rows
+                      if re.sub(r"\D", "", row[2] or "") == phone), None)
+
+    if match:
+        place_key = match[0]
+        trusted_location = location_verified or place_key.startswith("manistee-initial:")
+        conn.execute(
+            """UPDATE leads SET
+                 category=COALESCE(NULLIF(category,''), ?),
+                 address=COALESCE(NULLIF(address,''), ?),
+                 phone=COALESCE(NULLIF(phone,''), ?),
+                 website=COALESCE(NULLIF(website,''), ?),
+                 discovery_source=?, discovery_url=?, discovered_at=?,
+                 location_verified=MAX(COALESCE(location_verified,0),?), last_seen=?
+               WHERE place_key=?""",
+            (item.get("category"), item.get("address"), item.get("phone"),
+             item.get("website"), source, item.get("source_url"), now,
+             int(trusted_location), now,
+             place_key),
+        )
+        conn.commit()
+        return place_key, False
+
+    signature = "|".join((name_key, norm(item.get("address")), phone))
+    suffix = hashlib.sha256(signature.encode()).hexdigest()[:20]
+    place_key = f"manistee-directory:{suffix}"
+    conn.execute(
+        """INSERT OR IGNORE INTO leads
+           (place_key,name,category,address,phone,website,maps_url,query,vertical,
+            status,first_seen,last_seen,discovery_source,discovery_url,discovered_at,
+            location_verified)
+           VALUES (?,?,?,?,?,?, '', 'Manistee public directory', 'local',
+                   'extracted',?,?,?,?,?,?)""",
+        (place_key, name, item.get("category"), item.get("address"),
+         item.get("phone"), item.get("website"), now, now, source,
+         item.get("source_url"), now, int(location_verified)),
+    )
+    conn.commit()
+    return place_key, conn.execute(
+        "SELECT changes()"
+    ).fetchone()[0] == 1
 
 
 def set_manual_email_status(conn, place_key: str, status: str, now: str) -> None:
@@ -300,7 +370,7 @@ def save_lead(conn, lead, now: str, vertical=None) -> bool:
 
 # ------------------------------------------------ email enrichment ----
 
-def leads_needing_email(conn, query=None, limit=None) -> list:
+def leads_needing_email(conn, query=None, limit=None, discovery_source=None) -> list:
     """Leads that have a website but haven't been through enrichment yet.
     Returns (place_key, name, website) tuples. This IS the resume list —
     already-enriched leads are excluded, so a re-run only does what's left."""
@@ -311,6 +381,9 @@ def leads_needing_email(conn, query=None, limit=None) -> list:
     if query:
         sql += " AND query = ?"
         params.append(query)
+    if discovery_source:
+        sql += " AND discovery_source = ?"
+        params.append(discovery_source)
     sql += " ORDER BY reviews DESC"   # richest businesses first
     if limit:
         sql += " LIMIT ?"
@@ -362,7 +435,8 @@ def leads_missing_emails_copy(conn) -> list:
 
 # ------------------------------------------------------ lead qualifier ----
 
-def leads_for_qualification(conn, query=None, force=False, limit=None) -> list:
+def leads_for_qualification(conn, query=None, force=False, limit=None,
+                            discovery_source=None) -> list:
     """Full rows (as dicts) ready to score. Runs on whatever data exists — the
     qualifier is rule-based and works with or without enrichment. By default
     only leads not yet qualified (this IS the resume behavior); force=True
@@ -372,6 +446,9 @@ def leads_for_qualification(conn, query=None, force=False, limit=None) -> list:
     if query:
         where.append("query = ?")
         params.append(query)
+    if discovery_source:
+        where.append("discovery_source = ?")
+        params.append(discovery_source)
     if not force:
         where.append("qualify_status IS NULL")
     if where:
@@ -448,6 +525,7 @@ def leads_ready_for_outreach(conn, query=None, vertical=None) -> list:
         WHERE l.qualify_status = 'qualified'
           AND l.email IS NOT NULL AND l.email != ''
           AND l.email_status = 'valid'
+          AND COALESCE(l.location_verified,1) = 1
           AND s.place_key IS NULL
           AND sup.email IS NULL
     """

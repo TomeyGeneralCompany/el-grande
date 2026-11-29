@@ -45,13 +45,15 @@ def _parse_args():
     return p.parse_args()
 
 
-def run_enrichment(conn, query=None, limit=None, workers=None) -> dict:
+def run_enrichment(conn, query=None, limit=None, workers=None,
+                   discovery_source=None) -> dict:
     """Find emails for leads that need them, streaming results to the DB and a
     live CSV. Caller owns the connection. Returns a counts summary. Reusable by
     both the enrich CLI and batch mode.
     """
     workers = workers or ENRICH["workers"]
-    targets = store.leads_needing_email(conn, query=query, limit=limit)
+    targets = store.leads_needing_email(conn, query=query, limit=limit,
+                                        discovery_source=discovery_source)
     total = len(targets)
     counts = {"enriched": 0, "no_email": 0, "site_dead": 0, "total": 0,
               "csv": None, "valid": 0, "risky": 0}

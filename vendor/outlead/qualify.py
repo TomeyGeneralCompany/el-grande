@@ -40,11 +40,13 @@ def _parse_args():
     return p.parse_args()
 
 
-def run_qualifier(conn, query=None, force=False, limit=None) -> dict:
+def run_qualifier(conn, query=None, force=False, limit=None,
+                  discovery_source=None) -> dict:
     """Score every matching lead, streaming to DB + a live CSV. Returns a
     counts summary. Reusable by the CLI and (later) the web UI."""
     targets = store.leads_for_qualification(conn, query=query, force=force,
-                                            limit=limit)
+                                            limit=limit,
+                                            discovery_source=discovery_source)
     total = len(targets)
     counts = {"total": total, "qualified": 0, "low_priority": 0, "skip": 0,
               "web_development": 0, "automation": 0, "ai": 0, "csv": None}

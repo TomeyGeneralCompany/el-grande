@@ -225,6 +225,14 @@ def prepare_initial_prospects():
                            kind="prepare_initial_contacts")
 
 
+@app.route("/api/prospects/discover", methods=["POST"])
+def discover_manistee_prospects():
+    """Scan the public Manistee Chamber directory and enrich local leads."""
+    cmd = [sys.executable, "-u", "discover_manistee_businesses.py"]
+    return _run_subprocess(cmd, "discover Manistee Chamber businesses",
+                           kind="discover_manistee_businesses")
+
+
 @app.route("/api/outreach/start", methods=["POST"])
 def outreach_start():
     # UI-triggered runs are ALWAYS dry-run — --live is intentionally never

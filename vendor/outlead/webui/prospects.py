@@ -25,10 +25,20 @@ def _row(contact):
              if contact["email"] else "—")
     phone = (f'<a href="tel:{esc(contact["phone"])}">{esc(contact["phone"])}</a>'
              if contact["phone"] else "—")
+    source_url = contact.get("discovery_url") or ""
+    source = (f'<a href="{esc(source_url)}" target="_blank" rel="noreferrer">'
+              f'{esc(contact.get("discovery_source") or "Initial list")}</a>'
+              if source_url else esc(contact.get("discovery_source") or "Initial list"))
+    website = (f'<a href="{esc(contact["website"])}" target="_blank" rel="noreferrer">'
+               f'{esc(contact["website"])}</a>' if contact.get("website") else "—")
+    location = ("County match" if contact.get("location_verified") else
+                ("Check location" if contact.get("discovery_source") else "—"))
     return ("<tr><td><strong>"+esc(contact["name"])+"</strong></td><td>"+
-            esc(contact["address"])+"</td><td>"+email+"</td><td>"+phone+
+            esc(contact["address"])+"</td><td>"+source+"</td><td>"+website+
+            "</td><td>"+email+"</td><td>"+phone+
             "</td><td>"+esc(contact["fit_reason"])+"</td><td>"+
-            esc(contact["email_status"] or "Not checked")+"</td></tr>")
+            esc(contact["email_status"] or "Not checked")+"</td><td>"+
+            location+"</td></tr>")
 
 
 def _page(rows, total, emails, phones):
@@ -47,26 +57,36 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:11px;
 border-bottom:1px solid #34453e;vertical-align:top}th{position:sticky;top:0;background:#23322c}
 .table{overflow:auto;max-height:68vh}.hint{color:#bed0c7;font-size:13px}
 </style><header><h1>Manistee County prospects</h1>
-<div>Initial list from your saved call sheet · contacts stay in the local SQLite database</div></header>
+<div>Saved call-sheet contacts and public Chamber directory discoveries · stored in local SQLite</div></header>
 <main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
 <div class="card"><strong>"""+str(phones)+"""</strong>public phone numbers</div></div>
-<section><strong>Email workflow</strong><p class="hint">Save your SMTP/IMAP account and sender identity in
+<section><strong>Find more Manistee businesses</strong><p class="hint">Scan the public Chamber member directory in resumable batches of 100.
+Use the button again to continue through later members.
+El Grande keeps county ZIP matches eligible for outreach, flags other locations for review,
+then visits public business websites to find published emails and prepare local Qwen drafts.
+The scan does not send email; automatic sending remains governed by your Email outreach setting.</p>
+<div class="actions"><button id="discover" onclick="discoverBusinesses()">Scan next Chamber batch and find emails</button>
+<button id="prepare" onclick="prepareContacts()">Check and draft saved emails</button></div>
+<strong>Email workflow</strong><p class="hint">Save your SMTP/IMAP account and sender identity in
 <a href="http://127.0.0.1:8765/settings#outreach-email">El Grande Settings</a>. Then prepare the listed emails:
 the app checks syntax and mail-domain DNS, qualifies the record, and asks local Qwen to draft a
-three-step sequence. Preparation never sends. Review the generated drafts and test delivery first;
-then enable automatic email sending in Settings to start the paced campaign. The existing daily cap,
-reply pause and opt-out suppression remain active.</p>
-<div class="actions"><button id="prepare" onclick="prepareContacts()">Verify emails and draft with local Qwen</button>
+three-step sequence. Preparation never sends. Review drafts and test delivery first; the campaign timer
+respects the daily cap, reply pause and opt-out suppression.</p>
+<div class="actions">
 <a href="/outreach">Open email campaigns</a><a href="/terminal">View run progress</a>
 <a href="/">Open prospecting</a></div>
 <p id="status" class="hint" aria-live="polite"></p></section>
-<div class="table"><table><thead><tr><th>Business</th><th>Area</th><th>Public email</th>
-<th>Public phone</th><th>Initial service focus</th><th>Email check</th></tr></thead>
+<div class="table"><table><thead><tr><th>Business</th><th>Area</th><th>Source</th><th>Website</th><th>Public email</th>
+<th>Public phone</th><th>Service focus</th><th>Email check</th><th>Location</th></tr></thead>
 <tbody>"""+rows+"""</tbody></table></div></main>
-<script>async function prepareContacts(){const b=document.getElementById('prepare');
-const s=document.getElementById('status');b.disabled=true;s.textContent='Starting local verification and Qwen drafting…';
-try{const r=await fetch('/api/prospects/prepare',{method:'POST'});
-const d=await r.json();if(!r.ok)throw new Error(d.error||'Could not start preparation.');
-s.textContent='Preparation started. Follow progress on the Outreach terminal.';
-}catch(e){s.textContent=e.message;b.disabled=false}}</script></html>"""
+<script>async function startJob(id,url,message){const b=document.getElementById(id);
+const s=document.getElementById('status');b.disabled=true;s.textContent=message;
+try{const r=await fetch(url,{method:'POST'});const d=await r.json();
+if(!r.ok)throw new Error(d.error||'Could not start the job.');
+s.textContent='Started. Follow live progress on the Outreach terminal.';
+}catch(e){s.textContent=e.message;b.disabled=false}}
+function prepareContacts(){return startJob('prepare','/api/prospects/prepare',
+'Checking saved emails and preparing local Qwen drafts…')}
+function discoverBusinesses(){return startJob('discover','/api/prospects/discover',
+'Scanning Chamber listings, business websites and public emails…')}</script></html>"""
