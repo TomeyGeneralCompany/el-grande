@@ -89,6 +89,21 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertEqual(draft["steps"][0]["sections"]["tailored_benefit"],
                          SECTIONS["tailored_benefit"])
 
+    def test_phone_is_optional_and_email_website_remain_in_invitation(self):
+        with patch.dict(llm_writer.OUTREACH_IDENTITY, {"phone": ""}):
+            with patch.object(
+                    llm_writer, "complete_json",
+                    side_effect=lambda **kwargs: qwen_result(kwargs["operation"])):
+                output = llm_writer.compose_emails(LEAD, SOURCE)
+
+            self.assertIsNotNone(output)
+            draft = __import__("json").loads(output)
+            invitation = draft["steps"][0]["sections"]["invitation"]
+            self.assertNotIn("phone", invitation.lower())
+            self.assertIn("contact@allbydevoll.test", invitation)
+            self.assertIn("https://allbydevoll.test", invitation)
+            self.assertTrue(llm_writer.validate_saved_draft(LEAD, draft, SOURCE))
+
     def test_invalid_benefit_retries_with_exact_gate_feedback(self):
         calls = []
         prompts = []
