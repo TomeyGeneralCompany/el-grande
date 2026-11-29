@@ -97,21 +97,34 @@ def _prompt() -> str:
     )
 
 _SERVICE_FIT_TERMS = {
-    # The controller maps public business descriptions to possible service
-    # uses. These are explicitly possibilities, never claims of a known need.
+    # Operational profile clues map public business information to plausible
+    # uses. A match is a possible fit, never a claim of an unmet current need.
     "cleanouts": ("jeweler", "jewelry", "antique", "pawn", "resale", "boutique",
-                  "retail", "furniture", "estate sale", "thrift", "gift shop"),
+                  "retail", "furniture", "estate sale", "thrift", "gift shop",
+                  "inventory", "fixtures", "warehouse", "storage", "property",
+                  "portfolio", "facility", "office", "business location"),
     "routine_trash": ("store", "shop", "retail", "restaurant", "cafe", "bar",
                        "hotel", "motel", "salon", "office", "clinic", "school",
-                       "church", "marina", "manufacturer", "contractor", "commercial"),
+                       "church", "marina", "manufacturer", "contractor", "commercial",
+                       "company", "corporation", "holding", "headquarters", "facility",
+                       "facilities", "property", "properties", "portfolio", "campus",
+                       "business location", "operating location", "branch", "warehouse"),
     "scrap_metal": ("weld", "fabricat", "metal", "machine shop", "auto repair",
-                    "collision", "construction", "demolition"),
+                    "collision", "construction", "demolition", "manufactur",
+                    "industrial", "steel", "machining", "production", "shop floor"),
     "construction_debris": ("construct", "roof", "remodel", "builder", "excavat",
                             "floor", "concrete", "carpenter", "plumb", "electric",
-                            "hvac", "demolit", "property management"),
+                            "hvac", "demolit", "property management", "renovation",
+                            "development", "facility upgrade"),
     "vehicle_maintenance": ("fleet", "truck", "transport", "delivery", "contractor",
                             "construction", "vehicle", "auto", "taxi", "landscap",
-                            "school bus", "municipal"),
+                            "school bus", "municipal", "service vehicles", "company vehicles"),
+    "snow_removal": ("property", "properties", "holding", "real estate", "portfolio",
+                     "facility", "facilities", "commercial", "business location",
+                     "operating location", "store", "shop", "retail", "restaurant",
+                     "hotel", "office", "clinic", "school", "church", "marina",
+                     "warehouse", "industrial", "municipal", "campus", "parking lot",
+                     "property management", "landscap", "construction"),
 }
 
 
@@ -134,7 +147,7 @@ def _validate_research(data: dict, source_text: str, lead: dict | None = None) -
         evidence.append({"claim": claim, "quote": quote})
     matches = data.get("service_matches")
     catalog = _service_catalog()
-    if not isinstance(matches, list) or not 1 <= len(matches) <= 3:
+    if not isinstance(matches, list) or not 1 <= len(matches) <= len(catalog):
         return None
     ids = [item.get("service_id") for item in matches if isinstance(item, dict)]
     if len(ids) != len(matches) or len(set(ids)) != len(ids) or any(i not in catalog for i in ids):
@@ -165,44 +178,48 @@ def _make_research(lead: dict, site_text: str) -> dict | None:
               "quote": quote} for quote in quotes]
 
     category = _clean(lead.get("category") or "local business")
-    evidence_text = " ".join((category, str(lead.get("fit_reason") or ""), site_text)).lower()
+    fit_reason = _clean(lead.get("fit_reason") or "")
+    evidence_text = " ".join((category, fit_reason, site_text)).lower()
     service_matches = []
     for service_id, description in catalog.items():
         terms = _SERVICE_FIT_TERMS.get(service_id, ())
         matched = next((term for term in terms if term in evidence_text), None)
         if matched is None:
             continue
-        reason = (f"The business is identified as {category}, and its public information "
-                  f"matches '{matched}'. {description.capitalize()} may be useful for "
-                  "this type of operation; this is a possible fit, not a stated need.")
+        reason = (f"The public business information describes '{matched}' in "
+                  f"connection with {category}. {description.capitalize()} may "
+                  "support this kind of operation; this is a possible fit, not "
+                  "a statement that a current need exists.")
         service_matches.append({"service_id": service_id, "reason": reason})
-        if len(service_matches) == 3:
-            break
+
     if not service_matches:
-        # A business does not become ineligible merely because the site omits
-        # the exact trade keywords above. Offer broad, conditional services
-        # that could suit any organization, while making no claim of current
-        # need. Qwen still has to pass every content and paragraph-order gate.
+        # Keep every readable business eligible for a proposal. When its site
+        # does not expose a recognizable operation, present varied conditional
+        # options instead of rejecting the business or silently selecting one
+        # service as the answer.
         fallback_reasons = {
             "routine_trash": (
-                "Scheduled trash pickup is a broadly available option for an "
-                "organization's ordinary waste. This is a possible service fit, "
-                "not a claim that the business has a current need."
+                f"The site identifies {category} but gives no narrower operating "
+                "detail. If routine business waste pickup is useful, this is an "
+                "available option, not a claim of a current need."
             ),
             "cleanouts": (
-                "Cleanouts are a possible option if the organization ever needs "
-                "to clear stored or unneeded items. This does not assert that "
-                "such a need currently exists."
+                f"The site identifies {category} but gives no narrower operating "
+                "detail. If the business ever clears stored items or fixtures, "
+                "cleanout service may help; no current need is assumed."
+            ),
+            "snow_removal": (
+                f"The site identifies {category} but gives no narrower operating "
+                "detail. If the business maintains a customer or work location, "
+                "snow removal may be useful in winter; no current need is assumed."
             ),
         }
-        for service_id in ("routine_trash", "cleanouts"):
+        for service_id in ("routine_trash", "cleanouts", "snow_removal"):
             if service_id in catalog:
                 service_matches.append({
                     "service_id": service_id,
                     "reason": fallback_reasons[service_id],
                 })
-                if len(service_matches) == 3:
-                    break
     return {
         "assessment_version": "rules-v1",
         "business_summary": "; ".join(quotes)[:500],
@@ -242,6 +259,7 @@ def _gate_section(section: str, text: str, *, lead: dict, research: dict,
             "scrap_metal": ("scrap", "metal"),
             "construction_debris": ("construction", "debris"),
             "vehicle_maintenance": ("vehicle", "maintenance"),
+            "snow_removal": ("snow", "removal"),
         }
         return business in lower and all(
             any(token in lower for token in terms.get(service_id, (service_id,)))
