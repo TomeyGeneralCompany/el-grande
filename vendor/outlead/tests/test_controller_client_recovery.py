@@ -1,0 +1,73 @@
+"""Transport recovery and actionable diagnostics for the local Qwen controller."""
+import io
+import json
+import os
+import sys
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import controller_client
+
+
+class ControllerClientRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict(os.environ, {
+            "EL_GRANDE_CONTROLLER_URL": "http://127.0.0.1:8766",
+            "EL_GRANDE_CONTROLLER_TOKEN": "t" * 48,
+        })
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_transient_connection_failure_retries_same_idempotent_task(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        response = Response(json.dumps({
+            "stage": "COMPLETE",
+            "result": {"text": "paragraph"},
+        }).encode())
+        transient = URLError(ConnectionRefusedError("connection refused"))
+        with patch.object(controller_client.urllib.request, "urlopen",
+                          side_effect=[transient, response]) as request:
+            with patch.object(controller_client.time, "sleep") as sleep:
+                result = controller_client.complete_json(
+                    service="outlead", operation="write_outreach_tailored_benefit",
+                    system_prompt="Write one paragraph", source_text="bounded facts",
+                    output_schema={"type": "object"}, task_id="test:stable-id",
+                )
+
+        self.assertEqual(result, {"text": "paragraph"})
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertIn("test:stable-id", request.call_args_list[0].args[0].data.decode())
+        self.assertIn("test:stable-id", request.call_args_list[1].args[0].data.decode())
+
+    def test_nontransient_controller_response_surfaces_status_and_body(self):
+        error = HTTPError(
+            "http://127.0.0.1:8766/v1/tasks", 422, "Unprocessable Entity",
+            {}, io.BytesIO(b'{"error":"Configure controller token"}'),
+        )
+        with patch.object(controller_client.urllib.request, "urlopen",
+                          side_effect=error) as request:
+            with self.assertRaisesRegex(
+                    controller_client.ControllerUnavailable,
+                    r"HTTP 422.*Configure controller token"):
+                controller_client.complete_json(
+                    service="outlead", operation="write_outreach_tailored_benefit",
+                    system_prompt="Write one paragraph", source_text="bounded facts",
+                    output_schema={"type": "object"}, task_id="test:rejected",
+                )
+        self.assertEqual(request.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

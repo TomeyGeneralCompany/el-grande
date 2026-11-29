@@ -11,7 +11,7 @@ import json
 import re
 
 from config import LLM, OUTREACH_IDENTITY, OUTREACH_OFFER
-from controller_client import complete_json
+from controller_client import ControllerUnavailable, complete_json
 from core.logbook import get_logger
 
 log = get_logger(__name__)
@@ -489,9 +489,12 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 task_id=f"outlead:{task_key}:email:{index + 1}:{section}{retry_key}",
             )
         except Exception as exc:
-            reason = f"controller request failed ({type(exc).__name__})"
-            log.warning("Qwen %s paragraph request failed for %r (%s)",
-                        section, lead.get("name"), type(exc).__name__)
+            if isinstance(exc, ControllerUnavailable):
+                reason = str(exc)
+            else:
+                reason = f"controller request failed ({type(exc).__name__})"
+            log.warning("Qwen %s paragraph request failed for %r: %s",
+                        section, lead.get("name"), reason)
             if diagnostics is not None:
                 diagnostics.update({"section": section, "reason": reason,
                                    "attempt": attempt + 1})

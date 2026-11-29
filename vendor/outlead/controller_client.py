@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,11 +60,32 @@ def complete_json(*, service: str, operation: str, system_prompt: str,
     headers = _headers()
     headers["Content-Type"] = "application/json"
     request = urllib.request.Request(_controller_url() + "/v1/tasks", data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.load(response)
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise ControllerUnavailable("El Grande Qwen controller request failed") from exc
+    result = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                result = json.load(response)
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(1000).decode("utf-8", "replace").strip()
+            message = f"Qwen controller returned HTTP {exc.code}"
+            if detail:
+                message += f": {detail}"
+            if exc.code in {502, 503, 504} and attempt < 2:
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            raise ControllerUnavailable(message) from exc
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            if attempt < 2:
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+            raise ControllerUnavailable(
+                f"Qwen controller connection failed after 3 attempts: {detail}") from exc
+        except json.JSONDecodeError as exc:
+            raise ControllerUnavailable("Qwen controller returned invalid JSON") from exc
+    if result is None:
+        raise ControllerUnavailable("Qwen controller request failed without a response")
     if result.get("stage") != "COMPLETE" or not isinstance(result.get("result"), dict):
         raise ControllerUnavailable("Controller did not return a completed task")
     return result["result"]
