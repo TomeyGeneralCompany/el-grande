@@ -74,21 +74,30 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertEqual(draft["steps"][0]["sections"]["greeting"],
                          SECTIONS["greeting"])
 
-    def test_bad_greeting_stops_progression_after_retry_gate(self):
+    def test_bad_greeting_retries_with_exact_gate_feedback(self):
         calls = []
+        prompts = []
 
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
+            prompts.append(kwargs["system_prompt"])
             return {"text": "No greeting, so this must be rejected."}
 
+        failure = {}
         with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
-            output = llm_writer.compose_emails(LEAD, SOURCE)
+            output = llm_writer.compose_emails(LEAD, SOURCE, diagnostics=failure)
 
         self.assertIsNone(output)
         self.assertEqual(calls, [
             "write_outreach_greeting",
             "write_outreach_greeting",
+            "write_outreach_greeting",
         ])
+        self.assertNotIn("REWRITE THE PARAGRAPH", prompts[0])
+        self.assertIn("must be a polite greeting ending with a comma", prompts[1])
+        self.assertEqual(failure["section"], "greeting")
+        self.assertIn("polite greeting", failure["reason"])
+        self.assertEqual(failure["attempt"], 3)
 
     def test_property_holding_company_gets_operations_based_service_fits(self):
         lead = {**LEAD, "name": "Tommy General Company",

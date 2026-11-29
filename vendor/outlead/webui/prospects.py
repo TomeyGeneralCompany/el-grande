@@ -130,9 +130,18 @@ def test_proposal():
         research = llm_writer._make_research(lead, harvested.page_text)
         if research is None:
             return jsonify({"error": "The site text was captured, but the controller could not build a research packet. Check the configured service catalog."}), 422
-        draft = llm_writer.compose_emails(lead, harvested.page_text)
+        gate_failure = {}
+        draft = llm_writer.compose_emails(
+            lead, harvested.page_text, diagnostics=gate_failure)
         if not draft:
-            return jsonify({"error": "Qwen's draft failed a paragraph gate before delivery. Open the outreach terminal to see the failed section and retry."}), 422
+            section = str(gate_failure.get("section") or "unknown section")
+            reason = str(gate_failure.get("reason") or "the writer did not return a valid draft")
+            attempt = gate_failure.get("attempt")
+            attempt_text = f" after {attempt} attempts" if attempt else ""
+            return jsonify({"error": (
+                f"Controller stopped at {section}{attempt_text}: {reason}. "
+                "The section will be retried with this specific correction."
+            )}), 422
         lead.update({"llm_emails": draft, "email_gate_status": "passed"})
         rendered = templates.render_email("test", 0, lead)
         if rendered is None:
