@@ -51,8 +51,8 @@ def section(settings):
         _field(settings, "OUTREACH_FROM_NAME", "Your name") +
         _field(settings, "OUTREACH_TITLE", "Your title") +
         _field(settings, "OUTREACH_BUSINESS_NAME", "Business name") +
-        _field(settings, "OUTREACH_PHONE", "Business phone number", "tel",
-               "Shown in the fixed email contact block.") +
+        _field(settings, "OUTREACH_PHONE", "Business phone number (optional)", "tel",
+               "Included in the contact block when provided; email and website work without it.") +
         _field(settings, "OUTREACH_CONTACT_EMAIL", "Public business email", "email",
                "Defaults to the sending email address when left blank.") +
         _field(settings, "OUTREACH_WEBSITE", "Business website") +
