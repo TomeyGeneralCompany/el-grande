@@ -157,6 +157,7 @@ export type BuiltDraftPrompt = {
   userPrompt: string;
   snapshot: Record<string, unknown>;
   jsonSchema: Record<string, unknown>;
+  paragraphPlan?: Record<string, { count: number; min_words: number; max_words: number }>;
 };
 
 export type DraftCompletionInput = BuiltDraftPrompt & {
@@ -457,6 +458,9 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
     }),
     snapshot,
     jsonSchema: draftJsonSchema(input.channel),
+    paragraphPlan: { "/bodyText": input.channel === "email"
+      ? { count: 2, min_words: 1, max_words: 100 }
+      : { count: 1, min_words: 1, max_words: 180 } },
   };
 }
 
@@ -556,6 +560,7 @@ export const completeDraftWithQwen: DraftCompletion = async (input) => {
     userPrompt: input.userPrompt,
     maxOutputTokens: input.maxOutputTokens,
     jsonSchema: input.jsonSchema,
+    paragraphPlan: input.paragraphPlan,
     schemaName: "crm_message_draft",
     schemaDescription: tool.text,
     accept: input.accept,

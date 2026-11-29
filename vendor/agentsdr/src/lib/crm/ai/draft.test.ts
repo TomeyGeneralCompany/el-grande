@@ -187,6 +187,7 @@ describe("CRM draft generation boundary", () => {
 
     assert.deepEqual(captured?.requestedModel, { provider: "el_grande_qwen", modelId: "qwen3:4b" });
     assert.equal(captured?.jsonSchema.additionalProperties, false);
+    assert.deepEqual(captured?.paragraphPlan, { "/bodyText": { count: 2, min_words: 1, max_words: 100 } });
     assert.equal(result.subject, "Re: Demo");
     assert.equal(result.bodyText, "Hi Priya, here is the demo link.");
     assert.equal(result.provider, "el_grande_qwen");

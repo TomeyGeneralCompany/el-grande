@@ -18,6 +18,7 @@ export type StructuredCompletionInput = {
   maxOutputTokens: number;
   jsonSchema: Record<string, unknown>;
   schemaName: string;
+  paragraphPlan?: Record<string, { count: number; min_words?: number; max_words?: number }>;
   schemaDescription?: string;
   accept?: (text: string) => void;
   plugins?: Array<Record<string, unknown>>;
@@ -53,6 +54,7 @@ export async function completeStructuredWithQwen(input: StructuredCompletionInpu
     timeoutMs: input.timeoutMs,
     signal: input.signal,
     operation: input.schemaName,
+    paragraphPlan: input.paragraphPlan,
     requestedModel: input.requestedModel,
   });
   const text = JSON.stringify(result.value);

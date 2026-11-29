@@ -40,6 +40,7 @@ export async function completeWithElGrandeQwen(input: {
   timeoutMs: number;
   signal?: AbortSignal;
   operation: string;
+  paragraphPlan?: Record<string, { count: number; min_words?: number; max_words?: number }>;
   requestedModel?: LocalQwenModelSelection;
 }) {
   if (TOKEN.length < 32) throw new Error("El Grande Qwen controller token is not configured");
@@ -59,6 +60,7 @@ export async function completeWithElGrandeQwen(input: {
       source_text: input.userPrompt,
       output_schema: input.jsonSchema,
       max_output_tokens: Math.min(input.maxOutputTokens, 2048),
+      ...(input.paragraphPlan ? { paragraph_plan: input.paragraphPlan } : {}),
     }),
   });
   const payload = await response.json() as { stage?: string; result?: Record<string, unknown>; error?: string };
