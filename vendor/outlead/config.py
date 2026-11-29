@@ -234,8 +234,11 @@ OUTREACH_IDENTITY = {
     "from_name": os.environ.get("OUTREACH_FROM_NAME", "Your Name"),
     "title": os.environ.get("OUTREACH_TITLE", "Founder"),
     "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "All by Devoll"),
-    # href target; the email displays the business name, not the raw URL
-    "website": os.environ.get("OUTREACH_WEBSITE", "example.com"),
+    "phone": os.environ.get("OUTREACH_PHONE", ""),
+    "email": os.environ.get("OUTREACH_CONTACT_EMAIL") or os.environ.get("SMTP_EMAIL", ""),
+    # Store the host/path only; renderers add https:// when making links.
+    "website": (os.environ.get("OUTREACH_WEBSITE", "example.com")
+                .strip().removeprefix("https://").removeprefix("http://").strip("/")),
     "calendly_url": os.environ.get("OUTREACH_BOOKING_URL",
                                    "https://calendly.com/your-handle/intro-call"),
     "reply_note": os.environ.get(
