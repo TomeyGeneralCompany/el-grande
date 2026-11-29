@@ -261,11 +261,12 @@ _DEFAULT_OUTREACH_SERVICES = {
     "scrap_metal": "scrap metal collection for welders and contractors",
     "construction_debris": "construction debris and trash removal",
     "vehicle_maintenance": "business vehicle service and maintenance",
+    "snow_removal": "commercial snow plowing and winter lot clearing",
 }
 OUTREACH_OFFER = {
     "what_you_sell": os.environ.get(
         "OUTREACH_WHAT_YOU_SELL",
-        "All by Devoll provides affordable cleanouts, routine trash removal, scrap metal collection, construction debris removal, and business vehicle servicing and maintenance in Manistee County."),
+        "All by Devoll provides affordable cleanouts, routine trash removal, scrap metal collection, construction debris removal, business vehicle servicing and maintenance, and commercial snow plowing and winter lot clearing in Manistee County."),
     # Service descriptions are the operator-editable catalog used by the
     # deterministic controller assessment and the required intro paragraph.
     "services": _DEFAULT_OUTREACH_SERVICES,
@@ -275,6 +276,7 @@ OUTREACH_OFFER = {
         "scrap_metal": ["scrap", "metal", "welding", "welder", "fabrication"],
         "construction_debris": ["construction", "debris", "job-site", "contractor"],
         "vehicle_maintenance": ["vehicle", "servicing", "maintenance", "fleet"],
+        "snow_removal": ["snow", "plowing", "plow", "winter", "lot clearing"],
     },
     # Keep the business value claim careful: no invented savings or fixed
     # quote. The owner can set the exact offer in El Grande Settings.
