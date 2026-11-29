@@ -77,8 +77,20 @@ def save_website_text(conn, place_key: str, text: str) -> None:
     without going back to the network, which is what makes a re-run instant."""
     if not text:
         return
-    conn.execute("UPDATE leads SET website_text = ? WHERE place_key = ?",
-                 (text, place_key))
+    current = conn.execute(
+        "SELECT website_text FROM leads WHERE place_key = ?", (place_key,)
+    ).fetchone()
+    if not current:
+        return
+    # A controller pass is bound to the exact source snapshot it assessed. If
+    # a crawl refresh changes that source, revoke the old pass so the lead is
+    # queued for a new assessment and cannot send stale copy.
+    changed = (current[0] or "") != text
+    conn.execute(
+        "UPDATE leads SET website_text = ?, email_gate_status = CASE "
+        "WHEN ? THEN 'blocked' ELSE email_gate_status END WHERE place_key = ?",
+        (text, int(changed), place_key),
+    )
     conn.commit()
 
 
