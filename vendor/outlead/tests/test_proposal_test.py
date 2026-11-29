@@ -21,7 +21,7 @@ class ProposalTestRouteTests(unittest.TestCase):
     def test_proposal_sends_only_to_fixed_test_recipient(self):
         with patch("webui.prospects.TEST_SEND_ADDRESS", "owner@example.test"), \
              patch("webui.prospects.harvest_site",
-                   return_value=SimpleNamespace(page_text="Verified public website text")) as harvest, \
+                   return_value=SimpleNamespace(page_text="Verified public website text. " * 15)) as harvest, \
              patch("webui.prospects.llm_writer.compose_emails",
                    return_value='{"version":3}') as compose, \
              patch("webui.prospects.templates.render_email",
@@ -44,7 +44,7 @@ class ProposalTestRouteTests(unittest.TestCase):
     def test_blocked_controller_never_sends(self):
         with patch("webui.prospects.TEST_SEND_ADDRESS", "owner@example.test"), \
              patch("webui.prospects.harvest_site",
-                   return_value=SimpleNamespace(page_text="Verified public website text")), \
+                   return_value=SimpleNamespace(page_text="Verified public website text. " * 15)), \
              patch("webui.prospects.llm_writer.compose_emails", return_value=None), \
              patch("webui.prospects.mailer.send_email") as send:
             response = self.client.post("/api/prospects/test-proposal", json={

@@ -179,7 +179,30 @@ def _make_research(lead: dict, site_text: str) -> dict | None:
         if len(service_matches) == 3:
             break
     if not service_matches:
-        return None
+        # A business does not become ineligible merely because the site omits
+        # the exact trade keywords above. Offer broad, conditional services
+        # that could suit any organization, while making no claim of current
+        # need. Qwen still has to pass every content and paragraph-order gate.
+        fallback_reasons = {
+            "routine_trash": (
+                "Scheduled trash pickup is a broadly available option for an "
+                "organization's ordinary waste. This is a possible service fit, "
+                "not a claim that the business has a current need."
+            ),
+            "cleanouts": (
+                "Cleanouts are a possible option if the organization ever needs "
+                "to clear stored or unneeded items. This does not assert that "
+                "such a need currently exists."
+            ),
+        }
+        for service_id in ("routine_trash", "cleanouts"):
+            if service_id in catalog:
+                service_matches.append({
+                    "service_id": service_id,
+                    "reason": fallback_reasons[service_id],
+                })
+                if len(service_matches) == 3:
+                    break
     return {
         "assessment_version": "rules-v1",
         "business_summary": "; ".join(quotes)[:500],

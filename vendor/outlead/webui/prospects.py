@@ -127,9 +127,12 @@ def test_proposal():
         lead = {"place_key": "qwen-proposal-test", "name": name,
                 "category": category, "fit_reason": "", "website": website,
                 "website_text": harvested.page_text}
+        research = llm_writer._make_research(lead, harvested.page_text)
+        if research is None:
+            return jsonify({"error": "The site did not provide enough readable evidence for the controller to assess. Nothing was sent."}), 422
         draft = llm_writer.compose_emails(lead, harvested.page_text)
         if not draft:
-            return jsonify({"error": "Controller blocked the proposal: no supported service fit or a paragraph failed its gate. Nothing was sent."}), 422
+            return jsonify({"error": "The controller found possible service fits, but Qwen did not pass a required paragraph gate. Nothing was sent."}), 422
         lead.update({"llm_emails": draft, "email_gate_status": "passed"})
         rendered = templates.render_email("test", 0, lead)
         if rendered is None:
