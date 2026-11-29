@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PDF rendering library
-        run: python3 -m pip install reportlab
+        run: python3 -m pip install reportlab -r vendor/outlead/requirements.txt
       - name: Compile and test Python
         run: |
           python3 -m compileall -q integrations/all_by_devoll packaging vendor/outlead
