@@ -107,7 +107,10 @@ _MIGRATIONS = ([
      ("fit_reason", "TEXT"), ("qualify_status", "TEXT")]
   + [("vertical", "TEXT")]
   + [("personal_line", "TEXT")]    # legacy (superseded by llm_emails)
-  + [("llm_emails", "TEXT")]       # JSON: LLM-written 3-step sequence + greeting
+  + [("llm_emails", "TEXT")]       # JSON: gated Qwen draft, research, and sections
+  + [("business_research_json", "TEXT")]
+  + [("business_research_at", "TEXT")]
+  + [("email_review_status", "TEXT")]
   + [("reviews_text", "TEXT")]     # JSON: captured Google reviews (opt-in group)
   # Homepage text, kept so the gate can check accreditations and out-of-hours
   # claims without going back to the network. That's what makes a gate re-run
@@ -186,6 +189,10 @@ def migrate(conn) -> None:
         if column not in have:
             conn.execute(f"ALTER TABLE leads ADD COLUMN {column} {coltype}")
             log.debug("migration: added leads.%s", column)
+    # Old generated sequences predate the required content gates. Keep them
+    # visible for review, but never silently approve them for sending.
+    conn.execute("UPDATE leads SET email_review_status='pending' "
+                 "WHERE llm_emails IS NOT NULL AND email_review_status IS NULL")
     conn.commit()
 
 
@@ -375,7 +382,7 @@ def leads_needing_email(conn, query=None, limit=None, discovery_source=None) -> 
     Returns (place_key, name, website) tuples. This IS the resume list —
     already-enriched leads are excluded, so a re-run only does what's left."""
     sql = ("SELECT place_key, name, website, category, query, rating, reviews, "
-           "reviews_text FROM leads WHERE website IS NOT NULL AND website != '' "
+           "reviews_text, fit_reason, address FROM leads WHERE website IS NOT NULL AND website != '' "
            "AND status = 'extracted'")
     params = []
     if query:
@@ -410,10 +417,29 @@ def save_enrichment(conn, place_key, email, all_emails, source, status,
 
 
 def save_llm_emails(conn, place_key, emails_json, now) -> None:
-    """Store the validated LLM-written email sequence (JSON) for one lead."""
+    """Store a gated Qwen preview and its durable evidence record."""
+    try:
+        payload = json.loads(emails_json)
+    except (TypeError, json.JSONDecodeError):
+        raise ValueError("Refusing to store non-JSON generated email")
+    if payload.get("version") != 2 or payload.get("gates_passed") is not True:
+        raise ValueError("Refusing to store an email that did not pass all gates")
+    research = payload.get("business_research") or {}
     conn.execute(
-        "UPDATE leads SET llm_emails = ?, last_seen = ? WHERE place_key = ?",
-        (emails_json, now, place_key),
+        """UPDATE leads SET llm_emails = ?, business_research_json = ?,
+               business_research_at = ?, email_review_status = 'pending',
+               last_seen = ? WHERE place_key = ?""",
+        (emails_json, json.dumps(research, ensure_ascii=False), now, now, place_key),
+    )
+    conn.commit()
+
+
+def set_email_review_status(conn, place_key, status, now) -> None:
+    if status not in ("pending", "approved", "rejected"):
+        raise ValueError("Unknown email review status")
+    conn.execute(
+        "UPDATE leads SET email_review_status = ?, last_seen = ? WHERE place_key = ?",
+        (status, now, place_key),
     )
     conn.commit()
 
@@ -525,6 +551,7 @@ def leads_ready_for_outreach(conn, query=None, vertical=None) -> list:
         WHERE l.qualify_status = 'qualified'
           AND l.email IS NOT NULL AND l.email != ''
           AND l.email_status = 'valid'
+          AND l.email_review_status = 'approved'
           AND COALESCE(l.location_verified,1) = 1
           AND s.place_key IS NULL
           AND sup.email IS NULL
@@ -568,7 +595,7 @@ def sequence_row(conn, place_key) -> dict | None:
     cur = conn.execute(
         """SELECT s.place_key, s.service_fit, s.current_step, s.next_send_at,
                   s.first_sent_at, l.name, l.email, l.category, l.fit_reason,
-                  l.llm_emails
+                  l.llm_emails, l.email_review_status
            FROM outreach_sequences s JOIN leads l ON l.place_key = s.place_key
            WHERE s.place_key = ?""",
         (place_key,),
@@ -590,7 +617,7 @@ def due_sequences(conn, now, vertical=None, latest=False, limit=None,
     is the legacy spelling of order='latest'."""
     sql = """SELECT s.place_key, s.service_fit, s.current_step, s.next_send_at,
                     s.first_sent_at, s.started_at, l.name, l.email, l.category,
-                    l.fit_reason, l.llm_emails
+                    l.fit_reason, l.llm_emails, l.email_review_status
              FROM outreach_sequences s JOIN leads l ON l.place_key = s.place_key
              WHERE s.status = 'active' AND s.next_send_at <= ?"""
     params = [now]

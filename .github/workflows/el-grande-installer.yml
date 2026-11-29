@@ -33,10 +33,11 @@ jobs:
         run: |
           python3 -m compileall -q integrations/all_by_devoll packaging vendor/outlead
           python3 -m unittest discover -s integrations/all_by_devoll -p 'test_*.py' -v
+          python3 -m unittest discover -s vendor/outlead/tests -p 'test_*.py' -v
       - name: Package and inspect the local operations and outreach installer
         run: |
           bash packaging/build-deb.sh
-          dpkg-deb -I artifacts/el-grande_0.16.0_all.deb
+          dpkg-deb -I artifacts/el-grande_0.17.0_all.deb
           dpkg-deb -c artifacts/el-grande_0.16.0_all.deb | grep -E 'el-grande-launcher.py|desk.py|el-grande.desktop|outreach.service|manistee-county|discover_manistee_businesses.py'
       - name: Exercise installed workflows
         run: bash packaging/smoke-standalone.sh artifacts/el-grande_0.16.0_all.deb

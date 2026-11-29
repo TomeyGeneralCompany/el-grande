@@ -91,7 +91,10 @@ def run_enrichment(conn, query=None, limit=None, workers=None,
                 brief = {"place_key": place_key, "name": name,
                          "category": row[3], "query": row[4],
                          "rating": row[5], "reviews": row[6],
-                         "reviews_text": row[7] if len(row) > 7 else None}
+                         "reviews_text": row[7] if len(row) > 7 else None,
+                         "fit_reason": row[8] if len(row) > 8 else None,
+                         "address": row[9] if len(row) > 9 else None,
+                         "website": website}
                 futures[pool.submit(_harvest_and_compose, brief, website)] = \
                     (place_key, name, website)
             for future in as_completed(futures):
