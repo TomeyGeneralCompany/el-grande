@@ -1,10 +1,13 @@
 """Local screen for the installed Manistee County starter contact list."""
 import html
 import json
+import base64
+import uuid
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 from flask import Blueprint, Response, jsonify, request
 
-from config import TEST_SEND_ADDRESS
 from enrichment import llm_writer
 from enrichment.harvester import harvest_site
 from sequencer import mailer, templates
@@ -100,20 +103,21 @@ def _draft_card(row):
 
 
 
-@bp.route("/api/prospects/test-proposal", methods=["POST"])
-def test_proposal():
-    """Send a controller-passed proposal based on one website to the fixed test inbox."""
+@bp.route("/api/prospects/preview-proposal", methods=["POST"])
+def preview_proposal():
+    """Run the production website research and Qwen gates without saving or sending."""
     data = request.get_json(force=True, silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Preview details must be sent as a JSON object."}), 400
     website = str(data.get("website") or "").strip()
     category = str(data.get("category") or "local business").strip()[:120]
-    if not website.startswith(("https://", "http://")):
+    if len(website) > 2048 or not website.startswith(("https://", "http://")):
         return jsonify({"error": "Enter a website beginning with https:// or http://."}), 400
-    if not TEST_SEND_ADDRESS:
-        return jsonify({"error": "Set your test recipient or sending mailbox in Email outreach settings first."}), 400
 
-    from urllib.parse import urlsplit
-    from ipaddress import ip_address
-    parsed = urlsplit(website)
+    try:
+        parsed = urlsplit(website)
+    except ValueError:
+        return jsonify({"error": "Enter a valid public business website URL."}), 400
     if not parsed.hostname or parsed.username or parsed.password:
         return jsonify({"error": "Enter a public business website URL."}), 400
     try:
@@ -123,11 +127,14 @@ def test_proposal():
         pass
 
     name = str(data.get("name") or parsed.hostname.removeprefix("www.")).strip()[:160]
+    recipient = str(data.get("recipient") or "").strip()[:254]
     try:
-        harvested = harvest_site("qwen-proposal-test", website)
+        harvested = harvest_site("qwen-proposal-preview", website)
         if not harvested.page_text:
             return jsonify({"error": "Could not read usable text from that website."}), 422
-        lead = {"place_key": "qwen-proposal-test", "name": name,
+        # Each preview gets its own controller task IDs. Reusing one fixed ID
+        # would replay an old checkpoint or bind a different site to it.
+        lead = {"place_key": "qwen-proposal-preview-" + uuid.uuid4().hex, "name": name,
                 "category": category, "fit_reason": "", "website": website,
                 "website_text": harvested.page_text}
         research = llm_writer._make_research(lead, harvested.page_text)
@@ -150,18 +157,36 @@ def test_proposal():
                 message = f"Controller stopped at {section}{attempt_text}: {reason}."
             return jsonify({"error": message}), 422
         lead.update({"llm_emails": draft, "email_gate_status": "passed"})
-        rendered = templates.render_email("test", 0, lead)
-        if rendered is None:
-            return jsonify({"error": "The saved sequence failed controller revalidation before delivery. Review the controller gates and retry."}), 422
-        subject, body, html_body = rendered
-        sent = mailer.send_email(TEST_SEND_ADDRESS, subject, body,
-                                 dry_run=False, html_body=html_body)
-        if sent.status != "sent":
-            return jsonify({"error": sent.error or "SMTP did not send the test."}), 502
-        return jsonify({"ok": True, "message": f"Proposal sent to test address {TEST_SEND_ADDRESS}.",
-                        "subject": subject})
+        emails = []
+        decoded = json.loads(draft)
+        for index, step in enumerate(decoded["steps"]):
+            rendered = templates.render_email("preview", index, lead)
+            if rendered is None:
+                return jsonify({"error": f"Email {index + 1} failed controller revalidation; nothing was sent."}), 422
+            subject, body, html_body = rendered
+            logo = mailer._all_by_devoll_logo()
+            if logo is not None and "cid:all-by-devoll-logo" in html_body:
+                logo_data = base64.b64encode(logo.read_bytes()).decode("ascii")
+                html_body = html_body.replace(
+                    "cid:all-by-devoll-logo", f"data:image/png;base64,{logo_data}")
+            selected = {item["service_id"]: item["description"]
+                        for item in research["service_matches"]}
+            emails.append({
+                "number": index + 1,
+                "subject": subject,
+                "body": body,
+                "html": html_body,
+                "service_ids": step.get("service_ids", []),
+                "services": [selected[item] for item in step.get("service_ids", [])
+                             if item in selected],
+            })
+        return jsonify({"ok": True, "sent": False, "saved": False,
+                        "name": name, "website": website, "recipient": recipient,
+                        "research": research["facts"],
+                        "service_fits": research["service_matches"],
+                        "gates": decoded["gate_checklist"], "emails": emails})
     except Exception as exc:
-        return jsonify({"error": f"Proposal test failed ({type(exc).__name__}): {exc}"}), 502
+        return jsonify({"error": f"Preview failed ({type(exc).__name__}): {exc}. Nothing was sent or saved."}), 502
 
 
 @bp.route("/prospects")
@@ -212,17 +237,28 @@ font-weight:700;cursor:pointer}button:disabled{opacity:.6}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:11px;
 border-bottom:1px solid #34453e;vertical-align:top}th{position:sticky;top:0;background:#23322c}
 .table{overflow:auto;max-height:68vh}.hint{color:#bed0c7;font-size:13px}
+.preview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.preview-grid label{display:grid;gap:5px;font-size:13px}.preview-grid input{box-sizing:border-box;
+width:100%;padding:10px;border:1px solid #53665d;border-radius:7px;background:#111a16;color:#fff}
+.preview-email{background:#111a16;border:1px solid #33463f;border-radius:10px;padding:16px;margin:14px 0}
+.preview-email pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111;padding:16px;border-radius:8px}
+.preview-email iframe{width:100%;height:600px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
+.preview-services{color:#b9eee5}.preview-result{margin-top:18px}
 </style><header><h1>Manistee County prospects</h1>
 <div>Saved call-sheet contacts and public Chamber directory discoveries · stored in local SQLite</div></header>
 <main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
 <div class="card"><strong>"""+str(phones)+"""</strong>public phone numbers</div></div>
-<section id="proposal-test"><strong>Send yourself a website-based proposal test</strong>
-<p class="hint">Enter a business website and type. The controller assesses the site, Qwen writes one gated proposal, and El Grande sends one email only to the configured test recipient.</p>
-<label>Business website<input id="proposal-test-website" type="url" placeholder="https://example.com" required></label>
-<label>Business type or category<input id="proposal-test-category" type="text" placeholder="Jewelry store, welder, construction company"></label>
-<button id="proposal-test-send" onclick="sendProposalTest()">Generate and send one test proposal</button>
-<p id="proposal-test-status" class="hint" aria-live="polite"></p></section>
+<section id="proposal-preview"><strong>Preview the real outreach sequence — nothing sends</strong>
+<p class="hint">Enter your own website or another business website. El Grande reads the public site, runs the same controller and local Qwen stages used for outreach, then displays all three finished emails, selected services, research evidence, and gate results. The preview does not send email, create a prospect, or add anything to a campaign queue. It does not use SMTP.</p>
+<div class="preview-grid">
+<label>Business website<input id="preview-website" type="url" placeholder="https://example.com" required></label>
+<label>Business name<input id="preview-name" type="text" placeholder="Defaults to the website domain"></label>
+<label>Business type or category<input id="preview-category" type="text" placeholder="Jewelry store, welder, construction company"></label>
+<label>Recipient email (display only)<input id="preview-recipient" type="email" placeholder="Optional; never sent"></label>
+</div>
+<p><button id="preview-button" onclick="previewProposal()">Generate all three email previews</button></p>
+<p id="preview-status" class="hint" aria-live="polite"></p><div id="preview-result" class="preview-result"></div></section>
 <section><strong>Find more Manistee businesses</strong><p class="hint">Scan the public Chamber member directory in resumable batches of 100.
 Use the button again to continue through later members.
 El Grande keeps county ZIP matches eligible for outreach, flags other locations for review,
@@ -253,15 +289,38 @@ function prepareContacts(){return startJob('prepare','/api/prospects/prepare',
 'Checking saved emails and preparing local Qwen drafts…')}
 function discoverBusinesses(){return startJob('discover','/api/prospects/discover',
 'Scanning Chamber listings, business websites and public emails…')}
-function sendProposalTest(){const button=document.getElementById('proposal-test-send');
-const status=document.getElementById('proposal-test-status');
-const website=document.getElementById('proposal-test-website').value.trim();
-const category=document.getElementById('proposal-test-category').value.trim();
-if(!website){status.textContent='Enter the business website first.';return}
-button.disabled=true;status.textContent='Reading the website and filling the controller email template…';
-fetch('/api/prospects/test-proposal',{method:'POST',headers:{'Content-Type':'application/json'},
-body:JSON.stringify({website,category})}).then(async response=>{const result=await response.json();
-status.textContent=response.ok?result.message:(result.error||'The test failed.');
-}).catch(()=>{status.textContent='Could not reach the local outreach service.';})
+function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+function previewProposal(){const button=document.getElementById('preview-button');
+const status=document.getElementById('preview-status');const resultBox=document.getElementById('preview-result');
+const payload={website:document.getElementById('preview-website').value.trim(),
+name:document.getElementById('preview-name').value.trim(),
+category:document.getElementById('preview-category').value.trim(),
+recipient:document.getElementById('preview-recipient').value.trim()};
+if(!payload.website){status.textContent='Enter a business website first.';return}
+button.disabled=true;resultBox.replaceChildren();status.textContent='Reading the website and writing the controller-gated sequence with local Qwen…';
+fetch('/api/prospects/preview-proposal',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify(payload)}).then(async response=>{const data=await response.json();
+if(!response.ok)throw new Error(data.error||'The preview failed.');
+status.textContent='Preview complete. Nothing was sent, saved as a prospect, or queued.';
+resultBox.append(node('h2',data.name+' — controller research'));
+resultBox.append(node('p',data.website));
+if(data.recipient)resultBox.append(node('p','Displayed recipient only: '+data.recipient));
+const facts=node('ul');for(const fact of data.research||[])facts.append(node('li',fact.quote));
+resultBox.append(node('h3','Website evidence'),facts);
+const fits=node('ul');for(const fit of data.service_fits||[]){const li=node('li');
+li.append(node('strong',fit.service_id.replaceAll('_',' ')+': '));li.append(document.createTextNode(fit.reason));fits.append(li)}
+resultBox.append(node('h3','Controller-assessed service fits'),fits);
+const gates=node('ul');for(const [key,passed] of Object.entries(data.gates||{}))
+gates.append(node('li',(passed?'PASS  ':'FAIL  ')+key.replaceAll('_',' '),passed?'preview-services':''));
+resultBox.append(node('h3','Gate checklist'),gates);
+for(const email of data.emails||[]){const card=node('article',undefined,'preview-email');
+card.append(node('h2','Email '+email.number));card.append(node('p','Subject: '+email.subject));
+if(data.recipient)card.append(node('p','To: '+data.recipient));
+card.append(node('p','Controller-selected services: '+(email.services||[]).join(', '),'preview-services'));
+card.append(node('h3','Plain-text email as sent'));card.append(node('pre',email.body));
+card.append(node('h3','HTML email preview, including logo'));
+const frame=node('iframe');frame.setAttribute('sandbox','');frame.title='Email '+email.number+' HTML preview';
+frame.srcdoc=email.html;card.append(frame);resultBox.append(card)}})
+.catch(error=>{status.textContent=error.message||'Could not reach the local outreach service.';})
 .finally(()=>{button.disabled=false})}
 </script></html>"""
