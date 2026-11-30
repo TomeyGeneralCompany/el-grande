@@ -169,7 +169,8 @@ def preview_proposal():
                 logo_data = base64.b64encode(logo.read_bytes()).decode("ascii")
                 html_body = html_body.replace(
                     "cid:all-by-devoll-logo", f"data:image/png;base64,{logo_data}")
-            selected = {item["service_id"]: item["description"]
+            catalog = llm_writer._service_catalog()
+            selected = {item["service_id"]: catalog[item["service_id"]]
                         for item in research["service_matches"]}
             emails.append({
                 "number": index + 1,
@@ -181,7 +182,7 @@ def preview_proposal():
                              if item in selected],
             })
         return jsonify({"ok": True, "sent": False, "saved": False,
-                        "name": name, "website": website, "recipient": recipient,
+                        "name": name, "website": website, "recipient": recipient or None,
                         "research": research["facts"],
                         "service_fits": research["service_matches"],
                         "gates": decoded["gate_checklist"], "emails": emails})
