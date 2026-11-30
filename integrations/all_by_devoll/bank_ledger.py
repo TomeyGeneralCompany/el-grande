@@ -185,7 +185,10 @@ def import_payment(con,p):
         orig=con.execute("SELECT id,account_id,amount_cents FROM money_entries WHERE source='customer' AND source_key=?",(key,)).fetchone()
         reversed_key=f"customer-void-{pid}"
         if orig:
-            entry(con,orig["account_id"],p["voided_at"][:10],
+            # The stored audit timestamp is UTC. Journal dates follow the
+            # machine's local business date so a late-evening Eastern void
+            # is not rejected as tomorrow's transaction before midnight.
+            entry(con,orig["account_id"],date.today().isoformat(),
                   -int(orig["amount_cents"]),"customer_correction",
                   f"Voided customer payment #{pid}",source="customer",
                   source_key=reversed_key,reversal_of=orig["id"])
