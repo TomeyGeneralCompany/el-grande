@@ -24,27 +24,23 @@ LEAD = {
     "fit_reason": "Local roofing company",
 }
 SECTIONS = {
-    "greeting": "Hello Baker Roofing team,",
-    "thanks": "Thank you for taking the time to read this note.",
-    "business_intro": (
-        "All by Devoll offers low-cost cleanouts, scheduled trash pickup, scrap metal "
-        "collection, construction debris removal, vehicle service and maintenance, and commercial snow "
-        "plowing and winter lot clearing."
-    ),
-    "tailored_benefit": (
-        "For roofing contractors, routine trash pickup, scrap metal collection, "
-        "construction debris removal, and vehicle maintenance can support cleanup "
-        "and keep work vehicles ready for jobs."
-    ),
-    "invitation": (
-        "Contact us for more information, or reply with any questions about our services."
-    ),
+    "tailored_benefit": {
+        "cleanouts": "For roofing contractors, cleanouts could help clear outdated materials or fixtures from a shop and free room for supplies between seasonal projects.",
+        "routine_trash": "For roofing contractors, scheduled business trash pickup could simplify disposal of packaging and ordinary waste between roof replacement projects.",
+        "scrap_metal": "For roofing contractors, scrap metal collection could keep cut metal flashing and other recyclable offcuts separate from ordinary job-site debris.",
+        "construction_debris": "For roofing contractors, construction debris removal could help keep job sites clear while crews replace shingles and repair roofs.",
+        "vehicle_maintenance": "For roofing contractors, vehicle maintenance could help keep work trucks ready to carry crews and materials between job sites.",
+        "snow_removal": "For roofing contractors, snow plowing could help keep a business parking area and work access clear during winter weather.",
+    }
 }
 
 
-def qwen_result(operation):
+def qwen_result(operation, source_text):
     section = operation.removeprefix("write_outreach_")
-    return {"text": SECTIONS[section]}
+    import json
+    packet = json.loads(source_text)
+    service_id = packet["selected_service_id"]
+    return {"text": SECTIONS[section][service_id]}
 
 
 class WriterStageGateTests(unittest.TestCase):
@@ -66,7 +62,7 @@ class WriterStageGateTests(unittest.TestCase):
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
             packets.append(kwargs["source_text"])
-            return qwen_result(kwargs["operation"])
+            return qwen_result(kwargs["operation"], kwargs["source_text"])
 
         with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
             output = llm_writer.compose_emails(LEAD, SOURCE)
@@ -79,21 +75,26 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertTrue(llm_writer.validate_saved_draft(LEAD, draft, SOURCE))
         self.assertEqual(len(draft["steps"]), 3)
         self.assertEqual(draft["steps"][0]["sections"]["greeting"],
-                         "Hello Baker Roofing,")
-        self.assertIn("Thank you", draft["steps"][0]["sections"]["thanks"])
-        self.assertIn("All by Devoll", draft["steps"][0]["sections"]["business_intro"])
+                         "Hello Baker Roofing team,")
+        self.assertIn("Thank you", draft["steps"][0]["sections"]["closing"])
+        self.assertIn("Have a blessed day", draft["steps"][0]["sections"]["closing"])
+        self.assertIn("All By DeVoll", draft["steps"][0]["sections"]["business_intro"])
+        self.assertIn("mobile mechanic service based in Manistee County",
+                      draft["steps"][0]["sections"]["business_intro"])
+        self.assertIn("After reviewing your website",
+                      draft["steps"][0]["sections"]["research_intro"])
         invitation = draft["steps"][0]["sections"]["invitation"]
         self.assertIn("(231) 555-0100", invitation)
         self.assertIn("contact@allbydevoll.test", invitation)
         self.assertIn("https://allbydevoll.test", invitation)
         self.assertEqual(draft["steps"][0]["sections"]["tailored_benefit"],
-                         SECTIONS["tailored_benefit"])
+                         SECTIONS["tailored_benefit"][draft["steps"][0]["service_id"]])
 
     def test_phone_is_optional_and_email_website_remain_in_invitation(self):
         with patch.dict(llm_writer.OUTREACH_IDENTITY, {"phone": ""}):
             with patch.object(
                     llm_writer, "complete_json",
-                    side_effect=lambda **kwargs: qwen_result(kwargs["operation"])):
+                    side_effect=lambda **kwargs: qwen_result(kwargs["operation"], kwargs["source_text"])):
                 output = llm_writer.compose_emails(LEAD, SOURCE)
 
             self.assertIsNotNone(output)
