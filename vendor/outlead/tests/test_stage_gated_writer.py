@@ -25,20 +25,25 @@ LEAD = {
 }
 SECTIONS = {
     "greeting": "Hello Baker Roofing team,",
-    "thanks": "Thank you for taking the time to read this note.",
     "business_intro": (
-        "All by Devoll offers low-cost cleanouts, scheduled trash pickup, scrap metal "
-        "collection, construction debris removal, vehicle service and maintenance, and commercial snow "
-        "plowing and winter lot clearing."
+        "This is Matthew DeVall, Operator with All By DeVoll. We are a mobile mechanic "
+        "service based in Manistee County. We also provide low-cost cleanouts, scheduled "
+        "business trash pickup, scrap metal removal, construction debris removal, mobile "
+        "mechanic service and vehicle maintenance, and commercial snow plowing."
+    ),
+    "research_intro": (
+        "After reviewing your website, we believe your business could benefit from "
+        "the following service options:"
     ),
     "tailored_benefit": (
-        "For roofing contractors, routine trash pickup, scrap metal collection, "
-        "construction debris removal, and vehicle maintenance can support cleanup "
-        "and keep work vehicles ready for jobs."
+        "For roofing contractors, scheduled business trash pickup could help keep "
+        "roofing job sites clear and make routine cleanup easier when useful."
     ),
     "invitation": (
-        "Contact us for more information, or reply with any questions about our services."
+        "If you would like more information or a quote for these services, contact us "
+        "by email at contact@allbydevoll.test or our website at https://allbydevoll.test."
     ),
+    "closing": "Thank you for your time. Have a blessed day.",
 }
 
 
@@ -72,7 +77,7 @@ class WriterStageGateTests(unittest.TestCase):
             output = llm_writer.compose_emails(LEAD, SOURCE)
 
         self.assertIsNotNone(output)
-        self.assertEqual(len(calls), 3)  # Qwen supplies only the personalized slot
+        self.assertEqual(len(calls), 3)  # Qwen supplies only the researched-benefit slot
         self.assertEqual(calls, ["write_outreach_tailored_benefit"] * 3)
         self.assertNotIn("imaginary fleet of 19 trucks", packets[0])
         draft = __import__("json").loads(output)
@@ -80,14 +85,19 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertEqual(len(draft["steps"]), 3)
         self.assertEqual(draft["steps"][0]["sections"]["greeting"],
                          "Hello Baker Roofing,")
-        self.assertIn("Thank you", draft["steps"][0]["sections"]["thanks"])
-        self.assertIn("All by Devoll", draft["steps"][0]["sections"]["business_intro"])
+        self.assertIn("All By DeVoll", draft["steps"][0]["sections"]["business_intro"])
+        self.assertIn("mobile mechanic", draft["steps"][0]["sections"]["business_intro"].lower())
+        self.assertIn("After reviewing your website",
+                      draft["steps"][0]["sections"]["research_intro"])
+        self.assertEqual(draft["steps"][0]["sections"]["closing"],
+                         "Thank you for your time. Have a blessed day.")
         invitation = draft["steps"][0]["sections"]["invitation"]
         self.assertIn("(231) 555-0100", invitation)
         self.assertIn("contact@allbydevoll.test", invitation)
         self.assertIn("https://allbydevoll.test", invitation)
         self.assertEqual(draft["steps"][0]["sections"]["tailored_benefit"],
                          SECTIONS["tailored_benefit"])
+        self.assertEqual(draft["steps"][0]["service_ids"], ["routine_trash"])
 
     def test_phone_is_optional_and_email_website_remain_in_invitation(self):
         with patch.dict(llm_writer.OUTREACH_IDENTITY, {"phone": ""}):
