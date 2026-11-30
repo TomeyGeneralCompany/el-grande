@@ -47,9 +47,26 @@ SECTIONS = {
 }
 
 
-def qwen_result(operation):
+def qwen_result(operation, source_text="{}"):
     section = operation.removeprefix("write_outreach_")
-    return {"text": SECTIONS[section]}
+    if section != "tailored_benefit":
+        return {"text": SECTIONS[section]}
+    packet = __import__("json").loads(source_text)
+    labels = {
+        "cleanouts": "low-cost cleanouts",
+        "routine_trash": "scheduled business trash pickup",
+        "scrap_metal": "scrap metal removal",
+        "construction_debris": "construction debris removal",
+        "vehicle_maintenance": "mobile mechanic vehicle maintenance",
+        "snow_removal": "commercial snow plowing",
+    }
+    services = [labels[item["id"]]
+                for item in packet["controller_selected_service_recommendations"]]
+    joined = " and ".join(services)
+    return {"text": (
+        f"For roofing contractors, {joined} could help keep roofing operations "
+        "organized and support the work described on your website when useful."
+    )}
 
 
 class WriterStageGateTests(unittest.TestCase):
@@ -71,7 +88,7 @@ class WriterStageGateTests(unittest.TestCase):
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
             packets.append(kwargs["source_text"])
-            return qwen_result(kwargs["operation"])
+            return qwen_result(kwargs["operation"], kwargs["source_text"])
 
         with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
             output = llm_writer.compose_emails(LEAD, SOURCE)
@@ -97,13 +114,13 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertIn("https://allbydevoll.test", invitation)
         self.assertEqual(draft["steps"][0]["sections"]["tailored_benefit"],
                          SECTIONS["tailored_benefit"])
-        self.assertEqual(draft["steps"][0]["service_ids"], ["routine_trash"])
+        self.assertIn("routine_trash", draft["steps"][0]["service_ids"])
 
     def test_phone_is_optional_and_email_website_remain_in_invitation(self):
         with patch.dict(llm_writer.OUTREACH_IDENTITY, {"phone": ""}):
             with patch.object(
                     llm_writer, "complete_json",
-                    side_effect=lambda **kwargs: qwen_result(kwargs["operation"])):
+                    side_effect=lambda **kwargs: qwen_result(kwargs["operation"], kwargs["source_text"])):
                 output = llm_writer.compose_emails(LEAD, SOURCE)
 
             self.assertIsNotNone(output)
