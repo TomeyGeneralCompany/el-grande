@@ -63,6 +63,7 @@ def init_db() -> None:
             stage TEXT NOT NULL, source_text TEXT NOT NULL, source_digest TEXT NOT NULL,
             system_prompt TEXT NOT NULL, output_schema TEXT NOT NULL,
             paragraph_plan TEXT NOT NULL, read_cursor INTEGER NOT NULL DEFAULT 0,
+            read_chunk_bytes INTEGER NOT NULL DEFAULT 3200,
             notes_json TEXT NOT NULL DEFAULT '[]', units_json TEXT NOT NULL DEFAULT '[]',
             unit_cursor INTEGER NOT NULL DEFAULT 0, result_json TEXT NOT NULL DEFAULT '{}',
             max_output_tokens INTEGER NOT NULL DEFAULT 1024,
@@ -79,6 +80,10 @@ def init_db() -> None:
         columns = {row["name"] for row in con.execute("PRAGMA table_info(qwen_controller_tasks)")}
         if "max_output_tokens" not in columns:
             con.execute("ALTER TABLE qwen_controller_tasks ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT 1024")
+        if "read_chunk_bytes" not in columns:
+            # Existing checkpoints were split at the former fixed chunk size.
+            # Preserve their cursor mapping when resuming after this upgrade.
+            con.execute("ALTER TABLE qwen_controller_tasks ADD COLUMN read_chunk_bytes INTEGER NOT NULL DEFAULT 3200")
 
 
 def _validate_schema_shape(schema: Any, depth: int = 0) -> None:
@@ -461,19 +466,20 @@ def _read_fact_ids(notes: list[Any]) -> set[str]:
 class QwenController:
     def create(self, request: TaskRequest) -> None:
         now = time.time()
-        chunk_count = (len(_chunks(request.source_text, _read_chunk_limit(request.system_prompt)))
-                       if request.source_text else 0)
+        chunk_bytes = (_read_chunk_limit(request.system_prompt)
+                       if request.source_text else READ_CHUNK_BYTES)
+        chunk_count = len(_chunks(request.source_text, chunk_bytes))
         stage = "READ" if chunk_count else "WRITE"
         units = _units(request.output_schema, request.paragraph_plan or {})
         digest = hashlib.sha256(request.source_text.encode()).hexdigest()
         with _connect() as con:
             con.execute("""INSERT OR IGNORE INTO qwen_controller_tasks
                 (task_id,service,operation,stage,source_text,source_digest,system_prompt,
-                 output_schema,paragraph_plan,notes_json,units_json,max_output_tokens,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (request.task_id, request.service, request.operation,
+                 output_schema,paragraph_plan,notes_json,units_json,max_output_tokens,read_chunk_bytes,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (request.task_id, request.service, request.operation,
                 stage, request.source_text, digest, request.system_prompt,
                 json.dumps(request.output_schema), json.dumps(request.paragraph_plan or {}),
-                "[]", json.dumps(units), request.max_output_tokens, now, now))
+                "[]", json.dumps(units), request.max_output_tokens, chunk_bytes, now, now))
             row = con.execute("SELECT service,operation,source_digest,output_schema,paragraph_plan,max_output_tokens FROM qwen_controller_tasks WHERE task_id=?", (request.task_id,)).fetchone()
         if not row or row["service"] != request.service or row["operation"] != request.operation or row["source_digest"] != digest or row["output_schema"] != json.dumps(request.output_schema) or row["paragraph_plan"] != json.dumps(request.paragraph_plan or {}) or row["max_output_tokens"] != request.max_output_tokens:
             raise ControllerError("Task ID already belongs to a different request")
@@ -504,7 +510,7 @@ class QwenController:
             if stage == "COMPLETE":
                 con.commit(); return self._status_row(row)
             if stage == "READ":
-                chunk_bytes = _read_chunk_limit(row["system_prompt"])
+                chunk_bytes = row["read_chunk_bytes"]
                 chunks = _chunks(row["source_text"], chunk_bytes)
                 cursor = row["read_cursor"]
                 if cursor >= len(chunks):
@@ -595,7 +601,7 @@ class QwenController:
         units = json.loads(row["units_json"])
         return {"task_id":row["task_id"],"stage":row["stage"],
                 "read_cursor":row["read_cursor"],
-                "read_total":(len(_chunks(row["source_text"], _read_chunk_limit(row["system_prompt"])))
+                "read_total":(len(_chunks(row["source_text"], row["read_chunk_bytes"]))
                               if row["source_text"] else 0),
                 "unit_cursor":row["unit_cursor"],"unit_total":len(units),
                 "result":json.loads(row["result_json"])}
