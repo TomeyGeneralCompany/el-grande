@@ -71,7 +71,11 @@ def complete_json(*, service: str, operation: str, system_prompt: str,
             message = f"Qwen controller returned HTTP {exc.code}"
             if detail:
                 message += f": {detail}"
-            if exc.code in {502, 503, 504} and attempt < 2:
+            # HTTP 422 from a well-formed task means the controller retained
+            # the stage cursor but Qwen's current unit did not pass its local
+            # schema/evidence/paragraph checks. Re-submit the same task ID so
+            # the controller retries that exact unit without advancing it.
+            if exc.code in {422, 502, 503, 504} and attempt < 2:
                 time.sleep(0.5 * (2 ** attempt))
                 continue
             raise ControllerUnavailable(message) from exc

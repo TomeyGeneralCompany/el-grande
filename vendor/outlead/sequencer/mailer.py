@@ -15,6 +15,7 @@ import os
 import random
 import smtplib
 import time
+from pathlib import Path
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 
@@ -67,7 +68,25 @@ def _build_message(from_email: str, to_email: str, subject: str, body: str,
     msg.set_content(body)                          # plain text is always there
     if html_body:
         msg.add_alternative(html_body, subtype="html")
+        if "cid:all-by-devoll-logo" in html_body:
+            logo = _all_by_devoll_logo()
+            if logo is not None:
+                html_part = msg.get_payload()[-1]
+                html_part.add_related(logo.read_bytes(), maintype="image",
+                                      subtype="png", cid="<all-by-devoll-logo>",
+                                      filename="all-by-devoll-logo.png",
+                                      disposition="inline")
     return msg
+
+
+def _all_by_devoll_logo() -> Path | None:
+    """Locate the bundled brand mark in either source or installed layout."""
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "integrations" / "all_by_devoll" / "brand" / "devoll.png"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def send_email(to_email: str, subject: str, body: str, *, dry_run: bool,

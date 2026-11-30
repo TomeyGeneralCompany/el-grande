@@ -265,11 +265,45 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     payload = {"model": MODEL, "messages": [{"role": "system", "content": system},
                 {"role": "user", "content": user}], "stream": False,
                "format": active_schema, "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens}}
-    request = urllib.request.Request(_ollama_endpoint(), data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"}, method="POST")
-    try:
+    endpoint = _ollama_endpoint()
+
+    def send(request_payload: dict) -> Any:
+        request = urllib.request.Request(endpoint, data=json.dumps(request_payload).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(request, timeout=600) as response:
-            message = json.load(response).get("message", {}).get("content", "")
+            return json.load(response).get("message", {}).get("content", "")
+
+    try:
+        message = send(payload)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(1200).decode("utf-8", "replace").strip()
+        if exc.code not in {400, 422}:
+            raise TransientControllerError(
+                f"Local Ollama returned HTTP {exc.code}: {detail or 'request failed'}") from exc
+        # Older installed Ollama versions (including 0.40.x) reject JSON
+        # Schema objects in `format`. Retry in JSON mode; the controller still
+        # validates the complete schema locally before accepting any output.
+        fallback = dict(payload)
+        fallback["format"] = "json"
+        fallback_system = (
+            system + "\n\nReturn exactly one JSON object matching this schema. "
+            "The controller independently validates every field and constraint:\n" +
+            json.dumps(active_schema, ensure_ascii=False, separators=(",", ":"))
+        )
+        fallback["messages"] = [
+            {"role": "system", "content": fallback_system},
+            {"role": "user", "content": user},
+        ]
+        try:
+            message = send(fallback)
+        except urllib.error.HTTPError as fallback_exc:
+            fallback_detail = fallback_exc.read(1200).decode("utf-8", "replace").strip()
+            raise ControllerError(
+                f"Local Ollama rejected both structured and JSON-mode requests "
+                f"(HTTP {fallback_exc.code}): {fallback_detail or detail or 'no response detail'}") from fallback_exc
+        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as fallback_exc:
+            raise TransientControllerError(
+                "Local Ollama JSON-mode retry failed; controller checkpoint retained") from fallback_exc
     except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise TransientControllerError("Local Qwen request failed; controller checkpoint retained") from exc
     try:

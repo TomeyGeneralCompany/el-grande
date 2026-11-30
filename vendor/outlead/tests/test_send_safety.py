@@ -62,18 +62,23 @@ def emails_json(name="Baker Roofing"):
                               if item["service_id"] == service_id)}
     sections = {
         section: llm_writer._template_section(section, lead, service)
-        for section in ("greeting", "thanks", "business_intro", "invitation")
+        for section in ("greeting", "business_intro", "research_intro", "invitation", "closing")
     }
-    sections["tailored_benefit"] = (
-        "For roofing contractors, scheduled trash pickup can support cleanup "
-        "for roofing work and help keep the site orderly when useful."
-    )
+    benefits = {
+        "cleanouts": "For roofing contractors, cleanouts could help clear outdated materials or fixtures from a shop and free room for supplies between seasonal projects.",
+        "routine_trash": "For roofing contractors, scheduled business trash pickup could simplify disposal of packaging and ordinary waste between roof replacement projects.",
+        "scrap_metal": "For roofing contractors, scrap metal collection could keep cut metal flashing and other recyclable offcuts separate from ordinary job-site debris.",
+        "construction_debris": "For roofing contractors, construction debris removal could help keep job sites clear while crews replace shingles and repair roofs.",
+        "vehicle_maintenance": "For roofing contractors, vehicle maintenance could help keep work trucks ready to carry crews and materials between job sites.",
+        "snow_removal": "For roofing contractors, snow plowing could help keep a business parking area and work access clear during winter weather.",
+    }
+    sections["tailored_benefit"] = benefits[service_id]
     return json.dumps({
-        "version": 3, "business_research": research,
+        "version": 4, "business_research": research,
         "gate_checklist": {
             "evidence_quotes_verified": True,
             "all_three_emails_have_greeting": True,
-            "all_three_emails_thank_reader": True,
+            "all_three_emails_have_closing_thanks": True,
             "all_three_identify_business_and_services": True,
             "all_three_have_researched_service_benefit": True,
             "all_three_invite_contact": True,
@@ -82,7 +87,7 @@ def emails_json(name="Baker Roofing"):
         "gates_passed": True,
         "steps": [{"subject": "a local service question",
                    "body": "\n\n".join(sections[key] for key in
-                       ("thanks", "business_intro", "tailored_benefit", "invitation")),
+                       llm_writer._ALLOWED_SECTIONS[1:]),
                    "sections": sections, "service_id": service_id}
                   for _ in range(3)],
     })
@@ -218,7 +223,7 @@ render_lead = {"llm_emails": emails_json(), "email_gate_status": "passed",
                "website": "http://x.com"}
 subj, text, html = templates.render_email("dental", 0, render_lead)
 check("render uses the fixed greeting and content without link placeholders",
-      text.startswith("Hello Baker Roofing,") and "[BOOK_LINK]" not in text)
+      text.startswith("Hello Baker Roofing team,") and "[BOOK_LINK]" not in text)
 check("template includes configured phone, email, and website",
       "(231) 555-0100" in text and "contact@allbydevoll.test" in text
       and "https://allbydevoll.com" in text)
@@ -229,13 +234,10 @@ check("contact details are clickable in HTML",
 check("footer carries an opt-out", "UNSUBSCRIBE" in text.upper())
 check("no unfilled template braces", "{" not in html.split("<body")[1])
 evil_data = json.loads(emails_json())
-evil_data["steps"][0]["sections"]["tailored_benefit"] = (
-    "For roofing contractors, scheduled trash pickup can support cleanup "
-    "for roofing jobs. <script>alert(x)</script> This stays conditional and "
-    "does not assume a current need.")
+evil_data["steps"][0]["sections"]["tailored_benefit"] += " <script>alert(x)</script>"
 evil_data["steps"][0]["body"] = "\n\n".join(
     evil_data["steps"][0]["sections"][key] for key in
-    ("thanks", "business_intro", "tailored_benefit", "invitation"))
+    llm_writer._ALLOWED_SECTIONS[1:])
 evil = json.dumps(evil_data)
 _, _, ehtml = templates.render_email("dental", 0, {**render_lead, "llm_emails": evil})
 check("injected markup is escaped in HTML",

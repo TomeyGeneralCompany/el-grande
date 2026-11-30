@@ -75,6 +75,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, state)
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._json(400, {"error": "invalid JSON request"})
+        except controller.TransientControllerError as exc:
+            # The client retries 503 with the same task ID, so any completed
+            # READ/WRITE checkpoints remain intact across local Ollama hiccups.
+            self._json(503, {"error": str(exc)[:500]})
         except (ValueError, TypeError, controller.ControllerError) as exc:
             log.info("Controller request rejected: %s", type(exc).__name__)
             self._json(422, {"error": str(exc)[:500]})
