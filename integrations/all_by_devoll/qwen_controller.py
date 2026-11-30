@@ -264,23 +264,57 @@ def health() -> dict:
     return {"ok": True, "model": MODEL}
 
 
+def _parse_model_json(message: Any, schema: dict) -> dict | None:
+    """Accept only a JSON object that passes the active controller schema.
+
+    Qwen can occasionally wrap its structured answer in a short explanation or
+    a Markdown fence, especially when the installed Ollama version falls back
+    from JSON Schema mode to ordinary JSON mode. Extracting a candidate never
+    bypasses the schema, evidence, or paragraph gates downstream.
+    """
+    if not isinstance(message, str) or not message.strip():
+        return None
+    decoder = json.JSONDecoder()
+    candidates: list[Any] = []
+    try:
+        candidates.append(json.loads(message))
+    except json.JSONDecodeError:
+        pass
+    for offset, character in enumerate(message):
+        if character != "{":
+            continue
+        try:
+            candidate, _ = decoder.raw_decode(message, offset)
+        except json.JSONDecodeError:
+            continue
+        candidates.append(candidate)
+    for candidate in candidates:
+        if isinstance(candidate, dict) and _valid_value(candidate, schema):
+            return candidate
+    return None
+
+
 def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     # Allocate from the actual serialized request: instructions and evidence are
     # pinned first, schema/framing are reserved, and generation uses only what
     # remains. UTF-8 bytes conservatively bound Qwen's byte-fallback tokens.
     active_schema = _ollama_schema(schema)
     schema_bytes = len(json.dumps(active_schema, ensure_ascii=False).encode("utf-8"))
-    prompt_bytes = len(system.encode("utf-8")) + len(user.encode("utf-8")) + schema_bytes
-    available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
-    if available_output < 32:
-        raise ControllerError(
-            f"Controller request exceeds the configured Qwen context budget "
-            f"(input={prompt_bytes}, context={NUM_CTX}, reserve={PROMPT_OVERHEAD_BYTES})")
-    output_tokens = min(max_tokens, MAX_OUTPUT_TOKENS, available_output)
-    payload = {"model": MODEL, "messages": [{"role": "system", "content": system},
-                {"role": "user", "content": user}], "stream": False,
-               "format": active_schema, "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens}}
     endpoint = _ollama_endpoint()
+
+    def make_payload(active_system: str, output_format: Any) -> dict:
+        prompt_bytes = (len(active_system.encode("utf-8")) + len(user.encode("utf-8"))
+                        + schema_bytes)
+        available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
+        if available_output < 32:
+            raise ControllerError(
+                f"Controller request exceeds the configured Qwen context budget "
+                f"(input={prompt_bytes}, context={NUM_CTX}, reserve={PROMPT_OVERHEAD_BYTES})")
+        output_tokens = min(max_tokens, MAX_OUTPUT_TOKENS, available_output)
+        return {"model": MODEL, "messages": [{"role": "system", "content": active_system},
+                {"role": "user", "content": user}], "stream": False,
+                "think": False, "format": output_format,
+                "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens}}
 
     def send(request_payload: dict) -> Any:
         request = urllib.request.Request(endpoint, data=json.dumps(request_payload).encode(),
@@ -292,7 +326,7 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
                 return json.load(response).get("message", {}).get("content", "")
 
     try:
-        message = send(payload)
+        message = send(make_payload(system, active_schema))
     except urllib.error.HTTPError as exc:
         detail = exc.read(1200).decode("utf-8", "replace").strip()
         if exc.code not in {400, 422}:
@@ -301,19 +335,14 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
         # Older installed Ollama versions (including 0.40.x) reject JSON
         # Schema objects in `format`. Retry in JSON mode; the controller still
         # validates the complete schema locally before accepting any output.
-        fallback = dict(payload)
-        fallback["format"] = "json"
         fallback_system = (
             system + "\n\nReturn exactly one JSON object matching this schema. "
+            "Do not include analysis, Markdown, code fences, or text outside the JSON object. "
             "The controller independently validates every field and constraint:\n" +
             json.dumps(active_schema, ensure_ascii=False, separators=(",", ":"))
         )
-        fallback["messages"] = [
-            {"role": "system", "content": fallback_system},
-            {"role": "user", "content": user},
-        ]
         try:
-            message = send(fallback)
+            message = send(make_payload(fallback_system, "json"))
         except urllib.error.HTTPError as fallback_exc:
             fallback_detail = fallback_exc.read(1200).decode("utf-8", "replace").strip()
             raise ControllerError(
@@ -327,12 +356,37 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
         detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
         raise TransientControllerError(
             f"Local Qwen request failed ({detail}); controller checkpoint retained") from exc
+    parsed = _parse_model_json(message, active_schema)
+    if parsed is not None:
+        return parsed
+
+    # Recover once in explicit JSON mode. Qwen3's default thinking can consume
+    # a small paragraph's output budget or leave prose around the object. Turn
+    # thinking off where supported and state the exact retry constraint. The
+    # controller still rejects the response unless the original schema passes.
+    repair_system = (
+        system + "\n\nREPAIR: the previous response was not usable. Return only one complete, "
+        "valid JSON object matching this schema. Do not include reasoning, Markdown, "
+        "a code fence, or any text before or after the object. Fill only the requested "
+        "current field or paragraph.\n" +
+        json.dumps(active_schema, ensure_ascii=False, separators=(",", ":"))
+    )
     try:
-        parsed = json.loads(message)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise ControllerError("Local Qwen returned invalid JSON") from exc
-    if not _valid_value(parsed, active_schema):
-        raise ControllerError("Local Qwen response failed the active stage schema")
+        repaired = send(make_payload(repair_system, "json"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(1200).decode("utf-8", "replace").strip()
+        raise ControllerError(
+            f"Local Ollama JSON recovery failed (HTTP {exc.code}): "
+            f"{detail or 'request failed'}; controller checkpoint retained") from exc
+    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+        raise TransientControllerError(
+            f"Local Qwen JSON recovery request failed ({detail}); controller checkpoint retained") from exc
+    parsed = _parse_model_json(repaired, active_schema)
+    if parsed is None:
+        raise ControllerError(
+            "Local Qwen did not return a complete JSON object matching the active stage schema "
+            "after one constrained recovery; controller checkpoint retained")
     return parsed
 
 
