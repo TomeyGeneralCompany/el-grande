@@ -256,22 +256,54 @@ def health() -> dict:
 def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     output_tokens = min(max_tokens, MAX_OUTPUT_TOKENS)
     # UTF-8 bytes are a conservative bound for Qwen's byte-fallback tokenizer.
-    # Include message framing and the reserved generation window before sending.
     active_schema = _ollama_schema(schema)
     prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8"))
                    + len(json.dumps(active_schema, ensure_ascii=False).encode("utf-8")))
     if prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens > NUM_CTX:
         raise ControllerError("Controller prompt exceeds the configured Qwen context budget")
+
     payload = {"model": MODEL, "messages": [{"role": "system", "content": system},
                 {"role": "user", "content": user}], "stream": False,
                "format": active_schema, "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens}}
-    request = urllib.request.Request(_ollama_endpoint(), data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"}, method="POST")
+
+    def response_message(request_payload: dict) -> str:
+        request = urllib.request.Request(_ollama_endpoint(),
+            data=json.dumps(request_payload).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                return json.load(response).get("message", {}).get("content", "")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(1200).decode("utf-8", "replace").strip()
+            suffix = f": {detail}" if detail else ""
+            if exc.code >= 500:
+                raise TransientControllerError(
+                    f"Local Ollama returned HTTP {exc.code}{suffix}; controller checkpoint retained") from exc
+            raise ControllerError(f"Local Ollama returned HTTP {exc.code}{suffix}") from exc
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+            raise TransientControllerError(
+                f"Local Qwen connection failed: {detail}; controller checkpoint retained") from exc
+        except json.JSONDecodeError as exc:
+            raise ControllerError("Local Ollama returned an invalid JSON response") from exc
+
     try:
-        with urllib.request.urlopen(request, timeout=600) as response:
-            message = json.load(response).get("message", {}).get("content", "")
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise TransientControllerError("Local Qwen request failed; controller checkpoint retained") from exc
+        message = response_message(payload)
+    except ControllerError as exc:
+        # Older or differently built Ollama servers can reject the supplied
+        # JSON Schema with HTTP 422. Retry in JSON mode, then enforce the full
+        # schema here before any result can advance the controller checkpoint.
+        if "HTTP 422" not in str(exc):
+            raise
+        fallback = dict(payload)
+        fallback["format"] = "json"
+        fallback["messages"] = [dict(item) for item in payload["messages"]]
+        fallback["messages"][0]["content"] = (
+            system + "\n\nReturn valid JSON matching this schema exactly:\n"
+            + json.dumps(active_schema, ensure_ascii=False)
+        )
+        message = response_message(fallback)
+
     try:
         parsed = json.loads(message)
     except (TypeError, json.JSONDecodeError) as exc:
