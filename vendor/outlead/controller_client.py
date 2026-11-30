@@ -7,7 +7,6 @@ import json
 import os
 import socket
 import time
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
