@@ -34,18 +34,18 @@ def _load(lead: dict) -> dict | None:
         data = json.loads(raw)
         checklist = data.get("gate_checklist") or {}
         required = ("evidence_quotes_verified", "all_three_emails_have_greeting",
-                    "all_three_emails_thank_reader",
+                    "all_three_emails_have_closing_thanks",
                     "all_three_identify_business_and_services",
                     "all_three_have_researched_service_benefit",
                     "all_three_invite_contact",
                     "all_paragraphs_passed_sequential_gate")
-        if data.get("version") != 3 or data.get("gates_passed") is not True:
+        if data.get("version") != 4 or data.get("gates_passed") is not True:
             return None
         if not all(checklist.get(name) is True for name in required):
             return None
         steps = data.get("steps") or []
-        required_sections = ("greeting", "thanks", "business_intro",
-                             "tailored_benefit", "invitation")
+        required_sections = ("greeting", "business_intro", "research_intro",
+                             "tailored_benefit", "invitation", "closing")
         if len(steps) != 3 or any(
             not isinstance(step, dict)
             or not isinstance(step.get("sections"), dict)
