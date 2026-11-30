@@ -360,7 +360,8 @@ class TaskRequest:
             raise ControllerError("Top-level output schema must be an object")
         if self.paragraph_plan is not None and (not isinstance(self.paragraph_plan, dict) or len(self.paragraph_plan) > 80):
             raise ControllerError("Paragraph plan must be an object")
-        read_chunks = len(_chunks(self.source_text, _read_chunk_limit(self.system_prompt)))
+        read_chunks = (len(_chunks(self.source_text, _read_chunk_limit(self.system_prompt)))
+                       if self.source_text else 0)
         if read_chunks > MAX_READ_CHUNKS:
             raise ControllerError(
                 f"Source exceeds the controller read budget ({read_chunks} chunks; "
@@ -460,7 +461,8 @@ def _read_fact_ids(notes: list[Any]) -> set[str]:
 class QwenController:
     def create(self, request: TaskRequest) -> None:
         now = time.time()
-        chunk_count = len(_chunks(request.source_text, _read_chunk_limit(request.system_prompt)))
+        chunk_count = (len(_chunks(request.source_text, _read_chunk_limit(request.system_prompt)))
+                       if request.source_text else 0)
         stage = "READ" if chunk_count else "WRITE"
         units = _units(request.output_schema, request.paragraph_plan or {})
         digest = hashlib.sha256(request.source_text.encode()).hexdigest()
@@ -593,7 +595,8 @@ class QwenController:
         units = json.loads(row["units_json"])
         return {"task_id":row["task_id"],"stage":row["stage"],
                 "read_cursor":row["read_cursor"],
-                "read_total":len(_chunks(row["source_text"], _read_chunk_limit(row["system_prompt"]))),
+                "read_total":(len(_chunks(row["source_text"], _read_chunk_limit(row["system_prompt"])))
+                              if row["source_text"] else 0),
                 "unit_cursor":row["unit_cursor"],"unit_total":len(units),
                 "result":json.loads(row["result_json"])}
 
