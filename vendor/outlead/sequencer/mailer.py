@@ -15,6 +15,7 @@ import os
 import random
 import smtplib
 import time
+from pathlib import Path
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 
@@ -22,6 +23,7 @@ from config import OUTREACH_IDENTITY, SMTP
 from core.logbook import get_logger
 
 log = get_logger(__name__)
+_LOGO_PATH = Path(__file__).resolve().parents[3] / "integrations" / "all_by_devoll" / "brand" / "devoll.png"
 
 # Same shape as core/reliability.py's taxonomy, scoped to SMTP: transient
 # (connection hiccups) get retried with backoff; permanent (bad credentials,
@@ -67,6 +69,14 @@ def _build_message(from_email: str, to_email: str, subject: str, body: str,
     msg.set_content(body)                          # plain text is always there
     if html_body:
         msg.add_alternative(html_body, subtype="html")
+        if "cid:all-by-devoll-logo" in html_body and _LOGO_PATH.is_file():
+            html_part = msg.get_payload()[-1]
+            html_part.add_related(
+                _LOGO_PATH.read_bytes(),
+                maintype="image",
+                subtype="png",
+                cid="<all-by-devoll-logo>",
+            )
     return msg
 
 
