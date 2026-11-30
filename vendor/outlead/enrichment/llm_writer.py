@@ -516,8 +516,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
             log.warning("Qwen %s paragraph request failed for %r: %s",
                         section, lead.get("name"), reason)
             if diagnostics is not None:
-                diagnostics.update({"section": section, "reason": reason,
-                                   "attempt": attempt + 1})
+                diagnostics.update({"section": section, "reason": reason})
             return None
         text = _clean(result.get("text"))
         last_errors = _section_gate_errors(

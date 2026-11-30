@@ -27,10 +27,15 @@ class ProposalTestRouteTests(unittest.TestCase):
              patch("webui.prospects.llm_writer.compose_emails",
                    return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["snow_removal"]},{"service_ids":["cleanouts"]}],"gate_checklist":{"all_paragraphs_passed_sequential_gate":true}}') as compose, \
              patch("webui.prospects.templates.render_email",
-                   side_effect=[("Email subject", "Finished proposal body", '<img src="cid:all-by-devoll-logo">')] * 3) as render, \
+                   return_value=("Email subject", "Finished proposal body", '<img src="cid:all-by-devoll-logo">')) as render, \
              patch("webui.prospects.mailer.send_email",
                    side_effect=AssertionError("preview must never send email")) as send:
             response = self.client.post("/api/prospects/preview-proposal", json={
+                "website": "https://business.example.test",
+                "category": "jewelry store",
+                "name": "Example Jewelry",
+            })
+            repeated = self.client.post("/api/prospects/preview-proposal", json={
                 "website": "https://business.example.test",
                 "category": "jewelry store",
                 "name": "Example Jewelry",
@@ -40,7 +45,12 @@ class ProposalTestRouteTests(unittest.TestCase):
         self.assertEqual(harvest.call_args.args[1], "https://business.example.test")
         self.assertEqual(compose.call_args.args[0]["category"], "jewelry store")
         self.assertEqual(compose.call_args.args[0]["name"], "Example Jewelry")
-        self.assertEqual(render.call_count, 3)
+        self.assertEqual(repeated.status_code, 200, repeated.get_json())
+        self.assertEqual(render.call_count, 6)
+        self.assertEqual(
+            compose.call_args_list[0].args[0]["place_key"],
+            compose.call_args_list[1].args[0]["place_key"],
+        )
         result = response.get_json()
         self.assertFalse(result["sent"])
         self.assertFalse(result["saved"])

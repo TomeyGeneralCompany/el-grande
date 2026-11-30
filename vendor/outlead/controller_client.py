@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_URL = "http://127.0.0.1:8766"
+_TRANSIENT_RETRY_DELAYS = (1, 2, 4, 8)
 
 
 class ControllerUnavailable(RuntimeError):
@@ -61,7 +62,7 @@ def complete_json(*, service: str, operation: str, system_prompt: str,
     headers["Content-Type"] = "application/json"
     request = urllib.request.Request(_controller_url() + "/v1/tasks", data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers, method="POST")
     result = None
-    for attempt in range(3):
+    for attempt in range(len(_TRANSIENT_RETRY_DELAYS) + 1):
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 result = json.load(response)
@@ -75,17 +76,22 @@ def complete_json(*, service: str, operation: str, system_prompt: str,
             # the stage cursor but Qwen's current unit did not pass its local
             # schema/evidence/paragraph checks. Re-submit the same task ID so
             # the controller retries that exact unit without advancing it.
-            if exc.code in {422, 502, 503, 504} and attempt < 2:
+            if exc.code == 422 and attempt < 2:
                 time.sleep(0.5 * (2 ** attempt))
                 continue
+            if exc.code in {502, 503, 504} and attempt < len(_TRANSIENT_RETRY_DELAYS):
+                time.sleep(_TRANSIENT_RETRY_DELAYS[attempt])
+                continue
+            if exc.code in {502, 503, 504}:
+                message += f" after {attempt + 1} attempts"
             raise ControllerUnavailable(message) from exc
         except (OSError, urllib.error.URLError, TimeoutError) as exc:
-            if attempt < 2:
-                time.sleep(0.5 * (2 ** attempt))
+            if attempt < len(_TRANSIENT_RETRY_DELAYS):
+                time.sleep(_TRANSIENT_RETRY_DELAYS[attempt])
                 continue
             detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
             raise ControllerUnavailable(
-                f"Qwen controller connection failed after 3 attempts: {detail}") from exc
+                f"Qwen controller connection failed after {attempt + 1} attempts: {detail}") from exc
         except json.JSONDecodeError as exc:
             raise ControllerUnavailable("Qwen controller returned invalid JSON") from exc
     if result is None:

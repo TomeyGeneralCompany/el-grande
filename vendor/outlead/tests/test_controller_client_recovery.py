@@ -51,6 +51,38 @@ class ControllerClientRecoveryTests(unittest.TestCase):
         self.assertIn("test:stable-id", request.call_args_list[0].args[0].data.decode())
         self.assertIn("test:stable-id", request.call_args_list[1].args[0].data.decode())
 
+    def test_controller_503_waits_for_local_ollama_restart_and_resumes_same_task(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        unavailable = HTTPError(
+            "http://127.0.0.1:8766/v1/tasks", 503, "Service Unavailable", {},
+            io.BytesIO(b'{"error":"Local Qwen request failed (connection reset); checkpoint retained"}'),
+        )
+        response = Response(json.dumps({
+            "stage": "COMPLETE", "result": {"text": "resumed paragraph"},
+        }).encode())
+        with patch.object(controller_client.urllib.request, "urlopen",
+                          side_effect=[unavailable] * 4 + [response]) as request:
+            with patch.object(controller_client.time, "sleep") as sleep:
+                result = controller_client.complete_json(
+                    service="outlead", operation="write_outreach_tailored_benefit",
+                    system_prompt="Write one paragraph", source_text="bounded facts",
+                    output_schema={"type": "object"}, task_id="test:resume-503",
+                )
+
+        self.assertEqual(result, {"text": "resumed paragraph"})
+        self.assertEqual(request.call_count, 5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8])
+        self.assertEqual(
+            [json.loads(call.args[0].data)["task_id"] for call in request.call_args_list],
+            ["test:resume-503"] * 5,
+        )
+
     def test_nontransient_controller_response_surfaces_status_and_body(self):
         error = HTTPError(
             "http://127.0.0.1:8766/v1/tasks", 400, "Bad Request",

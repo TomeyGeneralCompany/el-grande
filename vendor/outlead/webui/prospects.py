@@ -2,7 +2,7 @@
 import html
 import json
 import base64
-import uuid
+import hashlib
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -145,9 +145,16 @@ def preview_proposal():
             recipient_source_url = (
                 website if recipient_source == "homepage" else recipient_source
             )
-        # Each preview gets its own controller task IDs. Reusing one fixed ID
-        # would replay an old checkpoint or bind a different site to it.
-        lead = {"place_key": "qwen-proposal-preview-" + uuid.uuid4().hex, "name": name,
+        # Identical inputs reuse the controller checkpoint after a transient
+        # local-model failure; changed site text or sender settings get a new ID.
+        task_identity = json.dumps({
+            "name": name, "category": category, "website": website,
+            "site_text": harvested.page_text,
+            "sender": llm_writer.OUTREACH_IDENTITY,
+            "offer": llm_writer.OUTREACH_OFFER,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        task_key = hashlib.sha256(task_identity.encode("utf-8")).hexdigest()[:32]
+        lead = {"place_key": "qwen-proposal-preview-" + task_key, "name": name,
                 "category": category, "fit_reason": "", "website": website,
                 "website_text": harvested.page_text}
         research = llm_writer._make_research(lead, harvested.page_text)
