@@ -17,7 +17,7 @@ on:
         default: local business
         type: string
       recipient:
-        description: Email shown in the preview header only; no email is sent
+        description: Optional recipient override; otherwise use an email found on the website
         required: false
         type: string
 
@@ -34,7 +34,7 @@ jobs:
       - name: Check out El Grande
         uses: actions/checkout@v4
 
-      - name: Load the local Qwen controller token
+      - name: Load local El Grande settings
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -57,6 +57,19 @@ jobs:
           with open(sys.argv[2], "a", encoding="utf-8") as output:
               output.write("EL_GRANDE_CONTROLLER_TOKEN=" + token + "\n")
               output.write("EL_GRANDE_CONTROLLER_URL=http://127.0.0.1:8766\n")
+              # The runner is a separate system service; it does not inherit
+              # the outreach identity configured by the El Grande desktop app.
+              # Export only fields required to render a preview, never mailbox
+              # credentials or other private settings.
+              for key in (
+                  "OUTREACH_FROM_NAME", "OUTREACH_TITLE",
+                  "OUTREACH_BUSINESS_NAME", "OUTREACH_PHONE",
+                  "OUTREACH_CONTACT_EMAIL", "OUTREACH_WEBSITE",
+                  "OUTREACH_REPLY_NOTE", "OUTREACH_WHAT_YOU_SELL",
+                  "OUTREACH_ANGLE", "SMTP_EMAIL",
+              ):
+                  if key in values:
+                      output.write(key + "=" + values[key] + "\n")
           print("::add-mask::" + token)
           PY
 
