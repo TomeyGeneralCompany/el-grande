@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             try:
-                self._json(200, controller.health())
+                self._json(200, {**controller.health(), "protocol_version": 1})
             except controller.ControllerError as exc:
                 self._json(503, {"ok": False, "model": controller.MODEL, "error": str(exc)[:200]})
             return

@@ -56,7 +56,7 @@ jobs:
               raise SystemExit("The local Qwen controller token is missing or invalid.")
           with open(sys.argv[2], "a", encoding="utf-8") as output:
               output.write("EL_GRANDE_CONTROLLER_TOKEN=" + token + "\n")
-              output.write("EL_GRANDE_CONTROLLER_URL=http://127.0.0.1:8766\n")
+              output.write("EL_GRANDE_CONTROLLER_URL=" + values.get("EL_GRANDE_CONTROLLER_URL", "http://127.0.0.1:8766") + "\n")
               # The runner is a separate system service; it does not inherit
               # the outreach identity configured by the El Grande desktop app.
               # Export only fields required to render a preview, never mailbox
@@ -72,6 +72,25 @@ jobs:
                       output.write(key + "=" + values[key] + "\n")
           print("::add-mask::" + token)
           PY
+
+      - name: Verify installed controller and start local service
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          for file in qwen_controller.py qwen_controller_server.py; do
+            if ! cmp -s "integrations/all_by_devoll/$file" "/opt/el-grande/integrations/all_by_devoll/$file"; then
+              echo "::error::Installed controller differs from checkout ($file). Install the current El Grande package before previewing."
+              exit 1
+            fi
+          done
+          systemctl --user daemon-reload
+          systemctl --user start el-grande-qwen-controller.service
+          if ! PYTHONPATH=vendor/outlead /usr/bin/python3 -c 'from controller_client import controller_health; controller_health()'; then
+            systemctl --user show el-grande-qwen-controller.service --property=ActiveState,SubState,Result,ExecMainStatus
+            exit 1
+          fi
 
       - name: Run the website proposal preview on local Qwen
         env:

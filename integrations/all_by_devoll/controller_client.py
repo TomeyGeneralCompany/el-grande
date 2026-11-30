@@ -153,13 +153,35 @@ def complete_json_text(*, service: str, operation: str, system_prompt: str,
     return value
 
 
-def controller_health(timeout: int = 3) -> dict:
+def controller_health(timeout: int = 5) -> dict:
     request = urllib.request.Request(_controller_url() + "/health", headers=_headers(), method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.load(response)
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise ControllerUnavailable("El Grande Qwen controller health check failed") from exc
-    if result.get("ok") is not True or result.get("model") != "qwen3:4b":
-        raise ControllerUnavailable("Required local Qwen model is not ready")
-    return result
+    # Never route a local authenticated handshake through an HTTP proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for attempt in range(len(_TRANSIENT_RETRY_DELAYS) + 1):
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                result = json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                raise ControllerUnavailable("Controller health HTTP 401: running service rejected configured token") from exc
+            detail = exc.read(500).decode("utf-8", "replace")
+            detail = detail.replace(os.getenv("EL_GRANDE_CONTROLLER_TOKEN", ""), "[redacted]")
+            message = f"Controller health HTTP {exc.code}: {detail}"
+            if exc.code not in {502, 503, 504} or attempt == len(_TRANSIENT_RETRY_DELAYS):
+                raise ControllerUnavailable(message) from exc
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            message = f"Controller health connection failed: {getattr(exc, 'reason', exc)}"
+            if attempt == len(_TRANSIENT_RETRY_DELAYS):
+                raise ControllerUnavailable(message) from exc
+        except (ValueError, UnicodeError) as exc:
+            raise ControllerUnavailable("Controller health returned invalid JSON") from exc
+        else:
+            if not isinstance(result, dict):
+                raise ControllerUnavailable("Controller health returned invalid object")
+            if result.get("protocol_version") != 1:
+                raise ControllerUnavailable("Controller protocol mismatch: install the current El Grande package")
+            if result.get("ok") is not True or result.get("model") != "qwen3:4b":
+                raise ControllerUnavailable("Required local Qwen model is not ready")
+            return result
+        time.sleep(_TRANSIENT_RETRY_DELAYS[attempt])
+    raise ControllerUnavailable("Controller health retries exhausted")

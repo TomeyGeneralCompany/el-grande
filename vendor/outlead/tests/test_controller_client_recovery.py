@@ -132,6 +132,24 @@ class ControllerClientRecoveryTests(unittest.TestCase):
             ["test:retry-stage-gate", "test:retry-stage-gate"],
         )
 
+    def test_health_protocol_and_authentication(self):
+        opener = unittest.mock.Mock()
+        opener.open.return_value = io.BytesIO(b'{"ok":true,"model":"qwen3:4b","protocol_version":1}')
+        with patch.object(controller_client.urllib.request, "build_opener", return_value=opener):
+            self.assertTrue(controller_client.controller_health()["ok"])
+        opener.open.side_effect = HTTPError("http://127.0.0.1:8766/health", 401, "Unauthorized", {}, io.BytesIO(b'{}'))
+        with patch.object(controller_client.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(controller_client.ControllerUnavailable, "HTTP 401"):
+                controller_client.controller_health()
+
+    def test_health_retries_connection_and_rejects_old_protocol(self):
+        opener = unittest.mock.Mock()
+        opener.open.side_effect = [URLError("connection refused"), io.BytesIO(b'{"ok":true,"model":"qwen3:4b"}')]
+        with patch.object(controller_client.urllib.request, "build_opener", return_value=opener), patch.object(controller_client.time, "sleep"):
+            with self.assertRaisesRegex(controller_client.ControllerUnavailable, "protocol mismatch"):
+                controller_client.controller_health()
+        self.assertEqual(opener.open.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
