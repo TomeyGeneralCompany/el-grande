@@ -55,13 +55,13 @@ def emails_json(name="Baker Roofing"):
     lead = {"place_key": "k1", "name": name, "category": "Roofer",
             "fit_reason": "Roofing contractor", "website": "http://x.com"}
     research = llm_writer._make_research(lead, _SOURCE)
-    service_id = research["service_matches"][0]["service_id"]
-    service = {"id": service_id, "service_id": service_id,
-               "description": llm_writer._service_catalog()[service_id],
-               "reason": next(item["reason"] for item in research["service_matches"]
-                              if item["service_id"] == service_id)}
+    selected = research["service_matches"][:3]
+    service_ids = [item["service_id"] for item in selected]
+    services = [{"id": item["service_id"], "service_id": item["service_id"],
+                 "description": llm_writer._service_catalog()[item["service_id"]],
+                 "reason": item["reason"]} for item in selected]
     sections = {
-        section: llm_writer._template_section(section, lead, service)
+        section: llm_writer._template_section(section, lead, services[0])
         for section in ("greeting", "business_intro", "research_intro", "invitation", "closing")
     }
     benefits = {
@@ -72,9 +72,10 @@ def emails_json(name="Baker Roofing"):
         "vehicle_maintenance": "For roofing contractors, vehicle maintenance could help keep work trucks ready to carry crews and materials between job sites.",
         "snow_removal": "For roofing contractors, snow plowing could help keep a business parking area and work access clear during winter weather.",
     }
-    sections["tailored_benefit"] = benefits[service_id]
+    sections["tailored_benefit"] = " ".join(benefits[service_id]
+                                               for service_id in service_ids)
     return json.dumps({
-        "version": 4, "business_research": research,
+        "version": 5, "business_research": research,
         "gate_checklist": {
             "evidence_quotes_verified": True,
             "all_three_emails_have_greeting": True,
@@ -88,7 +89,7 @@ def emails_json(name="Baker Roofing"):
         "steps": [{"subject": "a local service question",
                    "body": "\n\n".join(sections[key] for key in
                        llm_writer._ALLOWED_SECTIONS[1:]),
-                   "sections": sections, "service_id": service_id}
+                   "sections": sections, "service_ids": service_ids}
                   for _ in range(3)],
     })
 
