@@ -231,9 +231,9 @@ SMTP = {
 # Set these in .env (see .env.example); the defaults below are placeholders
 # and the sender refuses to run live until you replace them.
 OUTREACH_IDENTITY = {
-    "from_name": os.environ.get("OUTREACH_FROM_NAME", "Your Name"),
-    "title": os.environ.get("OUTREACH_TITLE", "Founder"),
-    "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "All by Devoll"),
+    "from_name": os.environ.get("OUTREACH_FROM_NAME", "Matthew DeVall"),
+    "title": os.environ.get("OUTREACH_TITLE", "Operator"),
+    "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "All By DeVoll"),
     "phone": os.environ.get("OUTREACH_PHONE", ""),
     "email": os.environ.get("OUTREACH_CONTACT_EMAIL") or os.environ.get("SMTP_EMAIL", ""),
     # Store the host/path only; renderers add https:// when making links.
@@ -251,7 +251,7 @@ OUTREACH_IDENTITY = {
 # send path checks this so a fresh clone can never email strangers signed
 # "Your Name" with someone else's booking link.
 IDENTITY_IS_PLACEHOLDER = (
-    OUTREACH_IDENTITY["from_name"] == "Your Name"
+    OUTREACH_IDENTITY["from_name"] == "Matthew DeVall"
     or OUTREACH_IDENTITY["business_name"] == "Your Company"
 )
 
@@ -269,7 +269,7 @@ _DEFAULT_OUTREACH_SERVICES = {
 OUTREACH_OFFER = {
     "what_you_sell": os.environ.get(
         "OUTREACH_WHAT_YOU_SELL",
-        "All by Devoll provides affordable cleanouts, routine trash removal, scrap metal collection, construction debris removal, business vehicle servicing and maintenance, and commercial snow plowing and winter lot clearing in Manistee County."),
+        "All By DeVoll is a mobile mechanic service based in Manistee County. We also provide cleanouts, business trash collection, scrap metal removal, construction debris removal, vehicle service and maintenance, and commercial snow plowing."),
     # Service descriptions are the operator-editable catalog used by the
     # deterministic controller assessment and the required intro paragraph.
     "services": _DEFAULT_OUTREACH_SERVICES,
