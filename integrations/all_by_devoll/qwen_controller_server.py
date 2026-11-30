@@ -71,7 +71,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(self.rfile.read(int(length)))
             request = controller.request_from_json(payload)
-            state = controller.QwenController().run(request)
+            state = controller.QwenController().advance(request)
+            log.info("Qwen checkpoint: task=%s stage=%s read=%d/%d write=%d/%d",
+                     state.get("task_id", ""),
+                     state.get("stage", ""),
+                     state.get("read_cursor", 0), state.get("read_total", 0),
+                     state.get("unit_cursor", 0), state.get("unit_total", 0))
             self._json(200, state)
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._json(400, {"error": "invalid JSON request"})
