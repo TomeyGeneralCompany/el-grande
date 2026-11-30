@@ -39,13 +39,13 @@ def _load(lead: dict) -> dict | None:
                     "all_three_have_researched_service_benefit",
                     "all_three_invite_contact",
                     "all_paragraphs_passed_sequential_gate")
-        if data.get("version") != 3 or data.get("gates_passed") is not True:
+        if data.get("version") != 4 or data.get("gates_passed") is not True:
             return None
         if not all(checklist.get(name) is True for name in required):
             return None
         steps = data.get("steps") or []
-        required_sections = ("greeting", "thanks", "business_intro",
-                             "tailored_benefit", "invitation")
+        required_sections = ("greeting", "business_intro", "research_intro",
+                             "tailored_benefit", "invitation", "closing")
         if len(steps) != 3 or any(
             not isinstance(step, dict)
             or not isinstance(step.get("sections"), dict)
@@ -135,5 +135,9 @@ def _render_html(greeting: str, body_raw: str, note: str) -> str:
             .replace("{from_name}", html_lib.escape(OUTREACH_IDENTITY["from_name"]))
             .replace("{title}", html_lib.escape(OUTREACH_IDENTITY["title"]))
             .replace("{business_name}", html_lib.escape(OUTREACH_IDENTITY["business_name"]))
+            .replace("{logo_html}", (
+                '<img src="cid:all-by-devoll-logo" alt="All By DeVoll logo" '
+                'width="150" style="display:block;height:auto;max-width:100%;margin-top:16px;">'
+            ))
             .replace("{website}", html_lib.escape(OUTREACH_IDENTITY["website"]))
             .replace("{reply_note}", html_lib.escape(note)))
