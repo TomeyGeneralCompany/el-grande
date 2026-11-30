@@ -62,8 +62,9 @@ def section(settings):
         _field(settings, "OUTREACH_ANGLE", "Reason a prospect may need it") +
         _field(settings, "OUTREACH_REPLY_NOTE", "Email footer and opt-out instructions") +
         '<p class="hint">Preparation checks the contact, then the controller assesses website evidence and service fit. '
-        'The controller fills a fixed template for the greeting, thanks, All by Devoll service summary, and contact block. '
-        'Qwen receives only the bounded research packet and writes the business-specific service-benefit paragraph. '
+        'The controller fills a fixed template for the greeting, sender introduction, All By DeVoll service summary, '
+        'website-research transition, contact invitation, closing thanks, signature, and inline logo. '
+        'Qwen receives only verified research and the selected service fit, then writes the business-specific benefit paragraph. '
         'Each section and the full sequence must pass the controller gates before it is eligible for automatic sending. There is no per-email '
         'approval step. When enabled, the background timer sends due emails within the daily cap. Any reply pauses '
         'the sequence; an opt-out suppresses that address. New installations keep sending paused until you enable it.</p>'
