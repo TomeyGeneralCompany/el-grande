@@ -515,8 +515,10 @@ class QwenController:
                 chunks = _chunks(row["source_text"], chunk_bytes)
                 cursor = row["read_cursor"]
                 if cursor >= len(chunks):
+                    unit_total = len(json.loads(row["units_json"]))
                     con.execute("UPDATE qwen_controller_tasks SET stage='WRITE',updated_at=?,lease_until=? WHERE task_id=?", (time.time(),time.time()+900,task_id))
-                    con.commit(); return {"task_id":task_id,"stage":"WRITE","read_cursor":cursor,"read_total":len(chunks)}
+                    con.commit(); return {"task_id":task_id,"stage":"WRITE","read_cursor":cursor,"read_total":len(chunks),
+                                          "unit_cursor":row["unit_cursor"],"unit_total":unit_total}
                 chunk = chunks[cursor]
                 notes = json.loads(row["notes_json"])
                 schema = _read_schema()
