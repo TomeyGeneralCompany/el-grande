@@ -27,7 +27,7 @@ class ProposalTestRouteTests(unittest.TestCase):
              patch("webui.prospects.llm_writer.compose_emails",
                    return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["snow_removal"]},{"service_ids":["cleanouts"]}],"gate_checklist":{"all_paragraphs_passed_sequential_gate":true}}') as compose, \
              patch("webui.prospects.templates.render_email",
-                   side_effect=[("Email subject", "Finished proposal body", '<img src="cid:all-by-devoll-logo">')] * 3) as render, \
+                   return_value=("Email subject", "Finished proposal body", '<img src="cid:all-by-devoll-logo">')) as render, \
              patch("webui.prospects.mailer.send_email",
                    side_effect=AssertionError("preview must never send email")) as send:
             response = self.client.post("/api/prospects/preview-proposal", json={
