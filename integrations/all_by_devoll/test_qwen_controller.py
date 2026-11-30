@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import qwen_controller as controller
 
@@ -147,6 +148,46 @@ class ControllerTests(unittest.TestCase):
         sent = json.loads(urlopen.call_args.args[0].data)
         self.assertEqual(sent["options"]["num_ctx"], controller.NUM_CTX)
         self.assertEqual(sent["options"]["num_predict"], 100)
+
+    def test_older_ollama_schema_rejection_retries_in_json_mode(self):
+        schema = {"type":"object","properties":{"answer":{"type":"string","minLength":2}},
+                  "required":["answer"],"additionalProperties":False}
+        rejected_schema = HTTPError(
+            "http://127.0.0.1:11434/api/chat", 422, "Unprocessable Entity", {},
+            io.BytesIO(b'{"error":"invalid format: expected json"}'))
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                self.close()
+
+        response = Response(b'{"message":{"content":"{\\"answer\\":\\"ok\\"}"}}')
+        with patch.object(controller, "_ollama_endpoint",
+                           return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller.urllib.request, "urlopen",
+                          side_effect=[rejected_schema, response]) as urlopen:
+            self.assertEqual(controller._infer("system", "user", schema, 100),
+                             {"answer": "ok"})
+
+        self.assertEqual(urlopen.call_count, 2)
+        first = json.loads(urlopen.call_args_list[0].args[0].data)
+        retry = json.loads(urlopen.call_args_list[1].args[0].data)
+        self.assertEqual(first["format"], schema)
+        self.assertEqual(retry["format"], "json")
+        self.assertIn('"minLength":2', retry["messages"][0]["content"])
+
+    def test_noncompatibility_ollama_http_error_exposes_status_and_body(self):
+        error = HTTPError(
+            "http://127.0.0.1:11434/api/chat", 500, "Server Error", {},
+            io.BytesIO(b'{"error":"model runner exited"}'))
+        schema = {"type":"object","properties":{"answer":{"type":"string"}},
+                  "required":["answer"],"additionalProperties":False}
+        with patch.object(controller, "_ollama_endpoint",
+                           return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaisesRegex(controller.TransientControllerError,
+                                         r"HTTP 500.*model runner exited"):
+                controller._infer("system", "user", schema, 100)
 
     def test_anyof_schema_is_supported_for_nullable_fields(self):
         schema = {"type":"object","properties":{"subject":{"anyOf":[
