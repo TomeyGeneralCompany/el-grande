@@ -74,10 +74,22 @@ def ensure_first_run_defaults():
         "SMTP_PORT":"587",
         "IMAP_HOST":"imap.gmail.com",
         "IMAP_PORT":"993",
-        "OUTREACH_AUTOSEND_ENABLED":"0"
+        "OUTREACH_AUTOSEND_ENABLED":"0",
+        "OUTREACH_FROM_NAME":"Matthew DeVall",
+        "OUTREACH_TITLE":"Operator",
+        "OUTREACH_BUSINESS_NAME":"All By DeVoll"
     }
     existing=read_env()
-    write_env({key:value for key,value in values.items() if key not in existing})
+    updates={key:value for key,value in values.items() if key not in existing}
+    # Upgrade only the shipped placeholders from earlier El Grande packages.
+    # Preserve any sender name, title, or company name the operator customized.
+    if existing.get("OUTREACH_FROM_NAME") == "Your Name":
+        updates["OUTREACH_FROM_NAME"]="Matthew DeVall"
+    if existing.get("OUTREACH_TITLE") in ("Founder", ""):
+        updates["OUTREACH_TITLE"]="Operator"
+    if existing.get("OUTREACH_BUSINESS_NAME") == "All by Devoll":
+        updates["OUTREACH_BUSINESS_NAME"]="All By DeVoll"
+    write_env(updates)
 
 def try_dashboard(settings):
     request = urllib.request.Request(URL + "/ready")
