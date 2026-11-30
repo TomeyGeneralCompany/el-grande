@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,6 +46,53 @@ def _headers() -> dict[str, str]:
     return {"Authorization": "Bearer " + token, "Accept": "application/json"}
 
 
+_STEP_TIMEOUT_SECONDS = 660
+_MAX_CONTROLLER_ADVANCES = 130
+
+
+def _advance_once(url: str, payload: dict, headers: dict[str, str],
+                  deadline: float) -> dict:
+    """Perform one persisted controller transition; retry only the same unit."""
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ControllerUnavailable(
+                "Qwen task time budget expired; controller checkpoint retained")
+        request_headers = dict(headers)
+        request_headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(
+            url, data=json.dumps(payload, ensure_ascii=False).encode(),
+            headers=request_headers, method="POST")
+        try:
+            with urllib.request.urlopen(
+                    request, timeout=min(_STEP_TIMEOUT_SECONDS, remaining)) as response:
+                result = json.load(response)
+            if not isinstance(result, dict):
+                raise ControllerUnavailable("Qwen controller returned invalid progress")
+            return result
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(1000).decode("utf-8", "replace").strip()
+            message = f"Qwen controller returned HTTP {exc.code}"
+            if detail:
+                message += f": {detail}"
+            # A failed advance retains its cursor. Retry that exact stage once,
+            # never restart the already completed task from the beginning.
+            if attempt == 0 and exc.code in {422, 502, 503, 504}:
+                time.sleep(min(1, max(0, deadline - time.monotonic())))
+                continue
+            raise ControllerUnavailable(message) from exc
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            if attempt == 0 and deadline - time.monotonic() > 1:
+                time.sleep(min(1, max(0, deadline - time.monotonic())))
+                continue
+            detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+            raise ControllerUnavailable(
+                f"Qwen controller advance failed: {detail}; checkpoint retained") from exc
+        except json.JSONDecodeError as exc:
+            raise ControllerUnavailable("Qwen controller returned invalid JSON") from exc
+    raise ControllerUnavailable("Qwen controller advance failed; checkpoint retained")
+
+
 def complete_json(*, service: str, operation: str, system_prompt: str,
                   source_text: str, output_schema: dict,
                   max_output_tokens: int = 1024, paragraph_plan: dict | None = None,
@@ -56,18 +104,32 @@ def complete_json(*, service: str, operation: str, system_prompt: str,
         payload["paragraph_plan"] = paragraph_plan
     payload["task_id"] = task_id or f"{service}:" + hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    url = _controller_url() + "/v1/tasks"
     headers = _headers()
-    headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(_controller_url() + "/v1/tasks", data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.load(response)
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise ControllerUnavailable("El Grande Qwen controller request failed") from exc
-    if result.get("stage") != "COMPLETE" or not isinstance(result.get("result"), dict):
-        raise ControllerUnavailable("Controller did not return a completed task")
-    return result["result"]
-
+    deadline = time.monotonic() + max(1, timeout)
+    advances = 0
+    while advances < _MAX_CONTROLLER_ADVANCES:
+        state = _advance_once(url, payload, headers, deadline)
+        advances += 1
+        stage = state.get("stage")
+        if stage == "COMPLETE":
+            result = state.get("result")
+            if not isinstance(result, dict):
+                raise ControllerUnavailable("Controller completed without a result")
+            return result
+        if stage not in {"READ", "WRITE"}:
+            raise ControllerUnavailable(
+                f"Controller returned invalid stage {stage!r}; checkpoint retained")
+        if stage == "READ":
+            progress = f"read {state.get('read_cursor', 0)}/{state.get('read_total', '?')}"
+        else:
+            progress = f"write {state.get('unit_cursor', 0)}/{state.get('unit_total', '?')}"
+        print(f"Qwen controller checkpoint: {stage} {progress}", flush=True)
+        if time.monotonic() >= deadline:
+            raise ControllerUnavailable(
+                f"Qwen task time budget expired at {stage}; checkpoint retained")
+    raise ControllerUnavailable(
+        "Qwen task exceeded the controller advance budget; checkpoint retained")
 
 def complete_json_text(*, service: str, operation: str, system_prompt: str,
                        source_text: str, max_output_tokens: int = 1024,
