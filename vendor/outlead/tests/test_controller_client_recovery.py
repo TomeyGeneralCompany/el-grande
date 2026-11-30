@@ -53,20 +53,52 @@ class ControllerClientRecoveryTests(unittest.TestCase):
 
     def test_nontransient_controller_response_surfaces_status_and_body(self):
         error = HTTPError(
-            "http://127.0.0.1:8766/v1/tasks", 422, "Unprocessable Entity",
+            "http://127.0.0.1:8766/v1/tasks", 400, "Bad Request",
             {}, io.BytesIO(b'{"error":"Configure controller token"}'),
         )
         with patch.object(controller_client.urllib.request, "urlopen",
                           side_effect=error) as request:
             with self.assertRaisesRegex(
                     controller_client.ControllerUnavailable,
-                    r"HTTP 422.*Configure controller token"):
+                    r"HTTP 400.*Configure controller token"):
                 controller_client.complete_json(
                     service="outlead", operation="write_outreach_tailored_benefit",
                     system_prompt="Write one paragraph", source_text="bounded facts",
                     output_schema={"type": "object"}, task_id="test:rejected",
                 )
         self.assertEqual(request.call_count, 1)
+
+    def test_qwen_stage_gate_422_retries_same_checkpointed_unit(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        stage_rejected = HTTPError(
+            "http://127.0.0.1:8766/v1/tasks", 422, "Unprocessable Entity", {},
+            io.BytesIO(b'{"error":"Paragraph gate rejected multiple paragraphs; unit cursor retained"}'),
+        )
+        response = Response(json.dumps({
+            "stage": "COMPLETE", "result": {"text": "A corrected paragraph."},
+        }).encode())
+        with patch.object(controller_client.urllib.request, "urlopen",
+                          side_effect=[stage_rejected, response]) as request:
+            with patch.object(controller_client.time, "sleep") as sleep:
+                result = controller_client.complete_json(
+                    service="outlead", operation="write_outreach_tailored_benefit",
+                    system_prompt="Write one paragraph", source_text="bounded facts",
+                    output_schema={"type": "object"}, task_id="test:retry-stage-gate",
+                )
+
+        self.assertEqual(result, {"text": "A corrected paragraph."})
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(
+            [json.loads(call.args[0].data)["task_id"] for call in request.call_args_list],
+            ["test:retry-stage-gate", "test:retry-stage-gate"],
+        )
 
 
 if __name__ == "__main__":
