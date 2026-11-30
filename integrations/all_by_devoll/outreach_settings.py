@@ -31,9 +31,10 @@ def section(settings):
 
     return (
         '<section id="outreach-email"><h2>Email outreach</h2>'
-        '<p class="muted">Configure the sender mailbox and the phone, public email, and website that '
-        'appear in every email template. Prospect records, campaign drafts, reply handling, opt-outs, '
-        'and paced follow-ups are managed in the local Outreach app.</p>'
+        '<p class="muted">Configure the sender mailbox and contact details for the fixed email template. '
+        'The controller writes the introduction, service list, contact invitation, closing, operator signature, '
+        'and embedded logo. Qwen writes only the researched service-benefit paragraph. Prospect records, '
+        'campaign drafts, reply handling, opt-outs, and paced follow-ups are managed in the local Outreach app.</p>'
         '<p class="notice">' + html.escape(state + identity_state) + '</p>'
         '<details class="details" open><summary>' +
         ("Edit email setup" if configured else "Set up email outreach") +
