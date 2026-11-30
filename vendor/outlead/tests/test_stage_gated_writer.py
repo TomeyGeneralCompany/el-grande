@@ -39,8 +39,9 @@ def qwen_result(operation, source_text):
     section = operation.removeprefix("write_outreach_")
     import json
     packet = json.loads(source_text)
-    service_id = packet["selected_service_id"]
-    return {"text": SECTIONS[section][service_id]}
+    selected = packet["controller_selected_service_recommendations"]
+    return {"text": " ".join(
+        SECTIONS[section][item["service_id"]] for item in selected)}
 
 
 class WriterStageGateTests(unittest.TestCase):
@@ -87,8 +88,11 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertIn("(231) 555-0100", invitation)
         self.assertIn("contact@allbydevoll.test", invitation)
         self.assertIn("https://allbydevoll.test", invitation)
+        service_ids = draft["steps"][0]["service_ids"]
+        self.assertGreaterEqual(len(service_ids), 2)
         self.assertEqual(draft["steps"][0]["sections"]["tailored_benefit"],
-                         SECTIONS["tailored_benefit"][draft["steps"][0]["service_id"]])
+                         " ".join(SECTIONS["tailored_benefit"][service_id]
+                                   for service_id in service_ids))
 
     def test_phone_is_optional_and_email_website_remain_in_invitation(self):
         with patch.dict(llm_writer.OUTREACH_IDENTITY, {"phone": ""}):
