@@ -47,25 +47,25 @@ def _headers() -> dict[str, str]:
 
 
 _STEP_TIMEOUT_SECONDS = 660
-_MAX_CONTROLLER_ADVANCES = 130
+_TRANSIENT_RETRY_DELAYS = (1, 2, 4, 8)
 
 
 def _advance_once(url: str, payload: dict, headers: dict[str, str],
                   deadline: float) -> dict:
-    """Perform one persisted controller transition; retry only the same unit."""
-    for attempt in range(2):
-        remaining = deadline - time.monotonic()
+    """Perform one persisted controller transition with one shared step budget."""
+    step_deadline = min(deadline, time.monotonic() + _STEP_TIMEOUT_SECONDS)
+    for attempt in range(len(_TRANSIENT_RETRY_DELAYS) + 1):
+        remaining = step_deadline - time.monotonic()
         if remaining <= 0:
             raise ControllerUnavailable(
-                "Qwen task time budget expired; controller checkpoint retained")
+                "Qwen advance time budget expired; controller checkpoint retained")
         request_headers = dict(headers)
         request_headers["Content-Type"] = "application/json"
         request = urllib.request.Request(
             url, data=json.dumps(payload, ensure_ascii=False).encode(),
             headers=request_headers, method="POST")
         try:
-            with urllib.request.urlopen(
-                    request, timeout=min(_STEP_TIMEOUT_SECONDS, remaining)) as response:
+            with urllib.request.urlopen(request, timeout=remaining) as response:
                 result = json.load(response)
             if not isinstance(result, dict):
                 raise ControllerUnavailable("Qwen controller returned invalid progress")
@@ -75,19 +75,27 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
             message = f"Qwen controller returned HTTP {exc.code}"
             if detail:
                 message += f": {detail}"
-            # A failed advance retains its cursor. Retry that exact stage once,
-            # never restart the already completed task from the beginning.
-            if attempt == 0 and exc.code in {422, 502, 503, 504}:
-                time.sleep(min(1, max(0, deadline - time.monotonic())))
-                continue
-            raise ControllerUnavailable(message) from exc
+            if exc.code == 422 and attempt < 2:
+                delay = 0.5 * (2 ** attempt)
+            elif exc.code in {502, 503, 504} and attempt < len(_TRANSIENT_RETRY_DELAYS):
+                delay = _TRANSIENT_RETRY_DELAYS[attempt]
+            else:
+                raise ControllerUnavailable(message) from exc
+            if time.monotonic() + delay >= step_deadline:
+                raise ControllerUnavailable(
+                    message + "; advance budget exhausted, checkpoint retained") from exc
+            time.sleep(delay)
         except (OSError, urllib.error.URLError, TimeoutError) as exc:
-            if attempt == 0 and deadline - time.monotonic() > 1:
-                time.sleep(min(1, max(0, deadline - time.monotonic())))
-                continue
-            detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
-            raise ControllerUnavailable(
-                f"Qwen controller advance failed: {detail}; checkpoint retained") from exc
+            if attempt >= len(_TRANSIENT_RETRY_DELAYS):
+                detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+                raise ControllerUnavailable(
+                    f"Qwen controller advance failed: {detail}; checkpoint retained") from exc
+            delay = _TRANSIENT_RETRY_DELAYS[attempt]
+            if time.monotonic() + delay >= step_deadline:
+                detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+                raise ControllerUnavailable(
+                    f"Qwen controller advance failed: {detail}; checkpoint retained") from exc
+            time.sleep(delay)
         except json.JSONDecodeError as exc:
             raise ControllerUnavailable("Qwen controller returned invalid JSON") from exc
     raise ControllerUnavailable("Qwen controller advance failed; checkpoint retained")
