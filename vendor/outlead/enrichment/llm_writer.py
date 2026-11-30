@@ -19,11 +19,12 @@ log = get_logger(__name__)
 _WORD_RE = re.compile(r"[A-Za-z0-9']+")
 _EMAIL_RE = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
 _URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
-_ALLOWED_SECTIONS = ("greeting", "thanks", "business_intro", "tailored_benefit", "invitation")
-_SECTION_MIN_WORDS = {"greeting": 2, "thanks": 8, "business_intro": 15,
-                      "tailored_benefit": 18, "invitation": 8}
-_SECTION_MAX_WORDS = {"greeting": 14, "thanks": 35, "business_intro": 55,
-                      "tailored_benefit": 65, "invitation": 40}
+_ALLOWED_SECTIONS = ("greeting", "business_intro", "research_intro",
+                     "tailored_benefit", "invitation", "closing")
+_SECTION_MIN_WORDS = {"greeting": 2, "business_intro": 18, "research_intro": 8,
+                      "tailored_benefit": 18, "invitation": 8, "closing": 8}
+_SECTION_MAX_WORDS = {"greeting": 14, "business_intro": 75, "research_intro": 25,
+                      "tailored_benefit": 65, "invitation": 55, "closing": 20}
 
 
 def _clean(value: str) -> str:
@@ -87,9 +88,7 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
     if section == "greeting":
         name = _clean(lead.get("name") or "there")
         name = " ".join(name.split()[:8])
-        return f"Hello {name},"
-    if section == "thanks":
-        return "Thank you for taking the time to read this introduction."
+        return f"Hello {name} team,"
     if section == "business_intro":
         configured_names = {
             "cleanouts": "cleanouts and removal of old stock and fixtures",
@@ -103,16 +102,25 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
         listed = [configured_names.get(key, str(value))
                   for key, value in catalog.items()]
         company = OUTREACH_IDENTITY["business_name"]
-        return (f"{company} is a Manistee County service company. "
-                f"We provide {', '.join(listed)}.")
+        sender = OUTREACH_IDENTITY.get("from_name") or "Matthew DeVall"
+        title = OUTREACH_IDENTITY.get("title") or "Operator"
+        return (f"This is {sender}, {title}, with {company}. "
+                f"We are a mobile mechanic service based in Manistee County. "
+                f"We also provide {', '.join(listed)}.")
+    if section == "research_intro":
+        return ("After reviewing your website, we believe your business may "
+                "benefit from the following service option:")
     if section == "invitation":
         phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
         email = str(OUTREACH_IDENTITY.get("email") or "").strip()
         website = _website_url()
         if phone:
-            return (f"For more information, contact us by phone at {phone}, "
-                    f"by email at {email}, or visit {website}.")
-        return f"For more information, contact us by email at {email} or visit {website}."
+            return (f"If you would like more information or a quote, contact us "
+                    f"at {email}, call {phone}, or visit {website}.")
+        return (f"If you would like more information or a quote, contact us "
+                f"at {email} or visit {website}.")
+    if section == "closing":
+        return "Thank you very much for your time. Have a blessed day."
     return ""
 
 
@@ -356,13 +364,12 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         if not (re.match(r"^(hi|hello|good morning|good afternoon)\b", lower)
                 and text.rstrip().endswith(",")):
             errors.append("must be a polite greeting ending with a comma")
-    elif section == "thanks":
-        if "thank" not in lower or not ("read" in lower or "time" in lower):
-            errors.append("must thank the reader and mention their time or reading")
     elif section == "business_intro":
         business = OUTREACH_IDENTITY["business_name"].lower()
         if business not in lower:
             errors.append(f"must name {OUTREACH_IDENTITY['business_name']}")
+        if not all(token in lower for token in ("mobile mechanic", "manistee county")):
+            errors.append("must identify the mobile mechanic service and Manistee County base")
         terms = {
             "cleanouts": ("cleanout",), "routine_trash": ("trash",),
             "scrap_metal": ("scrap", "metal"),
@@ -376,6 +383,13 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         ]
         if missing:
             errors.append("must mention every configured service; missing " + ", ".join(missing))
+        if (OUTREACH_IDENTITY.get("from_name") or "Matthew DeVall").lower() not in lower:
+            errors.append("must identify the configured sender")
+        if (OUTREACH_IDENTITY.get("title") or "Operator").lower() not in lower:
+            errors.append("must identify the configured sender title")
+    elif section == "research_intro":
+        if "reviewing your website" not in lower or "benefit" not in lower:
+            errors.append("must introduce the website-based researched service fit")
     elif section == "tailored_benefit":
         if service is None:
             errors.append("no controller-selected service was supplied")
@@ -398,8 +412,8 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
                 errors.append(
                     "must connect the selected service to this business type or its website evidence")
     elif section == "invitation":
-        if "contact us" not in lower or "more information" not in lower:
-            errors.append("must invite contact and offer more information")
+        if "contact us" not in lower or not ("more information" in lower or "quote" in lower):
+            errors.append("must invite the reader to request information or a quote")
         for label, contact in (
             ("email", str(OUTREACH_IDENTITY.get("email") or "").strip()),
             ("website", _website_url()),
@@ -409,6 +423,9 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
         if phone and phone.lower() not in lower:
             errors.append("must include the configured business phone")
+    elif section == "closing":
+        if "thank you" not in lower or "time" not in lower or "blessed day" not in lower:
+            errors.append("must thank the reader for their time and wish them a blessed day")
     return errors
 
 
@@ -442,8 +459,9 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
     }
     system = (
         "Write only the personalized service-benefit paragraph in a fixed email "
-        "template. The controller itself writes the greeting, thanks, company "
-        "and service introduction, and contact invitation. Do not write or "
+        "template. The controller itself writes the greeting, company and "
+        "service introduction, website-research transition, contact invitation, "
+        "closing thanks, signature, and logo. Do not write or "
         "repeat any of those sections. Use only the verified website facts and "
         "controller-selected service fit below. Explain one practical way the "
         "selected service could help this specific business operation. Use "
@@ -518,12 +536,12 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
 
 def validate_saved_draft(lead: dict, payload: dict, site_text: str) -> bool:
     """Re-run every deterministic content and evidence gate before release."""
-    if not isinstance(payload, dict) or payload.get("version") != 3:
+    if not isinstance(payload, dict) or payload.get("version") != 4:
         return False
     checklist = payload.get("gate_checklist")
     required_gates = (
         "evidence_quotes_verified", "all_three_emails_have_greeting",
-        "all_three_emails_thank_reader",
+        "all_three_emails_have_closing_thanks",
         "all_three_identify_business_and_services",
         "all_three_have_researched_service_benefit",
         "all_three_invite_contact",
@@ -638,12 +656,12 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
         })
 
     draft = {
-        "version": 3,
+        "version": 4,
         "business_research": research,
         "gate_checklist": {
             "evidence_quotes_verified": True,
             "all_three_emails_have_greeting": True,
-            "all_three_emails_thank_reader": True,
+            "all_three_emails_have_closing_thanks": True,
             "all_three_identify_business_and_services": True,
             "all_three_have_researched_service_benefit": True,
             "all_three_invite_contact": True,
