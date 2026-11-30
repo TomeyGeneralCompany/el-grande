@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -30,6 +31,7 @@ NUM_CTX = int(os.getenv("EL_GRANDE_QWEN_NUM_CTX", "8192"))
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "agentsdr", "quickly", "outlead"}
+_OLLAMA_INFERENCE_LOCK = threading.Lock()
 
 
 class ControllerError(RuntimeError):
@@ -270,8 +272,11 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     def send(request_payload: dict) -> Any:
         request = urllib.request.Request(endpoint, data=json.dumps(request_payload).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(request, timeout=600) as response:
-            return json.load(response).get("message", {}).get("content", "")
+        # This laptop runs one CPU-bound model. Serialize concurrent callers
+        # so independent tasks cannot overlap model inference and pressure RAM.
+        with _OLLAMA_INFERENCE_LOCK:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                return json.load(response).get("message", {}).get("content", "")
 
     try:
         message = send(payload)
@@ -302,10 +307,13 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
                 f"Local Ollama rejected both structured and JSON-mode requests "
                 f"(HTTP {fallback_exc.code}): {fallback_detail or detail or 'no response detail'}") from fallback_exc
         except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as fallback_exc:
+            detail = str(getattr(fallback_exc, "reason", fallback_exc)) or type(fallback_exc).__name__
             raise TransientControllerError(
-                "Local Ollama JSON-mode retry failed; controller checkpoint retained") from fallback_exc
+                f"Local Ollama JSON-mode retry failed ({detail}); controller checkpoint retained") from fallback_exc
     except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise TransientControllerError("Local Qwen request failed; controller checkpoint retained") from exc
+        detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+        raise TransientControllerError(
+            f"Local Qwen request failed ({detail}); controller checkpoint retained") from exc
     try:
         parsed = json.loads(message)
     except (TypeError, json.JSONDecodeError) as exc:
