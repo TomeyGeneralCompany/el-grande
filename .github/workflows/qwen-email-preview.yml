@@ -1,0 +1,77 @@
+name: El Grande Qwen email preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      business_website:
+        description: Public business website to read and preview
+        required: true
+        type: string
+      business_name:
+        description: Business name (leave blank to use the website domain)
+        required: false
+        type: string
+      business_category:
+        description: Business type (for example, jewelry store or metal fabricator)
+        required: false
+        default: local business
+        type: string
+      recipient:
+        description: Email shown in the preview header only; no email is sent
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    # Register the El Grande laptop as a self-hosted runner for this repository.
+    # It must run under the same Linux user that owns the local Qwen controller.
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 45
+    steps:
+      - name: Check out El Grande
+        uses: actions/checkout@v4
+
+      - name: Load the local Qwen controller token
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          config_file="$HOME/.config/el-grande/desk.env"
+          if [[ ! -r "$config_file" ]]; then
+            echo "Missing $config_file. Launch El Grande once to create its local controller settings." >&2
+            exit 1
+          fi
+          python3 - "$config_file" "$GITHUB_ENV" <<'PY'
+          import sys
+          from pathlib import Path
+          values = {}
+          for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+              if "=" in line and not line.lstrip().startswith("#"):
+                  key, value = line.split("=", 1)
+                  values[key.strip()] = value.strip()
+          token = values.get("EL_GRANDE_CONTROLLER_TOKEN", "")
+          if len(token) < 32:
+              raise SystemExit("The local Qwen controller token is missing or invalid.")
+          with open(sys.argv[2], "a", encoding="utf-8") as output:
+              output.write("EL_GRANDE_CONTROLLER_TOKEN=" + token + "\n")
+              output.write("EL_GRANDE_CONTROLLER_URL=http://127.0.0.1:8766\n")
+          print("::add-mask::" + token)
+          PY
+
+      - name: Run the website proposal preview on local Qwen
+        env:
+          PYTHONPATH: ${{ github.workspace }}/vendor/outlead
+          PREVIEW_WEBSITE: ${{ inputs.business_website }}
+          PREVIEW_NAME: ${{ inputs.business_name }}
+          PREVIEW_CATEGORY: ${{ inputs.business_category }}
+          PREVIEW_RECIPIENT: ${{ inputs.recipient }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          /usr/bin/python3 vendor/outlead/tools/preview_proposal.py \
+            --website "$PREVIEW_WEBSITE" \
+            --name "$PREVIEW_NAME" \
+            --category "$PREVIEW_CATEGORY" \
+            --recipient "$PREVIEW_RECIPIENT"

@@ -1,4 +1,4 @@
-"""The one-off website proposal test can only send to TEST_SEND_ADDRESS."""
+"""Website proposal previews run the controller and never send or queue mail."""
 import os
 import sys
 import unittest
@@ -8,7 +8,6 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from flask import Flask
-from sequencer.mailer import SendResult
 from webui.prospects import bp
 
 
@@ -18,51 +17,70 @@ class ProposalTestRouteTests(unittest.TestCase):
         app.register_blueprint(bp)
         self.client = app.test_client()
 
-    def test_proposal_sends_only_to_fixed_test_recipient(self):
-        with patch("webui.prospects.TEST_SEND_ADDRESS", "owner@example.test"), \
-             patch("webui.prospects.harvest_site",
+    def test_preview_returns_all_three_rendered_emails_without_sending(self):
+        with patch("webui.prospects.harvest_site",
                    return_value=SimpleNamespace(page_text="Verified public website text. " * 15)) as harvest, \
              patch("webui.prospects.llm_writer.compose_emails",
-                   return_value='{"version":3}') as compose, \
+                   return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["snow_removal"]},{"service_ids":["cleanouts"]}],"gate_checklist":{"all_paragraphs_passed_sequential_gate":true}}') as compose, \
              patch("webui.prospects.templates.render_email",
-                   return_value=("A local service question", "proposal body", "<p>proposal</p>")), \
+                   side_effect=[("Email subject", "Finished proposal body", '<img src="cid:all-by-devoll-logo">')] * 3) as render, \
              patch("webui.prospects.mailer.send_email",
-                   return_value=SendResult("sent")) as send:
-            response = self.client.post("/api/prospects/test-proposal", json={
+                   side_effect=AssertionError("preview must never send email")) as send:
+            response = self.client.post("/api/prospects/preview-proposal", json={
                 "website": "https://business.example.test",
                 "category": "jewelry store",
-                "recipient": "attacker@example.test",
+                "name": "Example Jewelry",
+                "recipient": "preview@example.test",
             })
 
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertEqual(harvest.call_args.args[1], "https://business.example.test")
         self.assertEqual(compose.call_args.args[0]["category"], "jewelry store")
-        self.assertEqual(send.call_args.args[:3],
-                         ("owner@example.test", "A local service question", "proposal body"))
-        self.assertEqual(send.call_args.kwargs["dry_run"], False)
+        self.assertEqual(compose.call_args.args[0]["name"], "Example Jewelry")
+        self.assertEqual(render.call_count, 3)
+        result = response.get_json()
+        self.assertFalse(result["sent"])
+        self.assertFalse(result["saved"])
+        self.assertEqual(result["recipient"], "preview@example.test")
+        self.assertEqual([email["number"] for email in result["emails"]], [1, 2, 3])
+        self.assertIn("Finished proposal body", result["emails"][0]["body"])
+        self.assertIn("data:image/png;base64,", result["emails"][0]["html"])
+        send.assert_not_called()
 
-    def test_blocked_controller_never_sends(self):
-        with patch("webui.prospects.TEST_SEND_ADDRESS", "owner@example.test"), \
-             patch("webui.prospects.harvest_site",
+    def test_blocked_controller_returns_error_without_sending(self):
+        with patch("webui.prospects.harvest_site",
                    return_value=SimpleNamespace(page_text="Verified public website text. " * 15)), \
              patch("webui.prospects.llm_writer.compose_emails", return_value=None), \
              patch("webui.prospects.mailer.send_email") as send:
-            response = self.client.post("/api/prospects/test-proposal", json={
+            response = self.client.post("/api/prospects/preview-proposal", json={
                 "website": "https://business.example.test",
                 "category": "jewelry store",
             })
         self.assertEqual(response.status_code, 422)
         send.assert_not_called()
 
-    def test_missing_test_inbox_blocks_before_site_fetch(self):
-        with patch("webui.prospects.TEST_SEND_ADDRESS", ""), \
-             patch("webui.prospects.harvest_site") as harvest:
-            response = self.client.post("/api/prospects/test-proposal", json={
+    def test_preview_does_not_require_smtp_or_test_recipient(self):
+        with patch("webui.prospects.harvest_site",
+                   return_value=SimpleNamespace(page_text="Verified public website text. " * 15)), \
+             patch("webui.prospects.llm_writer.compose_emails",
+                   return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["routine_trash"]},{"service_ids":["routine_trash"]}],"gate_checklist":{}}'), \
+             patch("webui.prospects.templates.render_email",
+                   return_value=("subject", "body", "<p>body</p>")), \
+             patch("webui.prospects.mailer.send_email") as send:
+            response = self.client.post("/api/prospects/preview-proposal", json={
                 "website": "https://business.example.test",
+            })
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertIsNone(response.get_json()["recipient"])
+        send.assert_not_called()
+
+    def test_invalid_private_ip_never_fetches(self):
+        with patch("webui.prospects.harvest_site") as harvest:
+            response = self.client.post("/api/prospects/preview-proposal", json={
+                "website": "http://127.0.0.1/",
             })
         self.assertEqual(response.status_code, 400)
         harvest.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()
