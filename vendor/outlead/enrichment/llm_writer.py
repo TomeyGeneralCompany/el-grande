@@ -609,7 +609,9 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
     if str(OUTREACH_IDENTITY.get("website") or "").strip().lower() == "example.com":
         missing_contact.append("real business website")
     if missing_contact:
-        reason = "configure " + ", ".join(missing_contact) + " in Email outreach settings"
+        reason = ("sender identity is missing " + ", ".join(missing_contact)
+                  + "; configure the sender contact details in Email outreach settings. "
+                  "The prospect website is scanned separately for the recipient email")
         if diagnostics is not None:
             diagnostics.update({"section": "contact details", "reason": reason})
         log.warning("Cannot build outreach template for %r: %s",
