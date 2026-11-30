@@ -365,17 +365,7 @@ class TaskRequest:
             raise ControllerError("Top-level output schema must be an object")
         if self.paragraph_plan is not None and (not isinstance(self.paragraph_plan, dict) or len(self.paragraph_plan) > 80):
             raise ControllerError("Paragraph plan must be an object")
-        read_chunks = (len(_chunks(self.source_text, _read_chunk_limit(self.system_prompt)))
-                       if self.source_text else 0)
-        if read_chunks > MAX_READ_CHUNKS:
-            raise ControllerError(
-                f"Source exceeds the controller read budget ({read_chunks} chunks; "
-                f"maximum {MAX_READ_CHUNKS}); narrow the deterministic source packet")
-        write_units = _units(self.output_schema, self.paragraph_plan or {})
-        if len(write_units) > MAX_WRITE_UNITS:
-            raise ControllerError(
-                f"Output exceeds the controller write budget ({len(write_units)} units; "
-                f"maximum {MAX_WRITE_UNITS})")
+
 
 
 def request_from_json(payload: Any) -> TaskRequest:
@@ -473,6 +463,17 @@ class QwenController:
         units = _units(request.output_schema, request.paragraph_plan or {})
         digest = hashlib.sha256(request.source_text.encode()).hexdigest()
         with _connect() as con:
+            existing = con.execute(
+                "SELECT 1 FROM qwen_controller_tasks WHERE task_id=?",
+                (request.task_id,)).fetchone()
+            if not existing and chunk_count > MAX_READ_CHUNKS:
+                raise ControllerError(
+                    f"Source exceeds the controller read budget ({chunk_count} chunks; "
+                    f"maximum {MAX_READ_CHUNKS}); narrow the deterministic source packet")
+            if not existing and len(units) > MAX_WRITE_UNITS:
+                raise ControllerError(
+                    f"Output exceeds the controller write budget ({len(units)} units; "
+                    f"maximum {MAX_WRITE_UNITS})")
             con.execute("""INSERT OR IGNORE INTO qwen_controller_tasks
                 (task_id,service,operation,stage,source_text,source_digest,system_prompt,
                  output_schema,paragraph_plan,notes_json,units_json,max_output_tokens,read_chunk_bytes,created_at,updated_at)
