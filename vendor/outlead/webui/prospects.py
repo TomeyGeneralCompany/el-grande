@@ -38,9 +38,10 @@ border-radius:8px;padding:18px;margin:12px 0;max-width:650px}
 .email p{white-space:pre-wrap;margin:0 0 14px}.pass{color:#78e0a7}
 .status{font-weight:700}
 </style><header><h1>Qwen controller gates</h1>
-<p>The controller assesses source facts and service fit, then fills a fixed greeting, thanks,
-service summary, and phone/email/website contact block. Qwen receives only the bounded packet
-and writes the researched service-benefit paragraph. Each section must pass in order. A complete sequence enters the automatic send queue;
+<p>The controller assesses source facts and service fit, then fills a fixed template with the
+greeting, sender introduction, All By DeVoll service summary, research transition, contact invitation,
+closing thanks, signature, and inline logo. Qwen receives only the bounded packet and writes the
+business-specific service-benefit paragraph. Each section must pass in order. A complete sequence enters the automatic send queue;
 there is no per-message approval step. Sending still follows your mailbox setup, campaign switch,
 daily cap, reply pause, and opt-out rules.</p>
 <a href="/prospects">Back to Manistee County prospects</a></header><main>"""+cards+"""</main></html>""",
@@ -57,8 +58,8 @@ def _draft_card(row):
     names = (
         ("evidence_quotes_verified", "Research quotes match saved website text"),
         ("all_three_emails_have_greeting", "All three emails have a polite greeting"),
-        ("all_three_emails_thank_reader", "All three thank the reader"),
-        ("all_three_identify_business_and_services", "All three identify All by Devoll and its services"),
+        ("all_three_emails_have_closing_thanks", "All three thank the reader and close politely"),
+        ("all_three_identify_business_and_services", "All three identify All By DeVoll and its services"),
         ("all_three_have_researched_service_benefit", "All three connect a service to this business"),
         ("all_three_invite_contact", "All three invite the reader to contact us"),
         ("all_paragraphs_passed_sequential_gate", "Every paragraph passed its stage gate"),
@@ -76,7 +77,8 @@ def _draft_card(row):
     for index, step in enumerate(draft.get("steps") or [], 1):
         sections = step.get("sections") or {}
         parts = "".join("<p>"+esc(sections.get(key))+"</p>" for key in
-                        ("greeting","thanks","business_intro","tailored_benefit","invitation"))
+                        ("greeting", "business_intro", "research_intro",
+                         "tailored_benefit", "invitation", "closing"))
         steps_html.append(
             '<div class="email"><h3>'+f"Email {index}: "+esc(step.get("subject"))+
             "</h3>"+parts+"</div>"
