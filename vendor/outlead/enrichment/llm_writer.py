@@ -24,7 +24,7 @@ _ALLOWED_SECTIONS = ("greeting", "business_intro", "research_intro",
 _SECTION_MIN_WORDS = {"greeting": 2, "business_intro": 18, "research_intro": 8,
                       "tailored_benefit": 18, "invitation": 8, "closing": 8}
 _SECTION_MAX_WORDS = {"greeting": 14, "business_intro": 75, "research_intro": 25,
-                      "tailored_benefit": 65, "invitation": 55, "closing": 20}
+                      "tailored_benefit": 105, "invitation": 55, "closing": 20}
 
 
 def _clean(value: str) -> str:
@@ -109,7 +109,7 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
                 f"We also provide {', '.join(listed)}.")
     if section == "research_intro":
         return ("After reviewing your website, we believe your business may "
-                "benefit from the following service option:")
+                "benefit from the following service options:")
     if section == "invitation":
         phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
         email = str(OUTREACH_IDENTITY.get("email") or "").strip()
@@ -322,7 +322,7 @@ def _make_research(lead: dict, site_text: str) -> dict | None:
 
 
 def _section_gate_errors(section: str, text: str, *, lead: dict,
-                          research: dict, service: dict | None) -> list[str]:
+                          research: dict, service: dict | list[dict] | None) -> list[str]:
     """Return precise controller reasons; these stay deterministic and local."""
     words = _words(text)
     lower = text.lower()
@@ -391,26 +391,28 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         if "reviewing your website" not in lower or "benefit" not in lower:
             errors.append("must introduce the website-based researched service fit")
     elif section == "tailored_benefit":
-        if service is None:
-            errors.append("no controller-selected service was supplied")
+        selected = service if isinstance(service, list) else ([service] if service else [])
+        if not selected:
+            errors.append("no controller-selected services were supplied")
         else:
-            configured = OUTREACH_OFFER.get("service_keywords", {}).get(service["id"], [])
-            tokens = set(configured or re.findall(
-                r"[a-z]{5,}", service["description"].lower()))
-            if not any(token.lower() in lower for token in tokens):
-                errors.append(f"must name the selected service: {service['description']}")
             generic = {"business", "company", "local", "store", "service", "services"}
-            context = set(re.findall(
-                r"[a-z]{4,}", str(lead.get("category") or "").lower())) - generic
-            context.update(
-                token for match in research.get("service_matches", [])
-                if match.get("service_id") == service["id"]
-                for token in re.findall(r"[a-z]{4,}", match.get("reason", "").lower())
-                if token not in generic
-            )
-            if not any(token in lower for token in context):
-                errors.append(
-                    "must connect the selected service to this business type or its website evidence")
+            for item in selected:
+                configured = OUTREACH_OFFER.get("service_keywords", {}).get(item["id"], [])
+                tokens = set(configured or re.findall(
+                    r"[a-z]{5,}", item["description"].lower()))
+                if not any(token.lower() in lower for token in tokens):
+                    errors.append(f"must name the selected service: {item['description']}")
+                context = set(re.findall(
+                    r"[a-z]{4,}", str(lead.get("category") or "").lower())) - generic
+                context.update(
+                    token for match in research.get("service_matches", [])
+                    if match.get("service_id") == item["id"]
+                    for token in re.findall(r"[a-z]{4,}", match.get("reason", "").lower())
+                    if token not in generic
+                )
+                if not any(token in lower for token in context):
+                    errors.append(
+                        f"must connect {item['description']} to this business type or its website evidence")
     elif section == "invitation":
         if "contact us" not in lower or not ("more information" in lower or "quote" in lower):
             errors.append("must invite the reader to request information or a quote")
@@ -430,17 +432,18 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
 
 
 def _gate_section(section: str, text: str, *, lead: dict, research: dict,
-                  service: dict | None) -> bool:
+                  service: dict | list[dict] | None) -> bool:
     return not _section_gate_errors(section, text, lead=lead,
                                     research=research, service=service)
 
 
 def _write_section(section: str, step_name: str, index: int, lead: dict,
-                   research: dict, prior: list[str], service: dict,
+                   research: dict, prior: list[str], service: list[dict],
                    task_key: str, diagnostics: dict | None = None) -> str | None:
     catalog = _service_catalog()
-    service_id = service["service_id"]
-    service_description = str(catalog[service_id])
+    selected = [{"service_id": item["service_id"],
+                 "description": str(catalog[item["service_id"]]),
+                 "reason": item["reason"]} for item in service]
     evidence = json.dumps(research["facts"], ensure_ascii=False)
     matches = json.dumps(research["service_matches"], ensure_ascii=False)
     previous = "\n".join(prior) or "(none; this is the first section)"
@@ -452,8 +455,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "business_category": _clean(lead.get("category") or "local business"),
         "verified_website_quotes": research["facts"],
         "controller_assessed_possible_service_fits": research["service_matches"],
-        "selected_service_id": service_id,
-        "selected_service_description": service_description,
+        "controller_selected_service_recommendations": selected,
         "company_identity": OUTREACH_IDENTITY["business_name"],
         "company_offer": OUTREACH_OFFER.get("what_you_sell", ""),
     }
@@ -463,8 +465,9 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "service introduction, website-research transition, contact invitation, "
         "closing thanks, signature, and logo. Do not write or "
         "repeat any of those sections. Use only the verified website facts and "
-        "controller-selected service fit below. Explain one practical way the "
-        "selected service could help this specific business operation. Use "
+        "controller-selected service fits below. Explain one practical way "
+        "EACH selected service could help this specific business operation. "
+        "Cover every selected service in the same paragraph. Use "
         "conditional language such as 'could' or 'if useful'; do not say that "
         "the business has a current problem or need. Do not add prices, savings "
         "amounts, locations, schedules, quantities, URLs, email addresses, or "
@@ -475,15 +478,14 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         f"VERIFIED RESEARCH: {research.get('business_summary')}\n"
         f"EXACT SOURCE EVIDENCE: {evidence}\n"
         f"CONTROLLER SERVICE FITS: {matches}\n"
-        f"SELECTED SERVICE: {service_description}\n"
-        f"WHY THIS SERVICE MAY FIT: {service.get('reason', '')}\n"
+        f"SELECTED SERVICES AND CONTROLLER REASONS: {json.dumps(selected, ensure_ascii=False)}\n"
         f"EARLIER TEMPLATE SECTIONS: {previous}\n"
         "STYLE: courteous, plain language, no exclamation marks, no em dash, "
         "no markdown. Avoid generic claims; connect the possibility to the "
         "specific operations described in the verified packet."
     )
     schema = {"type": "object", "properties": {
-        "text": {"type": "string", "minLength": 20, "maxLength": 520}},
+        "text": {"type": "string", "minLength": 20, "maxLength": 800}},
         "required": ["text"], "additionalProperties": False}
     last_errors = []
     for attempt in range(3):
@@ -500,7 +502,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 service="outlead", operation=f"write_outreach_{section}",
                 system_prompt=system + retry_note,
                 source_text=json.dumps(writer_packet, ensure_ascii=False),
-                output_schema=schema, max_output_tokens=180,
+                output_schema=schema, max_output_tokens=280,
                 paragraph_plan={"/text": {"count": 1,
                     "min_words": _SECTION_MIN_WORDS[section],
                     "max_words": _SECTION_MAX_WORDS[section]}},
@@ -536,7 +538,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
 
 def validate_saved_draft(lead: dict, payload: dict, site_text: str) -> bool:
     """Re-run every deterministic content and evidence gate before release."""
-    if not isinstance(payload, dict) or payload.get("version") != 4:
+    if not isinstance(payload, dict) or payload.get("version") != 5:
         return False
     checklist = payload.get("gate_checklist")
     required_gates = (
@@ -565,14 +567,18 @@ def validate_saved_draft(lead: dict, payload: dict, site_text: str) -> bool:
         sections = step.get("sections") if isinstance(step, dict) else None
         if not isinstance(sections, dict) or any(key not in sections for key in _ALLOWED_SECTIONS):
             return False
-        service_id = step.get("service_id")
-        if service_id not in service_map or service_id not in _service_catalog():
+        service_ids = step.get("service_ids")
+        if (not isinstance(service_ids, list) or not 1 <= len(service_ids) <= 3
+                or len(service_ids) != len(set(service_ids))
+                or any(service_id not in service_map or service_id not in _service_catalog()
+                       for service_id in service_ids)):
             return False
-        service = {"id": service_id, "service_id": service_id,
-                   "description": _service_catalog()[service_id],
-                   "reason": service_map[service_id]["reason"]}
+        services = [{"id": service_id, "service_id": service_id,
+                     "description": _service_catalog()[service_id],
+                     "reason": service_map[service_id]["reason"]}
+                    for service_id in service_ids]
         if any(not _gate_section(key, sections[key], lead=lead,
-                                 research=research, service=service)
+                                 research=research, service=services)
                for key in _ALLOWED_SECTIONS):
             return False
         if step.get("body") != "\n\n".join(sections[key] for key in _ALLOWED_SECTIONS[1:]):
@@ -618,25 +624,33 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
     matches = research["service_matches"]
     steps = []
     for index, step_name in enumerate(names):
-        match = matches[index % len(matches)]
-        service_id = match["service_id"]
-        if service_id not in catalog:
+        selected_matches = []
+        for offset in range(min(3, len(matches))):
+            candidate = matches[(index * 3 + offset) % len(matches)]
+            if candidate["service_id"] not in {
+                    item["service_id"] for item in selected_matches}:
+                selected_matches.append(candidate)
+        service_ids = [item["service_id"] for item in selected_matches]
+        invalid_ids = [service_id for service_id in service_ids if service_id not in catalog]
+        if invalid_ids:
             if diagnostics is not None:
                 diagnostics.update({"section": "service selection",
-                                   "reason": f"service id {service_id} is not configured"})
+                                   "reason": f"service id {invalid_ids[0]} is not configured"})
             return None
-        service = {"id": service_id, "service_id": service_id,
-                   "description": catalog[service_id], "reason": match["reason"]}
+        services = [{"id": match["service_id"],
+                     "service_id": match["service_id"],
+                     "description": catalog[match["service_id"]],
+                     "reason": match["reason"]} for match in selected_matches]
         parts = []
         for section in _ALLOWED_SECTIONS:
             if section == "tailored_benefit":
                 paragraph = _write_section(
-                    section, step_name, index, lead, research, parts, service,
+                    section, step_name, index, lead, research, parts, services,
                     task_key, diagnostics=diagnostics)
             else:
-                paragraph = _template_section(section, lead, service)
+                paragraph = _template_section(section, lead, services[0])
                 errors = _section_gate_errors(
-                    section, paragraph, lead=lead, research=research, service=service)
+                    section, paragraph, lead=lead, research=research, service=services)
                 if errors:
                     if diagnostics is not None:
                         diagnostics.update({"section": section,
@@ -652,11 +666,11 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
                         "following up" if index == 1 else "closing the loop"),
             "body": "\n\n".join(parts[1:]),
             "sections": dict(zip(_ALLOWED_SECTIONS, parts)),
-            "service_id": service_id,
+            "service_ids": service_ids,
         })
 
     draft = {
-        "version": 4,
+        "version": 5,
         "business_research": research,
         "gate_checklist": {
             "evidence_quotes_verified": True,
