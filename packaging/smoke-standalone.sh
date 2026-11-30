@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
-package="${1:-artifacts/el-grande_0.18.10_all.deb}"
+package="${1:-artifacts/el-grande_0.18.11_all.deb}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 dpkg-deb -x "$package" "$work/package"
@@ -23,6 +23,7 @@ test -f "$work/package/usr/lib/systemd/user/el-grande-outreach.service"
 test -f "$work/package/usr/lib/systemd/user/el-grande-outreach-send.timer"
 test -f "$work/package/opt/el-grande/outreach/automatic_sender.py"
 test -f "$work/package/opt/el-grande/outreach/discover_manistee_businesses.py"
+test -f "$work/package/opt/el-grande/outreach/tools/preview_proposal.py"
 if dpkg-deb -f "$package" Depends | grep -Ei 'jre|jdk|java'; then exit 1; fi
 python="$(command -v python3)"
 mkdir "$work/no-java"
