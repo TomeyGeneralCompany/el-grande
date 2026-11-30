@@ -39,7 +39,7 @@ def _load(lead: dict) -> dict | None:
                     "all_three_have_researched_service_benefit",
                     "all_three_invite_contact",
                     "all_paragraphs_passed_sequential_gate")
-        if data.get("version") != 4 or data.get("gates_passed") is not True:
+        if data.get("version") != 5 or data.get("gates_passed") is not True:
             return None
         if not all(checklist.get(name) is True for name in required):
             return None
