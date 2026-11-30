@@ -127,11 +127,24 @@ def preview_proposal():
         pass
 
     name = str(data.get("name") or parsed.hostname.removeprefix("www.")).strip()[:160]
-    recipient = str(data.get("recipient") or "").strip()[:254]
+    requested_recipient = str(data.get("recipient") or "").strip()[:254]
     try:
         harvested = harvest_site("qwen-proposal-preview", website)
         if not harvested.page_text:
             return jsonify({"error": "Could not read usable text from that website."}), 422
+        # The supplied URL is the prospect's website. Search it (including
+        # contact pages) for the prospect's public email unless the user gave
+        # an explicit preview-only recipient override.
+        recipient = requested_recipient or str(getattr(harvested, "email", "") or "").strip()
+        recipient_source = (
+            "provided" if requested_recipient
+            else str(getattr(harvested, "source", "") or "") or None
+        )
+        recipient_source_url = None
+        if recipient and recipient_source and recipient_source != "provided":
+            recipient_source_url = (
+                website if recipient_source == "homepage" else recipient_source
+            )
         # Each preview gets its own controller task IDs. Reusing one fixed ID
         # would replay an old checkpoint or bind a different site to it.
         lead = {"place_key": "qwen-proposal-preview-" + uuid.uuid4().hex, "name": name,
@@ -162,7 +175,7 @@ def preview_proposal():
         for index, step in enumerate(decoded["steps"]):
             rendered = templates.render_email("preview", index, lead)
             if rendered is None:
-                return jsonify({"error": f"Email {index + 1} failed controller revalidation; nothing was sent."}), 422
+                return jsonify({"error": f"Email {index + 1} failed controller revalidation."}), 422
             subject, body, html_body = rendered
             logo = mailer._all_by_devoll_logo()
             if logo is not None and "cid:all-by-devoll-logo" in html_body:
@@ -183,11 +196,13 @@ def preview_proposal():
             })
         return jsonify({"ok": True, "sent": False, "saved": False,
                         "name": name, "website": website, "recipient": recipient or None,
+                        "recipient_source": recipient_source,
+                        "recipient_source_url": recipient_source_url,
                         "research": research["facts"],
                         "service_fits": research["service_matches"],
                         "gates": decoded["gate_checklist"], "emails": emails})
     except Exception as exc:
-        return jsonify({"error": f"Preview failed ({type(exc).__name__}): {exc}. Nothing was sent or saved."}), 502
+        return jsonify({"error": f"Preview failed ({type(exc).__name__}): {exc}"}), 502
 
 
 @bp.route("/prospects")

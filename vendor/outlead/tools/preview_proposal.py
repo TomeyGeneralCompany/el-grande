@@ -19,14 +19,24 @@ def render_summary(result: dict) -> str:
     esc = lambda value: html.escape(str(value or ""), quote=True)
     lines = [
         "<h1>El Grande website email preview</h1>",
-        "<p><strong>Safety:</strong> No email was sent. No prospect or campaign was saved. "
-        "This preview used the laptop's local Qwen controller.</p>",
+        "<p><strong>Preview engine:</strong> Laptop's local Qwen controller.</p>",
         f"<p><strong>Business:</strong> {esc(result.get('name'))}<br>",
         f"<strong>Website:</strong> {esc(result.get('website'))}</p>",
     ]
     recipient = result.get("recipient")
     if recipient:
-        lines.append(f"<p><strong>Displayed recipient only:</strong> {esc(recipient)}</p>")
+        recipient_source = result.get("recipient_source")
+        source_url = result.get("recipient_source_url")
+        if recipient_source == "provided":
+            source_label = " (manual preview override)"
+        elif source_url:
+            source_label = (f' (found on <a href="{esc(source_url)}" '
+                            f'target="_blank" rel="noreferrer">source page</a>)')
+        else:
+            source_label = " (found on the website)" if recipient_source else ""
+        lines.append(f"<p><strong>Recipient:</strong> {esc(recipient)}{source_label}</p>")
+    else:
+        lines.append("<p><strong>Recipient:</strong> no public email found on the scanned site</p>")
     lines.extend(["<h2>Website evidence</h2>", "<ul>"])
     for fact in result.get("research", []):
         if isinstance(fact, dict):
@@ -86,14 +96,14 @@ def main() -> int:
         summary = render_summary(generate_preview(
             args.website, args.name, args.category, args.recipient))
     except Exception as exc:
-        print(f"Website email preview failed: {exc}. No email was sent.",
+        print(f"Website email preview failed: {exc}",
               file=sys.stderr)
         return 1
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as output:
             output.write(summary)
-        print("Preview written to this GitHub Actions run's Summary tab. No email was sent.")
+        print("Preview written to this GitHub Actions run's Summary tab.")
     else:
         print(summary, end="")
     return 0

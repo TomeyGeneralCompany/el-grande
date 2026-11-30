@@ -19,7 +19,11 @@ class ProposalTestRouteTests(unittest.TestCase):
 
     def test_preview_returns_all_three_rendered_emails_without_sending(self):
         with patch("webui.prospects.harvest_site",
-                   return_value=SimpleNamespace(page_text="Verified public website text. " * 15)) as harvest, \
+                   return_value=SimpleNamespace(
+                       page_text="Verified public website text. " * 15,
+                       email="office@business.example.test",
+                       source="https://business.example.test/contact",
+                   )) as harvest, \
              patch("webui.prospects.llm_writer.compose_emails",
                    return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["snow_removal"]},{"service_ids":["cleanouts"]}],"gate_checklist":{"all_paragraphs_passed_sequential_gate":true}}') as compose, \
              patch("webui.prospects.templates.render_email",
@@ -30,7 +34,6 @@ class ProposalTestRouteTests(unittest.TestCase):
                 "website": "https://business.example.test",
                 "category": "jewelry store",
                 "name": "Example Jewelry",
-                "recipient": "preview@example.test",
             })
 
         self.assertEqual(response.status_code, 200, response.get_json())
@@ -41,7 +44,9 @@ class ProposalTestRouteTests(unittest.TestCase):
         result = response.get_json()
         self.assertFalse(result["sent"])
         self.assertFalse(result["saved"])
-        self.assertEqual(result["recipient"], "preview@example.test")
+        self.assertEqual(result["recipient"], "office@business.example.test")
+        self.assertEqual(result["recipient_source"], "https://business.example.test/contact")
+        self.assertEqual(result["recipient_source_url"], "https://business.example.test/contact")
         self.assertEqual([email["number"] for email in result["emails"]], [1, 2, 3])
         self.assertIn("Finished proposal body", result["emails"][0]["body"])
         self.assertIn("data:image/png;base64,", result["emails"][0]["html"])

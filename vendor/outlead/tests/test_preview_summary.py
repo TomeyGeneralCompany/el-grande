@@ -21,7 +21,8 @@ class PreviewSummaryTests(unittest.TestCase):
         self.assertNotIn("<script>", summary)
         self.assertNotIn("<img src=x", summary)
         self.assertIn("&lt;script&gt;", summary)
-        self.assertIn("No email was sent", summary)
+        self.assertIn("no public email found on the scanned site", summary)
+        self.assertNotIn("No email was sent", summary)
 
 
 if __name__ == "__main__":
