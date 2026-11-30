@@ -48,6 +48,7 @@ def _headers() -> dict[str, str]:
 
 _STEP_TIMEOUT_SECONDS = 660
 _TRANSIENT_RETRY_DELAYS = (1, 2, 4, 8)
+_MAX_CONTROLLER_ADVANCES = 130
 
 
 def _advance_once(url: str, payload: dict, headers: dict[str, str],
