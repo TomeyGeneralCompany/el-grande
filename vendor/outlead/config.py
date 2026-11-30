@@ -251,7 +251,7 @@ OUTREACH_IDENTITY = {
 # send path checks this so a fresh clone can never email strangers signed
 # "Your Name" with someone else's booking link.
 IDENTITY_IS_PLACEHOLDER = (
-    OUTREACH_IDENTITY["from_name"] == "Matthew DeVall"
+    OUTREACH_IDENTITY["from_name"] == "Your Name"
     or OUTREACH_IDENTITY["business_name"] == "Your Company"
 )
 
