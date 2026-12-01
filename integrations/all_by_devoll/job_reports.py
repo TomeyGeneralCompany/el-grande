@@ -87,16 +87,22 @@ def queue_report(con,ticket_id):
         ON CONFLICT(ticket_id) DO NOTHING""",(ticket_id,))
 
 def report_text(ticket,record,settlement):
+    import trade_config
     def money(n):return f"${Decimal(str(n)):,.2f}"
     def h(label,value):return f"{label}: {value}"
+    split=trade_config.revenue_split()
+    trade=trade_config.current_trade()
+    biz=(os.getenv("OUTREACH_BUSINESS_NAME","").strip() or "All by Devoll")
+    item_lbl="Vehicle/equipment" if trade["preset"]=="auto_repair" else trade["item_label"]
+    expenses=sum(Decimal(str(record[k])) for k in ("actual_labor_cost","actual_parts_cost","actual_other_cost"))
     lines=[
-        "ALL BY DEVOLL — COMPLETED JOB REPORT",
-        "Internal notification to Tomey General Company",
+        f"{biz.upper()} — COMPLETED JOB REPORT",
+        (f"Internal notification to {split['parent_name']}" if split["enabled"] else "Internal completed job summary"),
         h("Ticket",f"ABD-{ticket['id']:06d}"),
         h("Customer",ticket["customer"]),
         h("Phone",ticket["phone"]),
         h("Service",ticket["service"]),
-        h("Vehicle/equipment",ticket["machine"]),
+        h(item_lbl,ticket["machine"]),
         h("Job location",ticket["location"]),
         h("Work completed",record["work_performed"]),
         h("Started",record["started_at"] or "Not recorded"),
@@ -106,15 +112,22 @@ def report_text(ticket,record,settlement):
         h("Actual parts COST (operator expense)",money(record["actual_parts_cost"])),
         h("Other actual expenses",money(record["actual_other_cost"])),
         h("FINAL CUSTOMER INVOICE",money(record["actual_invoice"])),
-        h("Tomey General 15% OFF THE TOP",money(settlement["parent"])),
-        h("Operator 85% BEFORE EXPENSES",money(settlement["operator"])),
-        h("Operator remainder after recorded costs",
-          money(Decimal(str(settlement["operator"]))-
-                sum(Decimal(str(record[k])) for k in ("actual_labor_cost","actual_parts_cost","actual_other_cost")))),
-        h("Date finalized",ticket["finalized_at"]),
-        "The 15% applies to the entire final customer bill BEFORE any expense.",
-        "Payment status is operator-recorded, not bank-verified.",
     ]
+    if split["enabled"]:
+        lines.extend([
+            h(f"{split['parent_name']} {split['parent_pct_label']}% OFF THE TOP",money(settlement["parent"])),
+            h(f"Operator {split['operator_pct_label']}% BEFORE EXPENSES",money(settlement["operator"])),
+            h("Operator remainder after recorded costs",money(Decimal(str(settlement["operator"]))-expenses)),
+            h("Date finalized",ticket["finalized_at"]),
+            f"The {split['parent_pct_label']}% applies to the entire final customer bill BEFORE any expense.",
+            "Payment status is operator-recorded, not bank-verified.",
+        ])
+    else:
+        lines.extend([
+            h("Net after recorded costs",money(Decimal(str(settlement["operator"]))-expenses)),
+            h("Date finalized",ticket["finalized_at"]),
+            "Payment status is operator-recorded, not bank-verified.",
+        ])
     return "\n".join(lines)
 
 def send_report(destination,subject,body):

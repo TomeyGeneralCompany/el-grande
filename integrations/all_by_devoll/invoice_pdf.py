@@ -1,6 +1,7 @@
 """Local customer PDF invoices, with no internal accounting figures."""
 import os
 import tempfile
+import trade_config
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -60,7 +61,10 @@ def render(ticket,completed,out):
     try:issued=datetime.fromisoformat(ticket["finalized_at"].replace("Z","+00:00")).strftime("%B %d, %Y")
     except ValueError:issued=clean(ticket["finalized_at"],40)
     label("ISSUED",issued)
-    if ticket["machine"]:label("VEHICLE / JOB",ticket["machine"])
+    if ticket["machine"]:
+        tc=trade_config.current_trade()
+        item_hdr="VEHICLE / JOB" if (tc["preset"]=="auto_repair" and not os.environ.get("EL_GRANDE_ITEM_LABEL","").strip()) else tc["item_label"].upper()[:22]
+        label(item_hdr,ticket["machine"])
     y-=18
     c.setStrokeColor(HexColor("#dbe6e2"));c.line(42,y,width-42,y);y-=31
     c.setFillColor(HexColor("#116a65"));c.setFont("Helvetica-Bold",11)
@@ -82,6 +86,16 @@ def render(ticket,completed,out):
     y-=21
     c.setFillColor(HexColor("#617478"));c.setFont("Helvetica",9)
     c.drawString(43,y,"Agreed customer price. No separate tax is added.")
+    pay=trade_config.payment_link(ticket["id"],total)
+    if pay:
+        py=max(74,y-22)
+        c.setFillColor(HexColor("#123f3e"));c.setFont("Helvetica-Bold",10)
+        c.drawString(43,py,clean(pay["label"],60)+":")
+        c.setFillColor(HexColor("#0f5c58"));c.setFont("Helvetica",9)
+        c.drawString(43,py-13,clean(pay["url"],110))
+        if hasattr(c,"linkURL"):
+            c.linkURL(pay["url"],(43,py-16,width-43,py+10),relative=0)
+        c.setFillColor(HexColor("#617478"));c.setFont("Helvetica",9)
     c.drawString(43,50,"Please retain this invoice for your records.")
     c.save()
 def create(ticket,completed,root=None):

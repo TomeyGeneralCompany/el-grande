@@ -25,13 +25,17 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
           "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS",
           "OUTREACH_MODEL_INSTRUCTIONS","OUTREACH_TAGLINE",
-          "OUTREACH_LOCATION","OUTREACH_LOGO_PATH")
+          "OUTREACH_LOCATION","OUTREACH_LOGO_PATH",
+          "EL_GRANDE_PARENT_NAME","EL_GRANDE_PARENT_SPLIT_PCT",
+          "EL_GRANDE_TRADE_PRESET","EL_GRANDE_ITEM_LABEL",
+          "EL_GRANDE_SUPPLIER_LINKS","EL_GRANDE_BACKUP_DIR","EL_GRANDE_PAYMENT_URL","EL_GRANDE_PAYMENT_LABEL")
 TEMPLATE_TEXT_KEYS=frozenset({
     "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
     "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
     "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
     "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS",
     "OUTREACH_MODEL_INSTRUCTIONS",
+    "EL_GRANDE_SUPPLIER_LINKS",
 })
 DEFAULT_OWNER="isaiztomey7@gmail.com"
 DEFAULT_BUSINESS="allbydevoll@gmail.com"
@@ -192,8 +196,19 @@ def save(payload):
             raise ValueError("Automatic email sending must be enabled or disabled")
         elif key=="EL_GRANDE_SETUP_COMPLETE" and v not in ("0","1"):
             raise ValueError("Setup completion flag must be 0 or 1")
+        elif key=="EL_GRANDE_PARENT_SPLIT_PCT":
+            import trade_config
+            v=trade_config.format_pct(trade_config.parse_split_pct(v)) if v!="" else ""
+        elif key=="EL_GRANDE_TRADE_PRESET":
+            import trade_config
+            if v and v not in trade_config.TRADE_PRESETS:
+                raise ValueError("Choose a valid trade preset")
+        elif key=="EL_GRANDE_PAYMENT_URL":
+            import trade_config
+            v=trade_config.validate_payment_url(v)
         if key in TEMPLATE_TEXT_KEYS:
-            v=re.sub(r"\s*[\r\n]+\s*"," ",v).strip()
+            sep="; " if key=="EL_GRANDE_SUPPLIER_LINKS" else " "
+            v=re.sub(r"\s*[\r\n]+\s*",sep,v).strip()
             if any(c in v for c in ("'","\"","\\","%")):
                 raise ValueError("Template text cannot contain quotes, backslashes, or percent signs")
             if len(v)>800:raise ValueError("Template setting is too long (max 800 characters)")
@@ -277,6 +292,10 @@ def page(settings,status):
         "logo-saved":"Custom PNG logo saved.",
         "logo-removed":"Custom logo removed.",
         "logo-failed":"Logo upload failed. Choose a PNG image 512 KB or smaller.",
+        "trade-saved":"Trade preset, supplier links, revenue split, and backup folder saved.",
+        "trade-failed":"Could not save trade or split settings. Check that split percentage is between 0 and 100.",
+        "backup-saved":"Local backup created successfully.",
+        "backup-failed":"Could not create local backup. Check backup folder permissions.",
         "bank-failed":"Bank information could not be saved. Check the bank name and last four digits.",
         "plaid-saved":"Bank connection provider is configured.",
         "plaid-failed":"Bank connection needs valid provider credentials. You can still use the money ledger.",
@@ -346,8 +365,43 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
 <p><a href="/bank">Open money ledger and bank connections</a></p>
 </section>
 </main></body></html>"""
+    import backup_manager
     import outreach_settings
     import readiness
+    import trade_config
+    split_cfg=trade_config.revenue_split(settings)
+    trade_cfg=trade_config.current_trade(settings)
+    bak_info=backup_manager.status_summary(settings=settings)
+    preset_opts="".join(
+        f'<option value="{escape(k)}"'+(" selected" if k==trade_cfg["preset"] else "")+f'>{escape(v["label"])}</option>'
+        for k,v in trade_config.TRADE_PRESETS.items()
+    )
+    trade_and_backup_html=(
+        '<section id="trade-and-split"><h2>Trade, supplier links &amp; revenue split</h2>'
+        '<p class="muted">Tailor job labels and supplier shortcuts to your trade, and set an optional parent-company revenue split (set to 0 for a standalone business).</p>'
+        '<form method="post" action="/settings/save-trade">'
+        '<label>Trade preset<select name="EL_GRANDE_TRADE_PRESET">'+preset_opts+'</select></label>'
+        '<label>Job item label override (optional)<input name="EL_GRANDE_ITEM_LABEL" type="text" placeholder="'+escape(trade_cfg["item_label"])+'" value="'+escape(settings.get("EL_GRANDE_ITEM_LABEL",""))+'"></label>'
+        '<label>Custom supplier links (optional)<input name="EL_GRANDE_SUPPLIER_LINKS" type="text" placeholder="SupplyHouse|https://www.supplyhouse.com; Ferguson|https://www.ferguson.com" value="'+escape(settings.get("EL_GRANDE_SUPPLIER_LINKS",""))+'"></label>'
+        '<p class="hint">Format: Name|https://url separated by semicolons. Leave blank to use the trade preset links.</p>'
+        '<label>Parent company name (optional)<input name="EL_GRANDE_PARENT_NAME" type="text" placeholder="Tomey General" value="'+escape(settings.get("EL_GRANDE_PARENT_NAME",""))+'"></label>'
+        '<label>Parent revenue split % (0 = standalone business)<input name="EL_GRANDE_PARENT_SPLIT_PCT" type="number" min="0" max="100" step="0.5" value="'+escape(settings.get("EL_GRANDE_PARENT_SPLIT_PCT",split_cfg["parent_pct_label"]))+'"></label>'
+        '<label>Online "Pay Now" link for invoices (optional)<input name="EL_GRANDE_PAYMENT_URL" type="url" placeholder="https://buy.stripe.com/... or https://square.link/... or https://paypal.me/..." value="'+escape(settings.get("EL_GRANDE_PAYMENT_URL",""))+'"></label>'
+        '<p class="hint">Must start with https://. Added automatically to PDF invoices, invoice emails, and payment reminders. Optional placeholders: {invoice} and {amount}.</p>'
+        '<label>Online payment link label (optional)<input name="EL_GRANDE_PAYMENT_LABEL" type="text" placeholder="Pay online by card" value="'+escape(settings.get("EL_GRANDE_PAYMENT_LABEL",""))+'"></label>'
+        '<label>Automatic daily backup folder (optional)<input name="EL_GRANDE_BACKUP_DIR" type="text" placeholder="'+escape(str(backup_manager.DEFAULT_BACKUP_DIR))+'" value="'+escape(settings.get("EL_GRANDE_BACKUP_DIR",""))+'"></label>'
+        '<p class="hint">Point this at a USB drive or cloud-synced folder for off-device safety. Passwords and secrets are never included in backup files.</p>'
+        '<button type="submit">Save trade, payments &amp; backup settings</button></form></section>'
+        '<section id="backups"><h2>Local backups &amp; year-end tax export</h2>'
+        '<p class="muted">El Grande automatically backs up your jobs database, PDF invoices, logo, and non-secret settings once a day (keeping the last 14 copies).</p>'
+        '<p><strong>Backup folder:</strong> '+escape(bak_info["dir"])+'<br>'
+        '<strong>Saved backups:</strong> '+str(bak_info["count"])+' · <strong>Latest:</strong> '+escape(bak_info["latest_time"])+'</p>'
+        '<form method="post" action="/backup/run" style="display:inline-block;margin-right:10px">'
+        '<button type="submit">Run backup now</button></form>'
+        '<a href="/backup/download" style="display:inline-block;padding:11px 17px;border:1px solid #176961;border-radius:8px;font-weight:700;text-decoration:none;margin-right:10px">Download full backup (.zip)</a>'
+        '<a href="/reports/accountant" style="display:inline-block;padding:11px 17px;border:1px solid #176961;border-radius:8px;font-weight:700;text-decoration:none">Year-end accountant export</a>'
+        '</section>'
+    )
     page_html=page_html.replace("<section><h2>Business Gmail</h2>",readiness.render_html(settings)+"<section><h2>Business Gmail</h2>",1)
-    page_html=page_html.replace("</main>",outreach_settings.section(settings)+"</main>")
+    page_html=page_html.replace("</main>",trade_and_backup_html+outreach_settings.section(settings)+"</main>")
     return page_html.replace("</style>","</style><style>"+mavis_theme.CSS+"</style>")
