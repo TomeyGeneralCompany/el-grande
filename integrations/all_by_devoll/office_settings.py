@@ -17,7 +17,19 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_FROM_NAME","OUTREACH_TITLE","OUTREACH_BUSINESS_NAME",
           "OUTREACH_PHONE","OUTREACH_CONTACT_EMAIL",
           "OUTREACH_WEBSITE","OUTREACH_BOOKING_URL","OUTREACH_REPLY_NOTE",
-          "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED")
+          "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED",
+          "EL_GRANDE_SETUP_COMPLETE","OUTREACH_SERVICES",
+          "OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
+          "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
+          "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS",
+          "OUTREACH_MODEL_INSTRUCTIONS")
+TEMPLATE_TEXT_KEYS=frozenset({
+    "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
+    "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
+    "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
+    "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS",
+    "OUTREACH_MODEL_INSTRUCTIONS",
+})
 DEFAULT_OWNER="isaiztomey7@gmail.com"
 DEFAULT_BUSINESS="allbydevoll@gmail.com"
 
@@ -29,6 +41,33 @@ def existing():
                 key,value=line.split("=",1)
                 values[key]=value
     return values
+
+def needs_setup(settings=None):
+    """Return True on a fresh install until first-run onboarding is saved or skipped."""
+    current=existing() if settings is None else settings
+    return current.get("EL_GRANDE_SETUP_COMPLETE")=="0"
+
+def mark_setup_complete():
+    """Mark first-run setup complete without requiring email fields first."""
+    old=existing()
+    old["EL_GRANDE_SETUP_COMPLETE"]="1"
+    HOME_CONFIG.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    os.chmod(HOME_CONFIG.parent,0o700)
+    fd,tmp=tempfile.mkstemp(prefix=".desk-",dir=HOME_CONFIG.parent)
+    try:
+        with os.fdopen(fd,"w") as out:
+            for k,v in sorted(old.items()):
+                if not re.fullmatch(r"[A-Z][A-Z0-9_]*",k):
+                    raise ValueError("Invalid settings name")
+                if any(c in v for c in ("\r","\n","'","\"","\\","%")):
+                    raise ValueError("Invalid settings value")
+                out.write(k+"="+v+"\n")
+        os.chmod(tmp,0o600)
+        os.replace(tmp,HOME_CONFIG)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    os.environ["EL_GRANDE_SETUP_COMPLETE"]="1"
+    return old
 
 def save(payload):
     """Update email fields while preserving other settings in the protected service file."""
@@ -51,12 +90,20 @@ def save(payload):
                 raise ValueError("Mail server ports must be between 1 and 65535")
         elif key=="OUTREACH_AUTOSEND_ENABLED" and v not in ("0","1"):
             raise ValueError("Automatic email sending must be enabled or disabled")
-        if any(c in v for c in ("\r","\n","'","\"","\\","%")):
-            raise ValueError("Invalid characters in settings")
-        if len(v)>320:raise ValueError("Setting too long")
+        elif key=="EL_GRANDE_SETUP_COMPLETE" and v not in ("0","1"):
+            raise ValueError("Setup completion flag must be 0 or 1")
+        if key in TEMPLATE_TEXT_KEYS:
+            v=re.sub(r"\s*[\r\n]+\s*"," ",v).strip()
+            if any(c in v for c in ("'","\"","\\","%")):
+                raise ValueError("Template text cannot contain quotes, backslashes, or percent signs")
+            if len(v)>800:raise ValueError("Template setting is too long (max 800 characters)")
+        else:
+            if any(c in v for c in ("\r","\n","'","\"","\\","%")):
+                raise ValueError("Invalid characters in settings")
+            if len(v)>320:raise ValueError("Setting too long")
         updates[key]=v
-    owner=updates.get("ABD_OWNER_REPORT_TO",old.get("ABD_OWNER_REPORT_TO",DEFAULT_OWNER))
-    business=updates.get("ABD_IMAP_USER",old.get("ABD_IMAP_USER",DEFAULT_BUSINESS))
+    owner=updates.get("ABD_OWNER_REPORT_TO") or old.get("ABD_OWNER_REPORT_TO") or updates.get("SMTP_EMAIL") or DEFAULT_OWNER
+    business=updates.get("ABD_IMAP_USER") or old.get("ABD_IMAP_USER") or updates.get("SMTP_EMAIL") or DEFAULT_BUSINESS
     for address in (owner,business):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
             raise ValueError("Enter a valid email address")
@@ -65,7 +112,7 @@ def save(payload):
         if address and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
             raise ValueError("Enter a valid outreach email address")
     phone=updates.get("OUTREACH_PHONE",old.get("OUTREACH_PHONE",""))
-    if phone and not re.fullmatch(r"\+?[0-9][0-9 .()\-]{5,24}",phone):
+    if phone and (not re.fullmatch(r"\+?[0-9(][0-9 .()\-]{5,24}",phone) or sum(c.isdigit() for c in phone)<7):
         raise ValueError("Enter the business phone with digits, spaces, parentheses, or hyphens")
     old.update(updates)
     old["ABD_OWNER_REPORT_TO"]=owner

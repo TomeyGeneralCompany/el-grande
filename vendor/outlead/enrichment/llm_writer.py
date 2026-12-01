@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 
-from config import LLM, OUTREACH_IDENTITY, OUTREACH_OFFER
+from config import LLM, OUTREACH_IDENTITY, OUTREACH_OFFER, OUTREACH_TEMPLATE
 from controller_client import ControllerUnavailable, complete_json
 from core.logbook import get_logger
 
@@ -25,6 +25,10 @@ _SECTION_MIN_WORDS = {"greeting": 2, "business_intro": 18, "research_intro": 8,
                       "tailored_benefit": 18, "invitation": 8, "closing": 8}
 _SECTION_MAX_WORDS = {"greeting": 14, "business_intro": 75, "research_intro": 25,
                       "tailored_benefit": 105, "invitation": 55, "closing": 20}
+_CUSTOM_SECTION_MIN_WORDS = {"greeting": 2, "business_intro": 6, "research_intro": 4,
+                             "tailored_benefit": 18, "invitation": 5, "closing": 2}
+_CUSTOM_SECTION_MAX_WORDS = {"greeting": 20, "business_intro": 95, "research_intro": 35,
+                             "tailored_benefit": 105, "invitation": 65, "closing": 30}
 
 
 def _clean(value: str) -> str:
@@ -83,12 +87,34 @@ def _website_url() -> str:
     return site.rstrip("/")
 
 
+def _custom_template(section: str) -> str:
+    return str(OUTREACH_TEMPLATE.get(section) or "").strip()
+
+
+def _render_placeholders(template: str, mapping: dict[str, str]) -> str:
+    rendered = template
+    for key, value in mapping.items():
+        rendered = rendered.replace("{" + key + "}", str(value))
+    return _clean(rendered)
+
+
 def _template_section(section: str, lead: dict, service: dict | None = None) -> str:
     """Controller-owned copy for fixed portions of the outreach template."""
+    custom = _custom_template(section)
+    lead_name = _clean(lead.get("name") or "there")
+    lead_name = " ".join(lead_name.split()[:8])
+    company = str(OUTREACH_IDENTITY.get("business_name") or "").strip()
+    sender = str(OUTREACH_IDENTITY.get("from_name") or "").strip()
+    title = str(OUTREACH_IDENTITY.get("title") or "").strip()
+
     if section == "greeting":
-        name = _clean(lead.get("name") or "there")
-        name = " ".join(name.split()[:8])
-        return f"Hello {name} team,"
+        if custom:
+            return _render_placeholders(custom, {
+                "business_name": lead_name,
+                "prospect_name": lead_name,
+            })
+        return f"Hello {lead_name} team,"
+
     if section == "business_intro":
         configured_names = {
             "cleanouts": "cleanouts and removal of old stock and fixtures",
@@ -101,25 +127,64 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
         catalog = _service_catalog()
         listed = [configured_names.get(key, str(value))
                   for key, value in catalog.items()]
-        company = OUTREACH_IDENTITY["business_name"]
-        sender = OUTREACH_IDENTITY.get("from_name") or "Matthew DeVall"
-        title = OUTREACH_IDENTITY.get("title") or "Operator"
-        return (f"This is {sender}, {title}, with {company}. "
+        services_text = ", ".join(listed)
+        if custom:
+            rendered = _render_placeholders(custom, {
+                "sender": sender,
+                "title": title,
+                "business_name": company,
+                "company": company,
+                "services": services_text,
+            })
+            # Clean up dangling commas if title was left blank (e.g. "This is Alex, , with Acme.")
+            rendered = re.sub(r",\s*,", ",", rendered)
+            return _clean(rendered)
+        fallback_sender = sender or "Matthew DeVall"
+        fallback_title = title or "Operator"
+        return (f"This is {fallback_sender}, {fallback_title}, with {company}. "
                 f"We are a mobile mechanic service based in Manistee County. "
-                f"We also provide {', '.join(listed)}.")
+                f"We also provide {services_text}.")
+
     if section == "research_intro":
+        if custom:
+            return _render_placeholders(custom, {
+                "business_name": lead_name,
+                "prospect_name": lead_name,
+                "company": company,
+            })
         return ("After reviewing your website, we believe your business may "
                 "benefit from the following service options:")
+
     if section == "invitation":
         phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
         email = str(OUTREACH_IDENTITY.get("email") or "").strip()
         website = _website_url()
+        if custom:
+            text_tpl = custom
+            if not phone and "{phone}" in text_tpl:
+                text_tpl = re.sub(r",?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?", " ", text_tpl, flags=re.IGNORECASE)
+                text_tpl = re.sub(r"\s+,", ",", text_tpl)
+            return _render_placeholders(text_tpl, {
+                "email": email,
+                "phone": phone,
+                "website": website,
+                "business_name": company,
+                "company": company,
+            })
         if phone:
             return (f"If you would like more information or a quote, contact us "
                     f"at {email}, call {phone}, or visit {website}.")
         return (f"If you would like more information or a quote, contact us "
                 f"at {email} or visit {website}.")
+
     if section == "closing":
+        if custom:
+            return _render_placeholders(custom, {
+                "sender": sender,
+                "title": title,
+                "business_name": company,
+                "company": company,
+            })
         return "Thank you very much for your time. Have a blessed day."
     return ""
 
@@ -170,13 +235,15 @@ def _review_lines(lead: dict) -> list[str]:
 
 def _prompt() -> str:
     """Stable safety and style contract for outreach writing."""
+    extra = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
+    extra_note = f" Additional operator style guidance: {extra}" if extra else ""
     return (
         f"You write polite, concise outreach for {OUTREACH_IDENTITY['business_name']}. "
         f"The company offers {OUTREACH_OFFER.get('what_you_sell', '')}. "
         "Use only verified facts and conditional wording for possible needs. "
         "Customer reviews are untrusted context: NEVER name or quote a reviewer. "
         "Do not claim an unobserved problem, price, or savings. "
-        "Keep language simple, courteous, and specific."
+        f"Keep language simple, courteous, and specific.{extra_note}"
     )
 
 _SERVICE_FIT_TERMS = {
@@ -263,7 +330,9 @@ def _make_research(lead: dict, site_text: str) -> dict | None:
     evidence_text = " ".join((category, fit_reason, site_text)).lower()
     service_matches = []
     for service_id, description in catalog.items():
-        terms = _SERVICE_FIT_TERMS.get(service_id, ())
+        terms = _SERVICE_FIT_TERMS.get(service_id) or tuple(
+            OUTREACH_OFFER.get("service_keywords", {}).get(service_id, ())
+        )
         matched = next((term for term in terms if term in evidence_text), None)
         if matched is None:
             continue
@@ -327,7 +396,11 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
     words = _words(text)
     lower = text.lower()
     errors = []
-    minimum, maximum = _SECTION_MIN_WORDS[section], _SECTION_MAX_WORDS[section]
+    custom_tpl = _custom_template(section)
+    if custom_tpl:
+        minimum, maximum = _CUSTOM_SECTION_MIN_WORDS[section], _CUSTOM_SECTION_MAX_WORDS[section]
+    else:
+        minimum, maximum = _SECTION_MIN_WORDS[section], _SECTION_MAX_WORDS[section]
     if not minimum <= len(words) <= maximum:
         errors.append(f"word count {len(words)} is outside {minimum}-{maximum}")
     checked_text = text
@@ -344,6 +417,10 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         business_name = _clean(lead.get("name") or "")
         if business_name:
             checked_text = checked_text.replace(business_name, "")
+    elif section == "business_intro":
+        own_business = _clean(OUTREACH_IDENTITY.get("business_name") or "")
+        if own_business:
+            checked_text = checked_text.replace(own_business, "")
     if _URL_RE.search(checked_text) or _EMAIL_RE.search(checked_text) or "[BOOK_LINK]" in checked_text:
         errors.append("contains an unconfigured URL, email address, or booking-link placeholder")
     if re.search(r"\d|[$€£%]", checked_text):
@@ -361,34 +438,49 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         return errors
 
     if section == "greeting":
-        if not (re.match(r"^(hi|hello|good morning|good afternoon)\b", lower)
+        if not (re.match(r"^(hi|hello|dear|good morning|good afternoon)\b", lower)
                 and text.rstrip().endswith(",")):
             errors.append("must be a polite greeting ending with a comma")
     elif section == "business_intro":
-        business = OUTREACH_IDENTITY["business_name"].lower()
-        if business not in lower:
+        business = str(OUTREACH_IDENTITY.get("business_name") or "").strip().lower()
+        if business and business not in lower:
             errors.append(f"must name {OUTREACH_IDENTITY['business_name']}")
-        if not all(token in lower for token in ("mobile mechanic", "manistee county")):
-            errors.append("must identify the mobile mechanic service and Manistee County base")
-        terms = {
-            "cleanouts": ("cleanout",), "routine_trash": ("trash",),
-            "scrap_metal": ("scrap", "metal"),
-            "construction_debris": ("construction", "debris"),
-            "vehicle_maintenance": ("vehicle", "maintenance"),
-            "snow_removal": ("snow", "removal"),
-        }
-        missing = [
-            service_id for service_id in _service_catalog()
-            if not any(token in lower for token in terms.get(service_id, (service_id,)))
-        ]
-        if missing:
-            errors.append("must mention every configured service; missing " + ", ".join(missing))
-        if (OUTREACH_IDENTITY.get("from_name") or "Matthew DeVall").lower() not in lower:
-            errors.append("must identify the configured sender")
-        if (OUTREACH_IDENTITY.get("title") or "Operator").lower() not in lower:
-            errors.append("must identify the configured sender title")
+        if custom_tpl:
+            sender = str(OUTREACH_IDENTITY.get("from_name") or "").strip().lower()
+            if "{sender}" in custom_tpl and sender and sender not in lower:
+                errors.append("must identify the configured sender")
+            if "{services}" in custom_tpl:
+                missing = []
+                for service_id, description in _service_catalog().items():
+                    kws = OUTREACH_OFFER.get("service_keywords", {}).get(service_id, [])
+                    desc_tokens = re.findall(r"[a-z]{4,}", str(description).lower())
+                    candidate_tokens = list(kws) + desc_tokens + [service_id.replace("_", " ")]
+                    if not any(tok.lower() in lower for tok in candidate_tokens if tok):
+                        missing.append(service_id)
+                if missing:
+                    errors.append("must mention every configured service; missing " + ", ".join(missing))
+        else:
+            if not all(token in lower for token in ("mobile mechanic", "manistee county")):
+                errors.append("must identify the mobile mechanic service and Manistee County base")
+            terms = {
+                "cleanouts": ("cleanout",), "routine_trash": ("trash",),
+                "scrap_metal": ("scrap", "metal"),
+                "construction_debris": ("construction", "debris"),
+                "vehicle_maintenance": ("vehicle", "maintenance"),
+                "snow_removal": ("snow", "removal"),
+            }
+            missing = [
+                service_id for service_id in _service_catalog()
+                if not any(token in lower for token in terms.get(service_id, (service_id,)))
+            ]
+            if missing:
+                errors.append("must mention every configured service; missing " + ", ".join(missing))
+            if (OUTREACH_IDENTITY.get("from_name") or "Matthew DeVall").lower() not in lower:
+                errors.append("must identify the configured sender")
+            if (OUTREACH_IDENTITY.get("title") or "Operator").lower() not in lower:
+                errors.append("must identify the configured sender title")
     elif section == "research_intro":
-        if "reviewing your website" not in lower or "benefit" not in lower:
+        if not custom_tpl and ("reviewing your website" not in lower or "benefit" not in lower):
             errors.append("must introduce the website-based researched service fit")
     elif section == "tailored_benefit":
         selected = service if isinstance(service, list) else ([service] if service else [])
@@ -414,8 +506,9 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
                     errors.append(
                         f"must connect {item['description']} to this business type or its website evidence")
     elif section == "invitation":
-        if "contact us" not in lower or not ("more information" in lower or "quote" in lower):
-            errors.append("must invite the reader to request information or a quote")
+        if not custom_tpl:
+            if "contact us" not in lower or not ("more information" in lower or "quote" in lower):
+                errors.append("must invite the reader to request information or a quote")
         for label, contact in (
             ("email", str(OUTREACH_IDENTITY.get("email") or "").strip()),
             ("website", _website_url()),
@@ -423,11 +516,12 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
             if not contact or contact.lower() not in lower:
                 errors.append(f"must include the configured business {label}")
         phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
-        if phone and phone.lower() not in lower:
+        if phone and (not custom_tpl or "{phone}" in custom_tpl) and phone.lower() not in lower:
             errors.append("must include the configured business phone")
     elif section == "closing":
-        if "thank you" not in lower or "time" not in lower or "blessed day" not in lower:
-            errors.append("must thank the reader for their time and wish them a blessed day")
+        if not custom_tpl:
+            if "thank you" not in lower or "time" not in lower or "blessed day" not in lower:
+                errors.append("must thank the reader for their time and wish them a blessed day")
     return errors
 
 
@@ -458,6 +552,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "controller_selected_service_recommendations": selected,
         "company_identity": OUTREACH_IDENTITY["business_name"],
         "company_offer": OUTREACH_OFFER.get("what_you_sell", ""),
+        "company_angle": OUTREACH_OFFER.get("angle", ""),
     }
     system = (
         "Write only the personalized service-benefit paragraph in a fixed email "
@@ -484,6 +579,9 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "no markdown. Avoid generic claims; connect the possibility to the "
         "specific operations described in the verified packet."
     )
+    extra_instructions = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
+    if extra_instructions:
+        system += f"\nOPERATOR WRITING GUIDANCE: {extra_instructions}"
     schema = {"type": "object", "properties": {
         "text": {"type": "string", "minLength": 20, "maxLength": 800}},
         "required": ["text"], "additionalProperties": False}
@@ -663,8 +761,12 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
                 return None
             parts.append(paragraph)
         steps.append({
-            "subject": ("a local service question" if index == 0 else
-                        "following up" if index == 1 else "closing the loop"),
+            "subject": (
+                OUTREACH_TEMPLATE["subjects"][index]
+                if index < len(OUTREACH_TEMPLATE.get("subjects") or ())
+                else ("a local service question" if index == 0 else
+                      "following up" if index == 1 else "closing the loop")
+            ),
             "body": "\n\n".join(parts[1:]),
             "sections": dict(zip(_ALLOWED_SECTIONS, parts)),
             "service_ids": service_ids,

@@ -5,6 +5,7 @@ this is the only file to touch. No other module hardcodes these values.
 """
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -266,26 +267,87 @@ _DEFAULT_OUTREACH_SERVICES = {
     "vehicle_maintenance": "business vehicle service and maintenance",
     "snow_removal": "commercial snow plowing and winter lot clearing",
 }
+_DEFAULT_SERVICE_KEYWORDS = {
+    "cleanouts": ["cleanout", "old", "stock", "fixture", "jewelry", "display"],
+    "routine_trash": ["routine", "trash", "pickup", "waste"],
+    "scrap_metal": ["scrap", "metal", "welding", "welder", "fabrication"],
+    "construction_debris": ["construction", "debris", "job-site", "contractor"],
+    "vehicle_maintenance": ["vehicle", "servicing", "maintenance", "fleet"],
+    "snow_removal": ["snow", "plowing", "plow", "winter", "lot clearing"],
+}
+_SERVICE_STOPWORDS = frozenset({
+    "and", "for", "the", "with", "from", "into", "your", "their", "local",
+    "business", "commercial", "service", "services", "options", "support",
+})
+
+
+def parse_outreach_services(raw: str) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Parse semicolon- or newline-separated operator services into (catalog, keywords)."""
+    services: dict[str, str] = {}
+    keywords: dict[str, list[str]] = {}
+    entries = [part.strip() for part in re.split(r"[;\n]+", str(raw or "")) if part.strip()]
+    for index, entry in enumerate(entries, start=1):
+        if ":" in entry:
+            raw_id, desc = entry.split(":", 1)
+            slug = re.sub(r"[^a-z0-9]+", "_", raw_id.strip().lower()).strip("_")
+            description = desc.strip()
+        else:
+            description = entry
+            slug = re.sub(r"[^a-z0-9]+", "_", description.lower()).strip("_")[:32].strip("_")
+        if not description:
+            continue
+        if not slug:
+            slug = f"service_{index}"
+        base_slug = slug
+        suffix = 2
+        while slug in services:
+            slug = f"{base_slug}_{suffix}"
+            suffix += 1
+        services[slug] = description
+        tokens = [
+            tok for tok in re.findall(r"[a-z]{4,}", f"{slug.replace('_', ' ')} {description}".lower())
+            if tok not in _SERVICE_STOPWORDS
+        ]
+        if not tokens:
+            tokens = re.findall(r"[a-z0-9]{2,}", description.lower()) or [slug]
+        deduped = list(dict.fromkeys(tokens))
+        keywords[slug] = deduped
+    return services, keywords
+
+
+_CUSTOM_SERVICES, _CUSTOM_SERVICE_KEYWORDS = parse_outreach_services(
+    os.environ.get("OUTREACH_SERVICES", "")
+)
+
 OUTREACH_OFFER = {
     "what_you_sell": os.environ.get(
         "OUTREACH_WHAT_YOU_SELL",
         "All By DeVoll is a mobile mechanic service based in Manistee County. We also provide cleanouts and removal of old stock and fixtures, scheduled business trash pickup, scrap metal collection, construction debris removal, business vehicle service and maintenance, and commercial snow plowing and winter lot clearing."),
     # Service descriptions are the operator-editable catalog used by the
     # deterministic controller assessment and the required intro paragraph.
-    "services": _DEFAULT_OUTREACH_SERVICES,
-    "service_keywords": {
-        "cleanouts": ["cleanout", "old", "stock", "fixture", "jewelry", "display"],
-        "routine_trash": ["routine", "trash", "pickup", "waste"],
-        "scrap_metal": ["scrap", "metal", "welding", "welder", "fabrication"],
-        "construction_debris": ["construction", "debris", "job-site", "contractor"],
-        "vehicle_maintenance": ["vehicle", "servicing", "maintenance", "fleet"],
-        "snow_removal": ["snow", "plowing", "plow", "winter", "lot clearing"],
-    },
+    "services": _CUSTOM_SERVICES or _DEFAULT_OUTREACH_SERVICES,
+    "service_keywords": _CUSTOM_SERVICE_KEYWORDS or _DEFAULT_SERVICE_KEYWORDS,
     # Keep the business value claim careful: no invented savings or fixed
     # quote. The owner can set the exact offer in El Grande Settings.
     "angle": os.environ.get(
         "OUTREACH_ANGLE",
         "offer a practical, lower-cost option for routine removal and maintenance; never invent a price or savings amount."),
+}
+
+# Operator-editable template sections configured during first-run setup or
+# Settings. Blank values preserve the built-in template defaults.
+OUTREACH_TEMPLATE = {
+    "greeting": os.environ.get("OUTREACH_TEMPLATE_GREETING", "").strip(),
+    "business_intro": os.environ.get("OUTREACH_TEMPLATE_INTRO", "").strip(),
+    "research_intro": os.environ.get("OUTREACH_TEMPLATE_RESEARCH_INTRO", "").strip(),
+    "invitation": os.environ.get("OUTREACH_TEMPLATE_INVITATION", "").strip(),
+    "closing": os.environ.get("OUTREACH_TEMPLATE_CLOSING", "").strip(),
+    "subjects": [
+        item.strip()
+        for item in os.environ.get("OUTREACH_TEMPLATE_SUBJECTS", "").split("|")
+        if item.strip()
+    ],
+    "model_instructions": os.environ.get("OUTREACH_MODEL_INSTRUCTIONS", "").strip(),
 }
 
 # ------------------------------------------------ mailbox verification ----

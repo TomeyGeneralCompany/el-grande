@@ -35,6 +35,7 @@ import job_reports
 import job_calendar
 import shop_ui
 import office_settings
+import setup_wizard
 import customer_payments
 import bank_ledger
 import bank_ui
@@ -599,12 +600,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(asset.read_bytes())
             return
         if path=="/":
+            if office_settings.needs_setup():
+                return self.redirect("/setup")
             searchparams=parse_qs(urlsplit(self.path).query)
             if searchparams.get("googlepart",[""])[0].strip():
                 lookup=job_reports.google_search_link(searchparams["googlepart"][0],
                       searchparams.get("vehicle",[""])[0])
                 self.send_response(303);self.send_header("Location",lookup);self.end_headers();return
             return self.response_text(render_dashboard(searchparams))
+        if path=="/setup":
+            return self.response_text(setup_wizard.page(office_settings.existing()))
         if path=="/ready":
             return self.response_text("ready-local", typ="text/plain; charset=utf-8")
         ticket_match=re.fullmatch(r"/ticket/([0-9]{1,19})",path)
@@ -840,6 +845,23 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/bank/feed-match":
                 with db() as con:bank_ledger.feed_match(con,int(data.get("feed_id",0)),int(data.get("entry_id",0)))
                 return self.redirect("/bank?status=matched")
+            if path=="/setup/save":
+                try:
+                    setup_wizard.save_setup(data)
+                except ValueError as err:
+                    safe_draft={**office_settings.existing(),
+                                **{k:v for k,v in data.items() if "PASSWORD" not in k}}
+                    return self.response_text(setup_wizard.page(safe_draft,error=str(err)),400)
+                try:
+                    subprocess.run(
+                        ["systemctl","--user","try-restart","el-grande-outreach.service"],
+                        capture_output=True,text=True,timeout=15)
+                except (OSError,subprocess.SubprocessError):
+                    pass
+                return self.redirect("/?status=setup-complete")
+            if path=="/setup/skip":
+                office_settings.mark_setup_complete()
+                return self.redirect("/")
             if path=="/settings/save":
                 office_settings.save(data)
                 return self.redirect("/settings?status=saved")

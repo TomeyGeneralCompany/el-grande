@@ -14,6 +14,14 @@ def _field(settings, key, label, kind="text", hint="", secret=False):
             f'{extra}</label>')
 
 
+def _textarea(settings, key, label, hint="", rows=2):
+    value = settings.get(key, "")
+    shown = html.escape(str(value))
+    extra = f"<small>{hint}</small>" if hint else ""
+    return (f'<label>{label}<textarea name="{key}" rows="{rows}">'
+            f'{shown}</textarea>{extra}</label>')
+
+
 def section(settings):
     """Return the email outreach configuration panel."""
     configured = bool(settings.get("SMTP_EMAIL") and settings.get("SMTP_APP_PASSWORD"))
@@ -58,12 +66,27 @@ def section(settings):
         _field(settings, "OUTREACH_WEBSITE", "Business website") +
         _field(settings, "OUTREACH_BOOKING_URL", "Booking or contact link", "url") +
         '<h3>What the campaign offers</h3>' +
-        _field(settings, "OUTREACH_WHAT_YOU_SELL", "Service or offer") +
-        _field(settings, "OUTREACH_ANGLE", "Reason a prospect may need it") +
+        _textarea(settings, "OUTREACH_SERVICES", "Services you offer (semicolon-separated)",
+                  "Example: commercial plumbing; emergency leak repair; preventive maintenance") +
+        _textarea(settings, "OUTREACH_WHAT_YOU_SELL", "Service or offer summary") +
+        _textarea(settings, "OUTREACH_ANGLE", "Reason a prospect may need it") +
+        _textarea(settings, "OUTREACH_MODEL_INSTRUCTIONS", "Extra writing instructions for Qwen",
+                  "Optional tone or style guidance for the personalized benefit paragraph.") +
+        '<h3>Email template for the model</h3>' +
+        _field(settings, "OUTREACH_TEMPLATE_GREETING", "Greeting line", "text",
+               "Placeholders: {business_name} or {prospect_name}") +
+        _textarea(settings, "OUTREACH_TEMPLATE_INTRO", "Business introduction paragraph",
+                  "Placeholders: {sender}, {title}, {business_name}, {services}") +
+        _textarea(settings, "OUTREACH_TEMPLATE_RESEARCH_INTRO", "Transition before Qwen paragraph") +
+        _textarea(settings, "OUTREACH_TEMPLATE_INVITATION", "Contact invitation paragraph",
+                  "Placeholders: {email}, {phone}, {website}") +
+        _field(settings, "OUTREACH_TEMPLATE_CLOSING", "Closing line") +
+        _field(settings, "OUTREACH_TEMPLATE_SUBJECTS", "3-step subject lines (separated by |)",
+               "text", "Initial email | first follow-up | final follow-up") +
         _field(settings, "OUTREACH_REPLY_NOTE", "Email footer and opt-out instructions") +
         '<p class="hint">Preparation checks the contact, then the controller assesses website evidence and service fit. '
-        'The controller fills a fixed template for the greeting, sender introduction, All By DeVoll service summary, '
-        'website-research transition, contact invitation, closing thanks, signature, and inline logo. '
+        'The controller fills your configured template for the greeting, sender introduction, business service summary, '
+        'website-research transition, contact invitation, closing thanks, and signature. '
         'Qwen receives only verified research and the selected service fit, then writes the business-specific benefit paragraph. '
         'Each section and the full sequence must pass the controller gates before it is eligible for automatic sending. There is no per-email '
         'approval step. When enabled, the background timer sends due emails within the daily cap. Any reply pauses '
@@ -71,7 +94,8 @@ def section(settings):
         '<label>Automatic campaign sending<select name="OUTREACH_AUTOSEND_ENABLED">' +
         options +
         '</select></label><button type="submit">Save email and outreach settings</button></form>'
-        '<p><a href="http://127.0.0.1:5050/prospects">Open Manistee prospects</a></p>'
+        '<p><a href="/setup">Open guided first-run setup &amp; model template wizard</a></p>'
+        '<p><a href="http://127.0.0.1:5050/prospects">Open prospects</a></p>'
         '<p><a href="http://127.0.0.1:5050/email-drafts">View Qwen controller gate results</a></p>'
         '<p><a href="http://127.0.0.1:5050/outreach/sender">Review email sends and test delivery</a></p>'
         '</details></section>'
