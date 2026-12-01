@@ -56,7 +56,6 @@ def ask_json(system: str, user: str, max_tokens: int, label: str = "",
                 "response": {"type": "string", "minLength": 2, "maxLength": 12000}},
                 "required": ["response"], "additionalProperties": False},
             max_output_tokens=min(max(int(max_tokens), 1), 2048),
-            paragraph_plan={"/response": {"count": 1, "min_words": 1, "max_words": 1800}},
         )
         raw = result.get("response", "").strip()
         parsed = json.loads(raw)
