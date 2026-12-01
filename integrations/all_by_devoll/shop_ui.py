@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import mavis_theme
 import dashboard_overview
 import job_reports
+import trade_config
 import job_calendar
 import customer_payments
 from datetime import date
@@ -110,7 +111,7 @@ def job_heading(ticket):
                '</div></div>')
 
 
-def ticket_page(ticket, con, amounts, estimate_running=False):
+def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
     n=int(ticket["id"])
     a=amounts(ticket)
     done=bool(ticket["finalized_at"])
@@ -124,8 +125,14 @@ def ticket_page(ticket, con, amounts, estimate_running=False):
         ai_event=con.execute("""SELECT event FROM events WHERE ticket_id=?
             AND event IN ('internal_ai_estimate','internal_ai_failed') ORDER BY id DESC LIMIT 1""",(n,)).fetchone()
     status=ticket["status"]
+    trade=trade_config.current_trade()
+    cust_email=ticket["customer_email"] if "customer_email" in ticket.keys() else ""
+    quote_sent=ticket["quote_sent_at"] if "quote_sent_at" in ticket.keys() else ""
+    invoice_sent=ticket["invoice_sent_at"] if "invoice_sent_at" in ticket.keys() else ""
+    reminder_sent=ticket["reminder_sent_at"] if "reminder_sent_at" in ticket.keys() else ""
     info="".join('<div><span>'+label+'</span><b>'+esc(value or "Not supplied")+'</b></div>' for label,value in
-                 (("Phone",ticket["phone"]),("Location",ticket["location"]),("Equipment",ticket["machine"]),("Reported problem",ticket["problem"])))
+                 (("Phone",ticket["phone"]),("Email",cust_email),("Location",ticket["location"]),
+                  (trade["item_short"],ticket["machine"]),("Reported problem",ticket["problem"])))
     jobinfo='<div class="jobinfo">'+info+'</div>'
     inner=[]
     if not done:
@@ -137,19 +144,25 @@ def ticket_page(ticket, con, amounts, estimate_running=False):
                           (("labor_hours","Estimated labor hours"),("labor_rate","Hourly rate ($)"),
                            ("parts_charge","Parts billed ($)"),("parts_cost","Parts purchase cost ($)"),
                            ("travel_charge","Travel ($)"),("extra_charge","Other charges ($)")))+
-                  '</div><label>Job status<select name="status">'+option+'</select></label>'
+                  '</div>'+field("customer_email","Customer email (for quotes & invoices)",cust_email,"email",placeholder="customer@example.com")+
+                  '<label>Job status<select name="status">'+option+'</select></label>'
                   '<label>Shop notes<textarea name="notes">'+esc(ticket["notes"])+'</textarea></label>'+
                   button("Save estimate")+'</form>')
+        quote_meta=('<p class="small muted">Quote last emailed: '+esc(quote_sent)+'</p>' if quote_sent else '')
+        quote_send_form=('<div class="minisection"><h3>Send quote to customer</h3>'
+                         '<form method="post" action="/ticket/'+str(n)+'/email-quote">'
+                         +field("customer_email","Send estimate to",cust_email,"email",required=True,placeholder="customer@example.com")
+                         +button("Email quote to customer","action secondary")+'</form>'+quote_meta+'</div>')
         left=('<section class="worksection"><h3>Estimate & job notes</h3>'
-              '<p class="muted">The mechanic reviews this estimate before calling the customer.</p>'
+              '<p class="muted">Review this estimate before quoting or emailing the customer.</p>'
               '<div class="price"><span>Current estimated job total</span><strong>$'+f'{a["total"]:,.2f}'+'</strong></div>'
-              +workform+'</section>')
+              +workform+quote_send_form+'</section>')
         searchurl=job_reports.google_search_link(ticket["problem"][:90] or ticket["service"][:90],ticket["machine"][:120])
+        supplier_html=''.join('<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(nm)+' ↗</a>' for nm,u in trade["suppliers"])
         right=('<section class="worksection"><h3>Parts & research</h3>'
                '<div class="links"><a href="'+esc(searchurl)+'" target="_blank" rel="noopener noreferrer">Search job prices on Google ↗</a>'
-               '<a href="https://detroitaxle.com/parts" target="_blank" rel="noopener noreferrer">Detroit Axle ↗</a>'
-               '<a href="https://www.autozonepro.com/" target="_blank" rel="noopener noreferrer">AutoZonePro ↗</a></div>'
-               '<form method="get" action="/" class="inlineform">'+field("googlepart","Search a specific part",placeholder="Starter, brakes, alternator")+
+               +supplier_html+'</div>'
+               '<form method="get" action="/" class="inlineform">'+field("googlepart","Search a specific part",placeholder=trade["part_placeholder"])+
                '<input type="hidden" name="vehicle" value="'+esc(ticket["machine"])+'">'+button("Search")+'</form>')
         if attached:
             right+='<div class="minisection"><h3>Selected parts</h3><ul class="list">'+''.join(
@@ -197,8 +210,25 @@ def ticket_page(ticket, con, amounts, estimate_running=False):
             inner.append('<section class="worksection"><h3>Finalized job</h3><p>Invoice: $'+esc(ticket["bill_total"])+'</p></section>')
         method_labels={"cash":"Cash","check":"Check","card":"Card",
                        "bank_transfer":"Bank transfer","other":"Other"}
+        inv_email_notes=[]
+        if invoice_sent:inv_email_notes.append("Invoice emailed: "+esc(invoice_sent))
+        if reminder_sent:inv_email_notes.append("Reminder emailed: "+esc(reminder_sent))
+        inv_email_meta=('<p class="small muted">'+" · ".join(inv_email_notes)+'</p>' if inv_email_notes else '')
+        email_invoice_form=(
+            '<div class="minisection"><h3>Email PDF invoice to customer</h3>'
+            '<form method="post" action="/ticket/'+str(n)+'/email-invoice">'
+            +field("customer_email","Customer email",cust_email,"email",required=True,placeholder="customer@example.com")
+            +button("Email invoice PDF to customer","action secondary")+'</form>'+inv_email_meta+'</div>'
+        )
+        reminder_form=(
+            '<form method="post" action="/ticket/'+str(n)+'/email-reminder" style="margin-top:8px">'
+            '<input type="hidden" name="customer_email" value="'+esc(cust_email)+'">'
+            +button("Send payment reminder","action secondary")+'</form>'
+            if paid_state["due"]>0 and cust_email else ''
+        )
         payment_html=('<section class="worksection"><h3>Customer invoice</h3>'
             '<p><a class="action" href="/ticket/'+str(n)+'/invoice.pdf" target="_blank" rel="noopener">View / print PDF invoice</a></p>'
+            +email_invoice_form+reminder_form+
             '<div class="jobinfo">'
             '<div><span>Invoice total</span><b>$'+format(paid_state["invoice"],",.2f")+'</b></div>'
             '<div><span>Payment status</span><b>'+("Paid" if paid_state["due"]==0 else "Unpaid" if paid_state["received"]==0 else "Partly paid")+'</b></div>'
@@ -239,9 +269,11 @@ def ticket_page(ticket, con, amounts, estimate_running=False):
             payment_html+='</ul></details>'
         payment_html+='</section>'
         inner.append(payment_html)
+    banner=('<p class="pill done" style="display:block;margin-bottom:12px">'+esc(notice)+'</p>' if notice else '')
     return page_shell(
         '<section class="panel"><div class="panelhead"><h2>Job details</h2>'
         '<a href="/#jobs" class="action secondary">Back to jobs</a></div>'
+        +banner+
         '<article class="ticket" id="ticket-'+str(n)+'">'+job_heading(ticket)+
         '<div class="jobbody">'+jobinfo+''.join(inner)+'</div></article></section>'
     )
@@ -299,18 +331,21 @@ def render(rows, catalog, con, amounts, calendar_month="", edit_appointment="", 
         f'<article class="ticket" id="ticket-{ticket["id"]}"><a href="/ticket/{ticket["id"]}">'+
         job_heading(ticket)+'</a></article>' for ticket in rows
     ) or '<div class="empty">No jobs on this page.</div>'
-    newfields=''.join(field(k,t,required=k in ("customer","problem"),placeholder=p) for k,t,p in (
+    trade=trade_config.current_trade()
+    newfields=''.join(field(k,t,kind=("email" if k=="customer_email" else "text"),required=k in ("customer","problem"),placeholder=p) for k,t,p in (
         ("customer","Customer","Name"),("phone","Phone","Callback number"),
-        ("location","Location","City or township"),("service","Service","Repair, scrap, removal"),
-        ("machine","Vehicle or equipment","Year / make / model"),
-        ("mobility","Where is it?","At shop, mobile, roadside"),
+        ("customer_email","Customer email (optional)","customer@example.com"),
+        ("location","Location","City or township"),("service","Service",trade["service_placeholder"]),
+        ("machine",trade["item_label"],trade["item_placeholder"]),
+        ("mobility","Where is it?",trade["mobility_placeholder"]),
         ("problem","Customer's request","Brief job description")))
     catalogue=''.join('<li><b>'+esc(p["supplier"])+' · '+esc(p["sku"])+'</b> — '+esc(p["description"])+' · $'+esc(p["unit_cost"])+'</li>' for p in catalog)
     content=overview+'<div class="dashboard-jobdesk"><div class="cards">'+stats+'</div>'
     content+='<section class="panel" id="jobs"><div class="panelhead"><h2>Service jobs</h2></div>'+items+job_navigation+'</section>'
     content+='<section class="panel" id="new"><div class="panelhead"><h2>New service request</h2><span class="muted small">Phone calls and walk-ins</span></div><form method="post" action="/ticket/new"><div class="fields">'+newfields+'</div><div class="footactions">'+button("Create job")+'</div></form></section>'
     content+='<section class="panel" id="catalogue"><div class="panelhead"><h2>Parts catalogue</h2><span class="muted small">Supplier reference and price lookup</span></div>'
-    content+='<div class="links"><a href="https://detroitaxle.com/parts" target="_blank" rel="noopener noreferrer">Detroit Axle catalogue ↗</a><a href="https://www.autozonepro.com/" target="_blank" rel="noopener noreferrer">AutoZonePro ↗</a></div>'
+    dash_suppliers=''.join('<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(nm)+' catalogue ↗</a>' for nm,u in trade["suppliers"])
+    content+='<div class="links">'+dash_suppliers+'</div>'
     content+='<form method="get" action="/" class="inlineform">'+field("partq","Search catalogue",placeholder="Part number or description")+button("Search parts")+'</form>'
     content+='<ul class="catalog list">'+(catalogue or '<li>No supplier parts loaded. You can still search market prices within any job.</li>')+'</ul>'
     content+='<details class="inner"><summary>Import supplier prices (CSV)</summary><form method="post" action="/parts/import"><label>Paste catalogue CSV<textarea name="catalog"></textarea></label>'+button("Import prices")+'</form></details>'

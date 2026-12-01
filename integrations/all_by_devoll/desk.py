@@ -38,7 +38,10 @@ import job_reports
 import job_calendar
 import shop_ui
 import office_settings
+import backup_manager
+import customer_comms
 import setup_wizard
+import trade_config
 import customer_payments
 import bank_ledger
 import bank_ui
@@ -114,7 +117,8 @@ ALIASES = {
     "vehicle / machine / equipment":"machine", "machine":"machine",
     "what needs to be done?":"problem", "problem":"problem",
     "problem description":"problem", "mobility":"mobility",
-    "where is the job?":"mobility"
+    "where is the job?":"mobility",
+    "email":"customer_email","customer email":"customer_email","email address":"customer_email"
 }
 def utc():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -133,6 +137,10 @@ def init():
         con.executescript(SCHEMA + stock.DDL + parts.DDL + job_reports.DDL + job_calendar.DDL +
                           work_orders.DDL + customer_payments.DDL)
         bank_ledger.init(con)
+        existing_cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
+        for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at"):
+            if col not in existing_cols:
+                con.execute(f"ALTER TABLE tickets ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
 
 def cash(value):
@@ -159,10 +167,13 @@ def amounts(row):
     total = labor + get("parts_charge") + get("travel_charge") + get("extra_charge")
     final = row["bill_total"]
     base = cash(final) if final not in ("", None) else total
-    parent = (base * Decimal("0.15")).quantize(CENT, rounding=ROUND_HALF_UP)
+    split = trade_config.revenue_split()
+    parent = (base * split["parent_pct"] / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
     operator = base - parent
     return dict(labor=labor, total=total, basis=base, parent=parent,
-                operator=operator, after_parts=operator-get("parts_cost"), finalized=final not in ("", None))
+                operator=operator, after_parts=operator-get("parts_cost"),
+                finalized=final not in ("", None),
+                parent_pct=split["parent_pct"], parent_name=split["parent_name"])
 
 def create_ticket(payload, source_id, raw=""):
     clean = {k:str(payload.get(k, "") or "").strip()[:4000] for k in FIELDS}
@@ -171,10 +182,13 @@ def create_ticket(payload, source_id, raw=""):
     with db() as con:
         row = con.execute("SELECT id FROM tickets WHERE source_id=?", (source_id,)).fetchone()
         if row: return row["id"], False
+        cust_email = str(payload.get("customer_email", "") or "").strip()[:254]
         cur = con.execute("""INSERT INTO tickets
-            (source_id,received_at,customer,phone,location,service,machine,mobility,problem,raw_message,labor_rate,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (source_id,now,*(clean[k] for k in FIELDS),raw[:15000],default_labor_rate,now))
+            (source_id,received_at,customer,phone,customer_email,location,service,machine,mobility,problem,raw_message,labor_rate,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (source_id,now,clean["customer"],clean["phone"],cust_email,
+             clean["location"],clean["service"],clean["machine"],clean["mobility"],clean["problem"],
+             raw[:15000],default_labor_rate,now))
         con.execute("INSERT INTO events(ticket_id,timestamp,event) VALUES(?,?,'received')",(cur.lastrowid,now))
         return cur.lastrowid,True
 
@@ -288,6 +302,10 @@ def update_ticket(ticket_id,data):
             if key in data:
                 cleaned[key]=str(hours(data[key]) if key=="labor_hours" else cash(data[key]))
         if "notes" in data:cleaned["notes"]=str(data["notes"])[:5000]
+        if "customer_email" in data:
+            em=str(data["customer_email"] or "").strip()[:254]
+            if em:customer_comms.validate_email(em)
+            cleaned["customer_email"]=em
         if not cleaned:return
         cleaned["updated_at"]=utc()
         sql="UPDATE tickets SET "+", ".join(k+"=?" for k in cleaned)+" WHERE id=?"
@@ -340,6 +358,108 @@ def bank_poller():
         except Exception as exc:
             log.warning("Bank refresh unavailable; local cashbook continues working: %s",exc)
         time.sleep(3600)
+
+
+def email_quote(ticket_id, customer_email=None, send_fn=None):
+    """Email the current job estimate to the customer and mark the ticket quoted."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+    if ticket is None:
+        raise LookupError("Ticket not found")
+    if ticket["finalized_at"]:
+        raise ValueError("Job is already finalized; send the invoice PDF instead")
+    recipient = customer_comms.validate_email(
+        customer_email if str(customer_email or "").strip() else ticket["customer_email"]
+    )
+    settlement = amounts(ticket)
+    subject, body = customer_comms.compose_quote(ticket, settlement)
+    sender = send_fn or customer_comms.send_customer_email
+    sender(recipient, subject, body)
+    now = utc()
+    new_status = "quoted" if ticket["status"] in ("new", "estimating") else ticket["status"]
+    with closing(db()) as con, con:
+        con.execute(
+            "UPDATE tickets SET customer_email=?, quote_sent_at=?, status=?, updated_at=? WHERE id=?",
+            (recipient, now, new_status, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "quote_emailed", recipient),
+        )
+    return recipient
+
+
+def email_invoice(ticket_id, customer_email=None, send_fn=None):
+    """Email the finalized PDF invoice to the customer."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+        if ticket is None:
+            raise LookupError("Ticket not found")
+        if not ticket["finalized_at"]:
+            raise ValueError("Finish the job first before emailing the invoice PDF")
+        completed = con.execute("SELECT * FROM job_completions WHERE ticket_id=?", (ticket_id,)).fetchone()
+        balance = customer_payments.balance(con, ticket_id)
+    recipient = customer_comms.validate_email(
+        customer_email if str(customer_email or "").strip() else ticket["customer_email"]
+    )
+    pdf_path = invoice_pdf.create(ticket, completed)
+    subject, body = customer_comms.compose_invoice(ticket, completed, balance)
+    sender = send_fn or customer_comms.send_customer_email
+    sender(recipient, subject, body, attachment_path=pdf_path)
+    now = utc()
+    with closing(db()) as con, con:
+        con.execute(
+            "UPDATE tickets SET customer_email=?, invoice_sent_at=?, updated_at=? WHERE id=?",
+            (recipient, now, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "invoice_emailed", recipient),
+        )
+    return recipient
+
+
+def email_reminder(ticket_id, customer_email=None, send_fn=None):
+    """Email a friendly payment reminder with the PDF invoice attached."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+        if ticket is None:
+            raise LookupError("Ticket not found")
+        if not ticket["finalized_at"]:
+            raise ValueError("Invoice is not finalized yet")
+        completed = con.execute("SELECT * FROM job_completions WHERE ticket_id=?", (ticket_id,)).fetchone()
+        balance = customer_payments.balance(con, ticket_id)
+    if balance["due"] <= 0:
+        raise ValueError("Invoice is already paid in full")
+    recipient = customer_comms.validate_email(
+        customer_email if str(customer_email or "").strip() else ticket["customer_email"]
+    )
+    pdf_path = invoice_pdf.create(ticket, completed)
+    subject, body = customer_comms.compose_reminder(ticket, balance)
+    sender = send_fn or customer_comms.send_customer_email
+    sender(recipient, subject, body, attachment_path=pdf_path)
+    now = utc()
+    with closing(db()) as con, con:
+        con.execute(
+            "UPDATE tickets SET customer_email=?, reminder_sent_at=?, updated_at=? WHERE id=?",
+            (recipient, now, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "reminder_emailed", recipient),
+        )
+    return recipient
+
+
+def backup_poller():
+    while True:
+        try:
+            created = backup_manager.run_daily_backup_if_due(DB, invoice_pdf.ROOT)
+            if created:
+                log.info("Automatic daily backup saved to %s", created)
+        except Exception as exc:
+            log.warning("Automatic local backup skipped: %s", exc)
+        time.sleep(21600)
 
 def report_poller():
     while True:
@@ -564,7 +684,7 @@ def render_dashboard(searchparams=None):
         return shop_ui.render(rows, catalog, con, amounts, month, edit_appointment, pagination)
 
 
-def render_ticket(ticket_id):
+def render_ticket(ticket_id, notice=""):
     if not 0 < ticket_id <= 2**63 - 1:
         return None
     with closing(db()) as con:
@@ -574,7 +694,7 @@ def render_ticket(ticket_id):
             return None
         with estimate_lock:
             running = estimate_ticket == ticket_id
-        return shop_ui.ticket_page(ticket, con, amounts, running)
+        return shop_ui.ticket_page(ticket, con, amounts, running, notice=notice)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -643,10 +763,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.response_text("ready-local", typ="text/plain; charset=utf-8")
         ticket_match=re.fullmatch(r"/ticket/([0-9]{1,19})",path)
         if ticket_match:
-            page=render_ticket(int(ticket_match.group(1)))
+            notice_key=parse_qs(urlsplit(self.path).query).get("notice",[""])[0]
+            notice_map={
+                "quote-sent":"Quote emailed to the customer.",
+                "invoice-sent":"Invoice PDF emailed to the customer.",
+                "reminder-sent":"Payment reminder emailed to the customer.",
+            }
+            page=render_ticket(int(ticket_match.group(1)),notice=notice_map.get(notice_key,""))
             if page is not None:
                 return self.response_text(page)
             return self.response_text("Job not found",404,"text/plain")
+        if path=="/backup/download":
+            payload=backup_manager.build_backup_zip(DB,invoice_pdf.ROOT)
+            fname="el-grande-backup-"+datetime.now(timezone.utc).strftime("%Y%m%d")+".zip"
+            self.send_response(200)
+            self.send_header("Content-Type","application/zip")
+            self.send_header("Content-Disposition",f'attachment; filename="{fname}"')
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if path == "/work-orders":
             try:
                 with closing(db()) as con:
@@ -930,6 +1067,18 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/settings/save":
                 office_settings.save(data)
                 return self.redirect("/settings?status=saved")
+            if path=="/settings/save-trade":
+                try:
+                    office_settings.save(data)
+                except (ValueError,OSError):
+                    return self.redirect("/settings?status=trade-failed")
+                return self.redirect("/settings?status=trade-saved")
+            if path=="/backup/run":
+                try:
+                    backup_manager.write_backup(DB,invoice_pdf.ROOT)
+                except (ValueError,OSError):
+                    return self.redirect("/settings?status=backup-failed")
+                return self.redirect("/settings?status=backup-saved")
             if path=="/settings/save-outreach":
                 try:
                     office_settings.save(data)
@@ -963,7 +1112,7 @@ class Handler(BaseHTTPRequestHandler):
                 ident="manual:"+secrets.token_hex(16)
                 ident_id,_=create_ticket(data,ident)
             else:
-                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part)",path)
+                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part|email-quote|email-invoice|email-reminder)",path)
                 if not found:return self.response_text("Not found",404,"text/plain")
                 ident_id=int(found.group(1))
                 action=found.group(2)
@@ -972,9 +1121,23 @@ class Handler(BaseHTTPRequestHandler):
                 if action=="complete":finish_job(ident_id,data)
                 if action=="suggest":start_estimate(ident_id)
                 if action=="payment":record_customer_payment(ident_id,data)
-                if action=="pay-in-full":pay_invoice_in_full(ident_id)
+                if action=="pay-in-full":
+                    pay_invoice_in_full(ident_id)
+                    if data.get("next")=="/":
+                        return self.redirect("/")
                 if action=="void-payment":void_customer_payment(ident_id,data)
                 if action=="part":save_part(ident_id,data.get("supplier",""),data.get("sku",""),data.get("quantity","1"))
+                if action=="email-quote":
+                    email_quote(ident_id,data.get("customer_email"))
+                    return self.redirect(f"/ticket/{ident_id}?notice=quote-sent")
+                if action=="email-invoice":
+                    email_invoice(ident_id,data.get("customer_email"))
+                    return self.redirect(f"/ticket/{ident_id}?notice=invoice-sent")
+                if action=="email-reminder":
+                    email_reminder(ident_id,data.get("customer_email"))
+                    if data.get("next")=="/":
+                        return self.redirect("/")
+                    return self.redirect(f"/ticket/{ident_id}?notice=reminder-sent")
             return self.redirect(f"/ticket/{ident_id}")
         except (ValueError,LookupError,KeyError) as ex:
             self.response_text("Cannot complete operation: "+html.escape(str(ex)),400)
@@ -1001,6 +1164,7 @@ def main():
     threading.Thread(target=poller,daemon=True).start()
     threading.Thread(target=report_poller,daemon=True).start()
     threading.Thread(target=bank_poller,daemon=True).start()
+    threading.Thread(target=backup_poller,daemon=True).start()
     if any(os.getenv(p+"_URL") for p in ("ABD_DETROIT_AXLE","ABD_AUTOZONE","ABD_PARTS_FEED")):
         threading.Thread(target=parts_poller,daemon=True).start()
     else:log.warning("Mailbox importer disabled; configure ABD_IMAP_USER and ABD_IMAP_APP_PASSWORD")

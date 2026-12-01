@@ -4,6 +4,7 @@ import re
 import mavis_theme
 import office_settings
 import readiness
+import trade_config
 
 STARTER_TEMPLATE = {
     "OUTREACH_TEMPLATE_GREETING": "Hello {business_name} team,",
@@ -245,6 +246,17 @@ def page(settings, error="", notice="", nonce=""):
                  hint="Defaults to your sending email if left blank.", placeholder="hello@acmeservices.com")
         + _input(settings, "ABD_OWNER_REPORT_TO", "Owner summary email", "email",
                  hint="Where completed-job reports go; defaults to your sending email.", placeholder="owner@acmeservices.com")
+        + "</div><div class=\"fields\">"
+        + "<label>Trade / business type<select name=\"EL_GRANDE_TRADE_PRESET\">"
+        + "".join(
+            "<option value=\"" + html.escape(k) + "\"" + (" selected" if k == (settings.get("EL_GRANDE_TRADE_PRESET") or "auto_repair") else "") + ">" + html.escape(v["label"]) + "</option>"
+            for k, v in trade_config.TRADE_PRESETS.items()
+        )
+        + "</select><small>Sets job labels and supplier links for your trade.</small></label>"
+        + _input(settings, "EL_GRANDE_PARENT_SPLIT_PCT", "Parent revenue split % (0 = standalone)", "number",
+                 hint="Set 0 if you keep 100% with no parent-company split.", placeholder="0")
+        + _input(settings, "EL_GRANDE_PARENT_NAME", "Parent company name (optional)",
+                 hint="Only shown when split % is above 0.", placeholder="Optional")
         + "</div></section>"
         "<section><h2>2. Email account</h2>"
         "<p class=\"muted\">Connect the mailbox used for incoming desk requests and outgoing outreach.</p>"

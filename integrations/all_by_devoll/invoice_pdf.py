@@ -60,7 +60,11 @@ def render(ticket,completed,out):
     try:issued=datetime.fromisoformat(ticket["finalized_at"].replace("Z","+00:00")).strftime("%B %d, %Y")
     except ValueError:issued=clean(ticket["finalized_at"],40)
     label("ISSUED",issued)
-    if ticket["machine"]:label("VEHICLE / JOB",ticket["machine"])
+    if ticket["machine"]:
+        import trade_config
+        tc=trade_config.current_trade()
+        item_hdr="VEHICLE / JOB" if (tc["preset"]=="auto_repair" and not os.environ.get("EL_GRANDE_ITEM_LABEL","").strip()) else tc["item_label"].upper()[:22]
+        label(item_hdr,ticket["machine"])
     y-=18
     c.setStrokeColor(HexColor("#dbe6e2"));c.line(42,y,width-42,y);y-=31
     c.setFillColor(HexColor("#116a65"));c.setFont("Helvetica-Bold",11)
