@@ -1,0 +1,207 @@
+name: El Grande Cloud Email Preview (No Send)
+
+on:
+  workflow_dispatch:
+    inputs:
+      business_website:
+        description: Public website to research and draft a cold outreach email for
+        required: true
+        type: string
+      business_name:
+        description: Prospect business name (optional; defaults to website domain)
+        required: false
+        default: ""
+        type: string
+      business_category:
+        description: Prospect business type (e.g. auto repair shop, metal fabricator)
+        required: false
+        default: "local business"
+        type: string
+      your_business_name:
+        description: Your business name (sender identity for the preview)
+        required: false
+        default: "Tomey General Company"
+        type: string
+      your_name:
+        description: Your name (sender signature for the preview)
+        required: false
+        default: "Isaiz Tomey"
+        type: string
+      your_website:
+        description: Your business website (for the preview signature)
+        required: false
+        default: "tomeygeneral.com"
+        type: string
+      what_you_sell:
+        description: Optional custom offer / services summary (leave blank for default)
+        required: false
+        default: ""
+        type: string
+      pay_now_url:
+        description: Sample HTTPS Pay Now link for customer invoice preview
+        required: false
+        default: "https://buy.stripe.com/example-pay-link"
+        type: string
+      qwen_model:
+        description: Local Qwen model to run on GitHub cloud CPU
+        required: false
+        default: "qwen3:4b"
+        type: choice
+        options:
+          - "qwen3:4b"
+          - "qwen2.5:3b"
+          - "qwen2.5:1.5b"
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Hard no-send guarantee: never load or configure SMTP credentials.
+      SMTP_EMAIL: ""
+      SMTP_APP_PASSWORD: ""
+      OUTREACH_AUTOSEND_ENABLED: "0"
+      EL_GRANDE_QWEN_MODEL: ${{ inputs.qwen_model }}
+      EL_GRANDE_OLLAMA_URL: "http://127.0.0.1:11434/api/chat"
+      EL_GRANDE_CONTROLLER_URL: "http://127.0.0.1:8766"
+      OUTREACH_BUSINESS_NAME: ${{ inputs.your_business_name }}
+      OUTREACH_FROM_NAME: ${{ inputs.your_name }}
+      OUTREACH_WEBSITE: ${{ inputs.your_website }}
+      OUTREACH_WHAT_YOU_SELL: ${{ inputs.what_you_sell }}
+      EL_GRANDE_PAYMENT_URL: ${{ inputs.pay_now_url }}
+      PREVIEW_WEBSITE: ${{ inputs.business_website }}
+      PREVIEW_NAME: ${{ inputs.business_name }}
+      PREVIEW_CATEGORY: ${{ inputs.business_category }}
+
+    steps:
+      - name: Check out El Grande
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip flask httpx dnspython python-dotenv reportlab
+
+      - name: Render sample customer desk emails (Quote, Invoice, Reminder — no send)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/integrations/all_by_devoll
+        run: |
+          python3 - <<'PY'
+          import html
+          import os
+          from decimal import Decimal
+          import customer_comms
+
+          settings = {
+              "OUTREACH_BUSINESS_NAME": os.environ.get("OUTREACH_BUSINESS_NAME") or "Tomey General Company",
+              "OUTREACH_FROM_NAME": os.environ.get("OUTREACH_FROM_NAME") or "Isaiz Tomey",
+              "OUTREACH_WEBSITE": os.environ.get("OUTREACH_WEBSITE") or "tomeygeneral.com",
+              "OUTREACH_PHONE": "(555) 234-5678",
+              "OUTREACH_CONTACT_EMAIL": "office@example.com",
+              "EL_GRANDE_PAYMENT_URL": os.environ.get("EL_GRANDE_PAYMENT_URL") or "",
+          }
+          ticket = {
+              "id": 42,
+              "customer": "Alex Morgan",
+              "location": "Local service area",
+              "service": "Equipment diagnostic & repair",
+              "machine": "Primary commercial unit",
+              "problem": "Intermittent shutdown under load",
+              "notes": "Parts in stock; same-week turnaround available.",
+              "parts_charge": "160.00",
+              "travel_charge": "25.00",
+              "extra_charge": "0.00",
+          }
+          settlement = {
+              "labor": Decimal("240.00"),
+              "total": Decimal("425.00"),
+              "basis": Decimal("425.00"),
+              "parts_charge": Decimal("160.00"),
+              "travel_charge": Decimal("25.00"),
+              "extra_charge": Decimal("0.00"),
+          }
+          completed = {"work_performed": "Diagnosed relay fault, replaced contactor, and load-tested system."}
+          balance = {"invoice": Decimal("425.00"), "received": Decimal("0.00"), "due": Decimal("425.00")}
+
+          samples = [
+              ("Customer Quote Email", *customer_comms.compose_quote(ticket, settlement, settings=settings)),
+              ("Customer Invoice Email (with Pay Now link)", *customer_comms.compose_invoice(ticket, completed, balance, settings=settings)),
+              ("Customer Payment Reminder Email", *customer_comms.compose_reminder(ticket, balance, settings=settings)),
+          ]
+
+          esc = lambda v: html.escape(str(v or ""), quote=True)
+          out = [
+              "<h1>Sample Customer Desk Emails (No-Send Cloud Preview)</h1>",
+              "<p><em>Generated locally inside GitHub Actions with zero SMTP credentials — nothing was sent.</em></p>",
+          ]
+          for title, subj, body in samples:
+              out.append(f"<details open><summary><strong>{esc(title)}</strong> — {esc(subj)}</summary>")
+              out.append(f"<p><strong>Subject:</strong> {esc(subj)}</p>")
+              out.append(f"<pre>{esc(body)}</pre></details>")
+          out.append("<hr>")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(out) + "\n")
+          print("Customer desk email previews written to Summary.")
+          PY
+
+      - name: Cache Ollama model weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama
+          key: ollama-model-${{ runner.os }}-${{ inputs.qwen_model }}
+
+      - name: Install and start local Ollama with Qwen model
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          ollama pull "$EL_GRANDE_QWEN_MODEL"
+
+      - name: Start El Grande Qwen controller and run AI outreach preview (no send)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/vendor/outlead:${{ github.workspace }}/integrations/all_by_devoll
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+          echo "::add-mask::$TOKEN"
+          export EL_GRANDE_CONTROLLER_TOKEN="$TOKEN"
+          export EL_GRANDE_CONTROLLER_DB="/tmp/qwen-controller.sqlite3"
+          python3 integrations/all_by_devoll/qwen_controller_server.py > /tmp/controller.log 2>&1 &
+          CTRL_PID=$!
+          trap 'kill "$CTRL_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if python3 -c 'from controller_client import controller_health; controller_health()' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          python3 -c 'from controller_client import controller_health; print("Controller ready:", controller_health())'
+
+          python3 vendor/outlead/tools/preview_proposal.py             --website "$PREVIEW_WEBSITE"             --name "$PREVIEW_NAME"             --category "$PREVIEW_CATEGORY"
+
+      - name: Show local service logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "=== controller.log ==="
+          tail -n 60 /tmp/controller.log 2>/dev/null || true
+          echo "=== ollama.log ==="
+          tail -n 40 /tmp/ollama.log 2>/dev/null || true
