@@ -76,12 +76,22 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
             message = f"Qwen controller returned HTTP {exc.code}"
             if detail:
                 message += f": {detail}"
-            if exc.code == 422 and attempt < 2:
+            if exc.code == 422:
+                terminal_422 = any(marker in detail.casefold() for marker in
+                    ("after one constrained recovery",
+                     "exceeds the configured qwen context budget"))
+                if terminal_422 or attempt >= 2:
+                    raise ControllerUnavailable(message) from exc
                 delay = 0.5 * (2 ** attempt)
-            elif exc.code in {502, 503, 504} and attempt < len(_TRANSIENT_RETRY_DELAYS):
-                delay = _TRANSIENT_RETRY_DELAYS[attempt]
             else:
-                raise ControllerUnavailable(message) from exc
+                inference_timeout = any(marker in detail.casefold() for marker in
+                                        ("timed out", "inference budget expired"))
+                if (exc.code in {502, 503, 504}
+                        and not (exc.code == 503 and inference_timeout)
+                        and attempt < len(_TRANSIENT_RETRY_DELAYS)):
+                    delay = _TRANSIENT_RETRY_DELAYS[attempt]
+                else:
+                    raise ControllerUnavailable(message) from exc
             if time.monotonic() + delay >= step_deadline:
                 raise ControllerUnavailable(
                     message + "; advance budget exhausted, checkpoint retained") from exc

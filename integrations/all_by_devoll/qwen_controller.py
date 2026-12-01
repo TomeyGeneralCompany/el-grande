@@ -301,6 +301,10 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     active_schema = _ollama_schema(schema)
     schema_bytes = len(json.dumps(active_schema, ensure_ascii=False).encode("utf-8"))
     endpoint = _ollama_endpoint()
+    # The controller client allows 660 seconds for one persisted transition.
+    # Keep every Ollama call and lock wait in this _infer invocation inside a
+    # single 600-second budget, including the JSON-mode recovery call.
+    inference_deadline = time.monotonic() + 600
 
     def make_payload(active_system: str, output_format: Any) -> dict:
         prompt_bytes = (len(active_system.encode("utf-8")) + len(user.encode("utf-8"))
@@ -321,9 +325,19 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
             headers={"Content-Type": "application/json"}, method="POST")
         # This laptop runs one CPU-bound model. Serialize concurrent callers
         # so independent tasks cannot overlap model inference and pressure RAM.
-        with _OLLAMA_INFERENCE_LOCK:
-            with urllib.request.urlopen(request, timeout=600) as response:
+        # Lock wait and all inference/recovery requests share one budget so the
+        # server cannot outlive the client's per-transition timeout.
+        remaining = inference_deadline - time.monotonic()
+        if remaining <= 0 or not _OLLAMA_INFERENCE_LOCK.acquire(timeout=max(0.0, remaining)):
+            raise TimeoutError("shared local Qwen inference budget expired")
+        try:
+            remaining = inference_deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("shared local Qwen inference budget expired")
+            with urllib.request.urlopen(request, timeout=remaining) as response:
                 return json.load(response).get("message", {}).get("content", "")
+        finally:
+            _OLLAMA_INFERENCE_LOCK.release()
 
     try:
         message = send(make_payload(system, active_schema))
