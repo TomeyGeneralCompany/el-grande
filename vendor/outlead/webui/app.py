@@ -71,32 +71,13 @@ def index():
     return send_file(HERE / "index.html")
 
 
-# The Outreach dashboard is a React SPA (frontend/, built with Vite into
-# webui/dist with base=/outreach/). All four page routes serve the same
-# index.html — React Router picks the page client-side. Until a build
-# exists, fall back to the legacy board so /outreach never 404s.
-_DIST = HERE / "dist"
-
-
 @app.route("/outreach")
 @app.route("/outreach/campaigns")
 @app.route("/outreach/sender")
 @app.route("/outreach/sequences")
-def outreach_spa():
-    index = _DIST / "index.html"
-    if index.exists():
-        return send_file(index)
-    return send_file(HERE / "outreach-legacy.html")
-
-
-@app.route("/outreach/assets/<path:filename>")
-def outreach_assets(filename):
-    return send_file(_DIST / "assets" / filename)
-
-
 @app.route("/outreach/legacy")
-def outreach_legacy_page():
-    return send_file(HERE / "outreach-legacy.html")   # the old board UI
+def outreach_page():
+    return send_file(HERE / "outreach-legacy.html")
 
 
 @app.route("/terminal")

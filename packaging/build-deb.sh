@@ -21,8 +21,7 @@ cp -a packaging/el-grande-*.service "$PKG/usr/lib/systemd/user/"
 cp -a packaging/el-grande-*.timer "$PKG/usr/lib/systemd/user/"
 tar -C vendor/outlead --exclude='__pycache__' --exclude='*.pyc' \
     --exclude='.env' --exclude='leads.db' --exclude='logs' \
-    --exclude='exports' --exclude='profile' --exclude='tests' \
-    --exclude='frontend/node_modules' -cf - . | \
+    --exclude='exports' --exclude='profile' --exclude='tests' -cf - . | \
     tar -C "$PKG/opt/el-grande/outreach" -xf -
 if [[ -f packaging/private/manistee-county-prospects.csv ]]; then
     install -D -m 0644 packaging/private/manistee-county-prospects.csv \
