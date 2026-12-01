@@ -207,7 +207,7 @@ def save(payload):
             import trade_config
             v=trade_config.validate_payment_url(v)
         if key in TEMPLATE_TEXT_KEYS:
-            sep="; " if key=="EL_GRANDE_SUPPLIER_LINKS" else " "
+            sep="; " if key=="EL_GRANDE_SUPPLIER_LINKS" else (" || " if key=="OUTREACH_TEMPLATE_INVITATION" else " ")
             v=re.sub(r"\s*[\r\n]+\s*",sep,v).strip()
             if any(c in v for c in ("'","\"","\\","%")):
                 raise ValueError("Template text cannot contain quotes, backslashes, or percent signs")

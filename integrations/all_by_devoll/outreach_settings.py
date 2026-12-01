@@ -76,12 +76,12 @@ def section(settings):
                   "Optional tone or style guidance for the personalized benefit paragraph.") +
         '<h3>Email template for the model</h3>' +
         _field(settings, "OUTREACH_TEMPLATE_GREETING", "Greeting line", "text",
-               "Placeholders: {business_name} or {prospect_name}") +
+               "Placeholders: {sender}, {company}, {business_name}, {prospect_name}") +
         _textarea(settings, "OUTREACH_TEMPLATE_INTRO", "Business introduction paragraph",
-                  "Placeholders: {sender}, {title}, {business_name}, {services}") +
+                  "Placeholders: {sender}, {title}, {company}, {tagline}, {location}, {services}") +
         _textarea(settings, "OUTREACH_TEMPLATE_RESEARCH_INTRO", "Transition before Qwen paragraph") +
         _textarea(settings, "OUTREACH_TEMPLATE_INVITATION", "Contact invitation paragraph",
-                  "Placeholders: {email}, {phone}, {website}") +
+                  "Placeholders: {phone}, {email}, {website} (use || or new lines to stack contact info)") +
         _field(settings, "OUTREACH_TEMPLATE_CLOSING", "Closing line") +
         _field(settings, "OUTREACH_TEMPLATE_SUBJECTS", "3-step subject lines (separated by |)",
                "text", "Initial email | first follow-up | final follow-up") +

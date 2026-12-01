@@ -32,6 +32,26 @@ on:
         required: false
         default: "tomeygeneral.com"
         type: string
+      your_title:
+        description: Your title (signature line)
+        required: false
+        default: "Owner"
+        type: string
+      your_tagline:
+        description: Short description of your business (e.g. mobile repair and property services company)
+        required: false
+        default: "local service and repair company"
+        type: string
+      your_location:
+        description: City / region your business is based in
+        required: false
+        default: "Manistee County, Michigan"
+        type: string
+      your_phone:
+        description: Business phone number shown in contact block
+        required: false
+        default: "(555) 234-5678"
+        type: string
       your_contact_email:
         description: Public contact email shown in signature (display only; never sends)
         required: false
@@ -76,8 +96,16 @@ jobs:
       OUTREACH_FROM_NAME: ${{ inputs.your_name }}
       OUTREACH_WEBSITE: ${{ inputs.your_website }}
       OUTREACH_CONTACT_EMAIL: ${{ inputs.your_contact_email }}
-      OUTREACH_TITLE: "Owner"
+      OUTREACH_TITLE: ${{ inputs.your_title }}
+      OUTREACH_TAGLINE: ${{ inputs.your_tagline }}
+      OUTREACH_LOCATION: ${{ inputs.your_location }}
+      OUTREACH_PHONE: ${{ inputs.your_phone }}
       OUTREACH_WHAT_YOU_SELL: ${{ inputs.what_you_sell }}
+      OUTREACH_TEMPLATE_GREETING: "Hi, this is {sender} with {company}."
+      OUTREACH_TEMPLATE_INTRO: "We are a {tagline} based in {location}, and we provide {services}."
+      OUTREACH_TEMPLATE_RESEARCH_INTRO: "After looking at your website, we believe you would benefit from:"
+      OUTREACH_TEMPLATE_INVITATION: "If you would like to reach out to us for a quote, feel free to contact us in whichever way you deem most convenient: || {phone} || {email} || {website}"
+      OUTREACH_TEMPLATE_CLOSING: "Thank you for taking your time to read our message, and we look forward to hearing from you. Have a blessed day."
       EL_GRANDE_PAYMENT_URL: ${{ inputs.pay_now_url }}
       PREVIEW_WEBSITE: ${{ inputs.business_website }}
       PREVIEW_NAME: ${{ inputs.business_name }}
