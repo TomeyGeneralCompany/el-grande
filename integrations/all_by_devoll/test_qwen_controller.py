@@ -102,7 +102,7 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaisesRegex(controller.ControllerError, "evidence gate"):
                 controller.QwenController().run(request)
         state = controller.QwenController().status(request.task_id)
-        self.assertEqual(state["stage"], "WRITE")
+        self.assertEqual(state["stage"], "BLOCKED")
         self.assertEqual(state["unit_cursor"], 0)
 
     def test_paragraph_gate_rejects_multiple_paragraphs_in_one_unit(self):
