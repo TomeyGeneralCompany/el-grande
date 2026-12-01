@@ -136,13 +136,15 @@ def complete_json(*, service: str, operation: str, system_prompt: str,
             if not isinstance(result, dict):
                 raise ControllerUnavailable("Controller completed without a result")
             return result
-        if stage not in {"READ", "WRITE"}:
+        if stage not in {"READ", "WRITE", "REVIEW"}:
             raise ControllerUnavailable(
                 f"Controller returned invalid stage {stage!r}; checkpoint retained")
         if stage == "READ":
             progress = f"read {state.get('read_cursor', 0)}/{state.get('read_total', '?')}"
-        else:
+        elif stage == "WRITE":
             progress = f"write {state.get('unit_cursor', 0)}/{state.get('unit_total', '?')}"
+        else:
+            progress = f"review {state.get('unit_cursor', 0)}/{state.get('unit_total', '?')}"
         print(f"Qwen controller checkpoint: {stage} {progress}", flush=True)
         if time.monotonic() >= deadline:
             raise ControllerUnavailable(
