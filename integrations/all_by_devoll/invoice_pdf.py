@@ -23,16 +23,25 @@ def render(ticket,completed,out):
             total!=Decimal(str(completed["actual_invoice"]))):
         raise ValueError("Customer invoice does not agree with final bill")
     c=canvas.Canvas(str(out),pagesize=letter,pageCompression=1,invariant=1)
-    c.setTitle("All by Devoll invoice ABD-%06d"%ticket["id"])
-    c.setAuthor("All by Devoll")
+    business=clean(os.environ.get("OUTREACH_BUSINESS_NAME","").strip() or "All by Devoll",60)
+    tagline=clean(os.environ.get("OUTREACH_TAGLINE","").strip(),60)
+    location=clean(os.environ.get("OUTREACH_LOCATION","").strip(),60)
+    if tagline or location:
+        subtitle="  |  ".join(part for part in (tagline,location) if part)
+    elif business.lower() in ("all by devoll","all by devall"):
+        subtitle="Mobile repair and service  |  Manistee, Michigan"
+    else:
+        subtitle=clean(os.environ.get("OUTREACH_WEBSITE","").strip() or "Customer Invoice",70)
+    c.setTitle(f"{business} invoice ABD-%06d"%ticket["id"])
+    c.setAuthor(business)
     width,height=letter
     c.setFillColor(HexColor("#123f3e"))
     c.rect(0,height-132,width,132,fill=1,stroke=0)
     c.setFillColor(HexColor("#ffffff"))
     c.setFont("Helvetica-Bold",23)
-    c.drawString(42,height-63,"ALL BY DEVOLL")
+    c.drawString(42,height-63,business.upper())
     c.setFont("Helvetica",10)
-    c.drawString(43,height-84,"Mobile repair and service  |  Manistee, Michigan")
+    c.drawString(43,height-84,subtitle)
     c.setFont("Helvetica-Bold",12)
     c.drawRightString(width-42,height-63,"INVOICE")
     c.setFont("Helvetica",10)

@@ -313,6 +313,77 @@ def record_directory_lead(conn, item: dict, source: str, now: str,
     ).fetchone()[0] == 1
 
 
+
+def import_prospects_csv(conn, csv_text: str, source_label: str = "CSV import",
+                         now: str = "") -> dict:
+    """Import operator-supplied prospect rows from CSV text into local SQLite."""
+    import csv
+    import hashlib
+    import io
+    from datetime import datetime, timezone
+
+    if not now:
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
+    if not reader.fieldnames:
+        raise ValueError("CSV must include a header row (e.g. name, website, email, phone, category, address).")
+
+    def pick(row: dict, *keys: str) -> str:
+        lowered = {str(k or "").strip().lower().replace(" ", "_"): str(v or "").strip()
+                   for k, v in row.items()}
+        for k in keys:
+            if lowered.get(k):
+                return lowered[k]
+        return ""
+
+    inserted = updated = skipped = 0
+    for idx, raw_row in enumerate(reader):
+        if idx >= 2000:
+            break
+        name = pick(raw_row, "name", "business_name", "business", "company")[:180]
+        if not name:
+            skipped += 1
+            continue
+        website = pick(raw_row, "website", "url", "site")[:300]
+        if website and not website.lower().startswith(("http://", "https://")):
+            website = "https://" + website
+        email = pick(raw_row, "email", "public_email", "contact_email")[:254]
+        phone = pick(raw_row, "phone", "phone_number", "tel")[:40]
+        category = pick(raw_row, "category", "type", "industry")[:120] or "Local business"
+        address = pick(raw_row, "address", "city", "location", "area")[:240]
+        notes = pick(raw_row, "notes", "fit_reason", "work_to_pitch", "description")[:500]
+        sig = "|".join((name.lower(), website.lower(), email.lower()))
+        place_key = "csv-import:" + hashlib.sha256(sig.encode("utf-8")).hexdigest()[:20]
+        existing = conn.execute("SELECT 1 FROM leads WHERE place_key=?", (place_key,)).fetchone()
+        if existing:
+            conn.execute(
+                """UPDATE leads SET
+                     category=COALESCE(NULLIF(?,''), category),
+                     address=COALESCE(NULLIF(?,''), address),
+                     phone=COALESCE(NULLIF(?,''), phone),
+                     website=COALESCE(NULLIF(?,''), website),
+                     email=COALESCE(NULLIF(?,''), email),
+                     fit_reason=COALESCE(NULLIF(?,''), fit_reason),
+                     discovery_source=?, location_verified=1, last_seen=?
+                   WHERE place_key=?""",
+                (category, address, phone, website, email, notes, source_label, now, place_key),
+            )
+            updated += 1
+        else:
+            conn.execute(
+                """INSERT INTO leads
+                   (place_key,name,category,address,phone,website,email,email_status,
+                    maps_url,query,vertical,fit_reason,status,first_seen,last_seen,
+                    discovery_source,location_verified)
+                   VALUES (?,?,?,?,?,?,?,'unknown','',?, 'local',?,'extracted',?,?,?,1)""",
+                (place_key, name, category, address, phone, website, email,
+                 source_label, notes, now, now, source_label),
+            )
+            inserted += 1
+    conn.commit()
+    return {"inserted": inserted, "updated": updated, "skipped": skipped}
+
+
 def set_manual_email_status(conn, place_key: str, status: str, now: str) -> None:
     """Save the syntax-and-MX result for a user-supplied email address."""
     conn.execute(

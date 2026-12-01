@@ -79,14 +79,35 @@ def _build_message(from_email: str, to_email: str, subject: str, body: str,
     return msg
 
 
-def _all_by_devoll_logo() -> Path | None:
-    """Locate the bundled brand mark in either source or installed layout."""
+def _bundled_devoll_logo() -> Path | None:
+    """Locate the bundled default brand mark in either source or installed layout."""
     here = Path(__file__).resolve()
     for parent in here.parents:
         candidate = parent / "integrations" / "all_by_devoll" / "brand" / "devoll.png"
         if candidate.is_file():
             return candidate
     return None
+
+
+def _resolve_logo() -> Path | None:
+    """Return the active PNG logo: custom upload/path first, bundled default only for default shop."""
+    configured = str(os.environ.get("OUTREACH_LOGO_PATH") or "").strip()
+    if configured:
+        candidate = Path(configured)
+        if candidate.is_file():
+            return candidate
+    uploaded = Path.home() / ".local" / "share" / "el-grande" / "brand" / "logo.png"
+    if uploaded.is_file():
+        return uploaded
+    biz = str(OUTREACH_IDENTITY.get("business_name") or "").strip().lower()
+    if biz in ("", "all by devoll", "all by devall"):
+        return _bundled_devoll_logo()
+    return None
+
+
+def _all_by_devoll_logo() -> Path | None:
+    """Backwards-compatible alias for _resolve_logo()."""
+    return _resolve_logo()
 
 
 def send_email(to_email: str, subject: str, body: str, *, dry_run: bool,

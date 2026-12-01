@@ -59,6 +59,8 @@ def section(settings):
         _field(settings, "OUTREACH_FROM_NAME", "Your name") +
         _field(settings, "OUTREACH_TITLE", "Your title") +
         _field(settings, "OUTREACH_BUSINESS_NAME", "Business name") +
+        _field(settings, "OUTREACH_TAGLINE", "Business tagline (invoices)") +
+        _field(settings, "OUTREACH_LOCATION", "Service area / city") +
         _field(settings, "OUTREACH_PHONE", "Business phone number (optional)", "tel",
                "Included in the contact block when provided; email and website work without it.") +
         _field(settings, "OUTREACH_CONTACT_EMAIL", "Public business email", "email",
@@ -98,5 +100,14 @@ def section(settings):
         '<p><a href="http://127.0.0.1:5050/prospects">Open prospects</a></p>'
         '<p><a href="http://127.0.0.1:5050/email-drafts">View Qwen controller gate results</a></p>'
         '<p><a href="http://127.0.0.1:5050/outreach/sender">Review email sends and test delivery</a></p>'
-        '</details></section>'
+        '</details>'
+        '<h3>Business logo (PNG)</h3>'
+        '<p class="hint">Upload a PNG logo (max 512 KB) for your outgoing HTML emails. Leave empty to send clean text-only signatures.</p>'
+        '<form method="post" action="/brand/upload-logo?next=/settings" enctype="multipart/form-data">'
+        '<input type="file" name="logo" accept="image/png" required>'
+        '<button type="submit">Upload PNG logo</button></form>'
+        '<form method="post" action="/brand/remove-logo">'
+        '<input type="hidden" name="next" value="/settings">'
+        '<button type="submit">Remove custom logo</button></form>'
+        '</section>'
     )

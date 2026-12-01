@@ -247,6 +247,14 @@ def ticket_page(ticket, con, amounts, estimate_running=False):
     )
 
 
+def _has_custom_logo():
+    try:
+        import office_settings
+        return office_settings.custom_logo_path() is not None
+    except Exception:
+        return False
+
+
 def page_shell(content):
     html_top='''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -254,7 +262,7 @@ def page_shell(content):
 <style>'''+CSS+'''</style></head><body><div class="dashboard-layout">
 <aside class="sidebar">
 <a href="/#dashboard" class="sidebar-brand" aria-label="Tomey General Company LLC">
-<img src="/brand/tomey.png" alt="Tomey General Company LLC logo"></a>
+'''+('<img src="/brand/custom-logo.png" alt="Business logo">' if _has_custom_logo() else '<img src="/brand/tomey.png" alt="Tomey General Company LLC logo">')+'''</a>
 <div class="sidebar-links">
 <a href="/#dashboard">⌂ &nbsp;Dashboard</a>
 <a href="/#jobs">⚒ &nbsp;Jobs</a>
@@ -268,6 +276,7 @@ def page_shell(content):
 <a href="/bank#cash-count">▣ &nbsp;Safe Count</a>
 <a href="http://127.0.0.1:5050/prospects">◎ &nbsp;Prospects &amp; Outreach</a>
 <a href="/payments.csv">▥ &nbsp;Reports</a>
+<a href="/setup">✦ &nbsp;Setup Wizard</a>
 <a href="/settings">⚙ &nbsp;Settings</a>
 </div>
 <div class="sidebar-bottom"><strong>● System status</strong><div>El Grande v0.18.11</div>

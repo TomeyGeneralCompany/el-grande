@@ -202,5 +202,169 @@ class SetupWizardTests(unittest.TestCase):
             self.assertEqual(vals["OUTREACH_BUSINESS_NAME"], "Existing Shop")
 
 
+
+    def test_readiness_checklist_live_and_offline(self):
+        import readiness
+        items = readiness.check({
+            "OUTREACH_BUSINESS_NAME": "North Star Plumbing",
+            "OUTREACH_FROM_NAME": "Jordan Lee",
+            "OUTREACH_WEBSITE": "northstarplumbing.test",
+            "SMTP_EMAIL": "hello@northstarplumbing.test",
+            "SMTP_APP_PASSWORD": "secret",
+            "OUTREACH_AUTOSEND_ENABLED": "0",
+        }, live=False)
+        by_key = {item["key"]: item for item in items}
+        self.assertTrue(by_key["identity"]["ok"])
+        self.assertTrue(by_key["email"]["ok"])
+        self.assertTrue(by_key["autosend"]["ok"])
+
+        with patch.object(readiness, "_probe_json", return_value=(200, {"ok": True, "model": "qwen3:4b"})):
+            live_items = readiness.check({}, live=True)
+            qwen = next(i for i in live_items if i["key"] == "qwen")
+            self.assertTrue(qwen["ok"])
+            self.assertIn("qwen3:4b", qwen["detail"])
+
+        with patch.object(readiness, "_probe_json", side_effect=OSError("connection refused")):
+            off_items = readiness.check({}, live=True)
+            qwen = next(i for i in off_items if i["key"] == "qwen")
+            self.assertFalse(qwen["ok"])
+            self.assertIn("ollama pull", qwen["detail"])
+
+    def test_setup_live_preview_csp_nonce_and_email_connection_test(self):
+        self.env_file.write_text("EL_GRANDE_SETUP_COMPLETE=0\n")
+        with desk.ThreadingHTTPServer(("127.0.0.1", 0), desk.Handler) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            port = server.server_port
+            try:
+                status, headers, body = self._request(port, "GET", "/setup")
+                self.assertEqual(status, 200)
+                self.assertIn("id=\"live-email-preview\"", body)
+                self.assertIn("id=\"readiness-checklist\"", body)
+                self.assertIn("script-src 'nonce-", headers.get("Content-Security-Policy", ""))
+
+                # Test email connection (mocked success)
+                with patch.object(office_settings, "test_email_connection", return_value="Verified SMTP and IMAP login."):
+                    status, _, ok_body = self._request(port, "POST", "/setup/test-email", {
+                        "OUTREACH_BUSINESS_NAME": "North Star Plumbing",
+                        "SMTP_EMAIL": "hello@northstarplumbing.test",
+                        "SMTP_APP_PASSWORD": "never-echo-password",
+                    })
+                self.assertEqual(status, 200)
+                self.assertIn("Verified SMTP and IMAP login.", ok_body)
+                self.assertIn("North Star Plumbing", ok_body)
+                self.assertNotIn("never-echo-password", ok_body)
+
+                # Test email connection (mocked failure never echoes password)
+                with patch.object(office_settings, "test_email_connection", side_effect=ValueError("Invalid credentials")):
+                    status, _, fail_body = self._request(port, "POST", "/setup/test-email", {
+                        "SMTP_EMAIL": "hello@northstarplumbing.test",
+                        "SMTP_APP_PASSWORD": "never-echo-password",
+                    })
+                self.assertEqual(status, 400)
+                self.assertIn("Invalid credentials", fail_body)
+                self.assertNotIn("never-echo-password", fail_body)
+            finally:
+                server.shutdown()
+                worker.join(timeout=5)
+
+    def test_custom_logo_upload_serve_and_remove(self):
+        brand_dir = self.base / "brand"
+        fake_png = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 64)
+        with patch.object(office_settings, "BRAND_DIR", brand_dir):
+            with desk.ThreadingHTTPServer(("127.0.0.1", 0), desk.Handler) as server:
+                worker = Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                port = server.server_port
+                try:
+                    # Reject non-PNG upload
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    conn.request("POST", "/brand/upload-logo?next=/setup", body=b"not-a-png", headers={
+                        "Origin": f"http://127.0.0.1:{port}",
+                        "Content-Type": "image/png",
+                    })
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 303)
+                    self.assertEqual(resp.getheader("Location"), "/setup?status=logo-failed")
+                    conn.close()
+
+                    # Accept valid PNG upload
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    conn.request("POST", "/brand/upload-logo?next=/setup", body=fake_png, headers={
+                        "Origin": f"http://127.0.0.1:{port}",
+                        "Content-Type": "image/png",
+                    })
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 303)
+                    self.assertEqual(resp.getheader("Location"), "/setup?status=logo-saved")
+                    conn.close()
+
+                    saved_logo = brand_dir / "logo.png"
+                    self.assertTrue(saved_logo.is_file())
+                    self.assertEqual(stat.S_IMODE(saved_logo.stat().st_mode), 0o600)
+
+                    # Served at /brand/custom-logo.png
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    conn.request("GET", "/brand/custom-logo.png")
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), fake_png)
+                    conn.close()
+
+                    # Remove logo
+                    status, headers, _ = self._request(port, "POST", "/brand/remove-logo", {"next": "/setup"})
+                    self.assertEqual(status, 303)
+                    self.assertEqual(headers.get("Location"), "/setup?status=logo-removed")
+                    self.assertFalse(saved_logo.exists())
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=5)
+
+    def test_custom_business_invoice_header_and_diagnostic_prompt(self):
+        # Verify invoice PDF uses configured business name/tagline/location
+        drawn = []
+        class CaptureCanvas:
+            def __init__(self, path, *a, **k): self._path = path
+            def drawString(self, x, y, text): drawn.append(str(text))
+            def drawRightString(self, x, y, text): drawn.append(str(text))
+            def __getattr__(self, _): return lambda *a, **k: None
+            def save(self): Path(self._path).write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+        ticket = {
+            "id": 7, "finalized_at": "2026-12-01T12:00:00Z", "bill_total": "250.00",
+            "customer": "Jane Doe", "phone": "555-1234", "location": "Grand Rapids",
+            "machine": "Boiler", "service": "Valve repair", "problem": "Leak", "notes": "Fixed",
+        }
+        with (
+            patch.dict(os.environ, {
+                "OUTREACH_BUSINESS_NAME": "North Star Plumbing",
+                "OUTREACH_TAGLINE": "Commercial plumbing",
+                "OUTREACH_LOCATION": "Grand Rapids, MI",
+            }),
+            patch.object(invoice_pdf.canvas, "Canvas", CaptureCanvas),
+        ):
+            invoice_pdf.render(ticket, None, self.base / "custom.pdf")
+        self.assertIn("NORTH STAR PLUMBING", drawn)
+        self.assertIn("Commercial plumbing  |  Grand Rapids, MI", drawn)
+        self.assertNotIn("ALL BY DEVOLL", drawn)
+
+        # Verify desk.suggest uses configured business instead of mobile mechanic
+        self.env_file.write_text(
+            "OUTREACH_BUSINESS_NAME=North Star Plumbing\n"
+            "OUTREACH_WHAT_YOU_SELL=Commercial plumbing and drain repair\n"
+        )
+        tid, _ = desk.create_ticket({"customer": "Oak Bistro", "service": "Drain clearing"}, "test")
+        captured = {}
+        def fake_complete(**kwargs):
+            captured.update(kwargs)
+            return {"labor_hours_min": 1, "labor_hours_max": 2,
+                    "diagnostic_steps": ["Inspect trap"], "parts_to_check": ["Gasket"],
+                    "uncertainties": ["Access"]}
+        with patch.object(desk.controller_client, "complete_json", side_effect=fake_complete):
+            desk.suggest(tid)
+        self.assertIn("North Star Plumbing", captured["system_prompt"])
+        self.assertNotIn("mobile mechanic", captured["system_prompt"])
+
+
 if __name__ == "__main__":
     unittest.main()

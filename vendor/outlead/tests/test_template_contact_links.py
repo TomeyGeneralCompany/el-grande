@@ -51,5 +51,37 @@ class TemplateContactLinkTests(unittest.TestCase):
         self.assertIn('href="https://allbydevoll.test"', text)
 
 
+
+    def test_custom_business_without_logo_omits_default_brand_image(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            with (
+                patch.dict(templates.OUTREACH_IDENTITY, {"business_name": "North Star Plumbing"}),
+                patch.dict(os.environ, {"OUTREACH_LOGO_PATH": ""}, clear=False),
+                patch("pathlib.Path.home", return_value=fake_home),
+            ):
+                html = templates._render_html("Hello Oak Street Bistro team,", "Body.", "")
+                self.assertNotIn("all-by-devoll-logo", html)
+                msg = _build_message("sender@example.test", "lead@example.test", "hi", "text", html)
+                images = [part for part in msg.walk() if part.get_content_maintype() == "image"]
+                self.assertEqual(images, [])
+
+            # When a custom PNG logo is configured, embed it with the custom business alt text.
+            custom_logo = fake_home / "custom.png"
+            custom_logo.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            with (
+                patch.dict(templates.OUTREACH_IDENTITY, {"business_name": "North Star Plumbing"}),
+                patch.dict(os.environ, {"OUTREACH_LOGO_PATH": str(custom_logo)}, clear=False),
+                patch("pathlib.Path.home", return_value=fake_home),
+            ):
+                html = templates._render_html("Hello Oak Street Bistro team,", "Body.", "")
+                self.assertIn('alt="North Star Plumbing logo"', html)
+                msg = _build_message("sender@example.test", "lead@example.test", "hi", "text", html)
+                images = [part for part in msg.walk() if part.get_content_maintype() == "image"]
+                self.assertEqual(len(images), 1)
+                self.assertEqual(images[0].get_payload(decode=True), custom_logo.read_bytes())
+
 if __name__ == "__main__":
     unittest.main()
