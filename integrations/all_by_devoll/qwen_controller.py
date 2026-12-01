@@ -38,6 +38,7 @@ NUM_THREADS = max(1, int(os.getenv("EL_GRANDE_QWEN_NUM_THREADS", "4")))
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "outlead"}
+_WORD_RE = re.compile(r"[A-Za-z0-9']+")
 _OLLAMA_INFERENCE_LOCK = threading.Lock()
 
 
@@ -528,6 +529,11 @@ def _fact_terms(text: str) -> set[str]:
     return {term for term in re.findall(r"[\w'-]{3,}", text.casefold())}
 
 
+def _word_count(text: str) -> int:
+    """Use the same tokenization as the outreach paragraph gate."""
+    return len(_WORD_RE.findall(text))
+
+
 def _select_facts(notes: list[Any], query: str, byte_limit: int) -> list[dict]:
     terms = _fact_terms(query)
     candidates = []
@@ -734,7 +740,7 @@ class QwenController:
                         paragraphs = re.split(r"\n\s*\n", value.strip()) if isinstance(value, str) else []
                         if len(paragraphs) != len(planned_units):
                             reject_final_review("Final review found an incomplete paragraph sequence")
-                        if any(not unit["min_words"] <= len(paragraph.split()) <= unit["max_words"]
+                        if any(not unit["min_words"] <= _word_count(paragraph) <= unit["max_words"]
                                for paragraph, unit in zip(paragraphs, planned_units)):
                             reject_final_review("Final review found a paragraph outside its word bounds")
                     final_digest = hashlib.sha256(json.dumps(
@@ -770,7 +776,7 @@ class QwenController:
                     review_error = "review requires paragraph text"
                 elif "paragraph" in unit and len(re.split(r"\n\s*\n", value.strip())) != 1:
                     review_error = "review rejected multiple paragraphs in one paragraph unit"
-                elif "paragraph" in unit and not unit["min_words"] <= len(value.split()) <= unit["max_words"]:
+                elif "paragraph" in unit and not unit["min_words"] <= _word_count(value) <= unit["max_words"]:
                     review_error = "review rejected paragraph word count outside the requested bounds"
                 else:
                     review_error = ""

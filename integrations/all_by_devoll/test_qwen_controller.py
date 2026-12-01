@@ -92,6 +92,31 @@ class ControllerTests(unittest.TestCase):
                 (request.task_id,)).fetchall()
         self.assertEqual([row["event"] for row in events], ["controller_accepted"])
 
+    def test_paragraph_review_uses_same_hyphenated_word_count_as_writer(self):
+        value = ("Your retail-focused location could benefit from scheduled trash "
+                 "pickup to keep waste manageable during peak periods annually.")
+        self.assertEqual(len(value.split()), 17)
+        self.assertEqual(controller._word_count(value), 18)
+        schema = {"type": "object", "properties": {"text": {
+            "type": "string", "minLength": 1}}, "required": ["text"],
+            "additionalProperties": False}
+        source = '{"quote":"Retail services and operating details."}'
+        request = controller.TaskRequest(
+            task_id="test:hyphenated-paragraph-count", service="outlead",
+            operation="write_outreach_tailored_benefit",
+            system_prompt="Write one supported paragraph.", source_text=source,
+            output_schema=schema,
+            paragraph_plan={"/text": {"count": 1, "min_words": 18, "max_words": 18}},
+            prefilled_facts=[{"quote": "Retail services and operating details.",
+                              "fact": "The site describes retail services."}])
+
+        with patch.object(controller, "_infer", return_value={
+                "value": value, "evidence": ["c1f1"]}):
+            result = controller.QwenController().run(request)
+
+        self.assertEqual(result["stage"], "COMPLETE")
+        self.assertEqual(result["result"]["text"], value)
+
     def test_rejects_output_schema_violation(self):
         schema = {"type": "object", "properties": {"answer": {
             "type": "string", "minLength": 3}}, "required": ["answer"],
