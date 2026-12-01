@@ -9,6 +9,7 @@ import smtplib
 import ssl
 
 import office_settings
+import trade_config
 
 _EMAIL_RE = re.compile(r"^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$")
 
@@ -118,6 +119,8 @@ def compose_invoice(ticket, completed, balance, settings=None):
     customer = str(ticket["customer"] or "there").strip()
     work = (completed["work_performed"] if completed is not None else ticket["notes"] or ticket["service"] or "Completed service")
     subject = f"Invoice {num} from {info['business']}"
+    due_dec = Decimal(str(balance["due"]))
+    pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
     lines = [
         f"Hello {customer},",
         "",
@@ -127,12 +130,16 @@ def compose_invoice(ticket, completed, balance, settings=None):
         f"  Invoice total: {_money(balance['invoice'])}",
         f"  Amount paid: {_money(balance['received'])}",
         f"  Balance due: {_money(balance['due'])}",
+    ]
+    if pay:
+        lines.extend(["", f"  {pay['label']}: {pay['url']}"])
+    lines.extend([
         "",
-        ("This invoice is paid in full — thank you!" if Decimal(str(balance["due"])) <= 0
+        ("This invoice is paid in full — thank you!" if due_dec <= 0
          else "Please reply to this email or reach out by phone if you have any questions about this invoice."),
         "",
         _contact_footer(info),
-    ]
+    ])
     return subject, "\n".join(lines)
 
 
@@ -142,6 +149,8 @@ def compose_reminder(ticket, balance, settings=None):
     num = f"ABD-{int(ticket['id']):06d}"
     customer = str(ticket["customer"] or "there").strip()
     subject = f"Friendly reminder: Invoice {num} ({_money(balance['due'])} balance due) — {info['business']}"
+    due_dec = Decimal(str(balance["due"]))
+    pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
     lines = [
         f"Hello {customer},",
         "",
@@ -149,12 +158,16 @@ def compose_reminder(ticket, balance, settings=None):
         f"  Invoice total: {_money(balance['invoice'])}",
         f"  Amount paid so far: {_money(balance['received'])}",
         f"  Remaining balance due: {_money(balance['due'])}",
+    ]
+    if pay:
+        lines.extend(["", f"  {pay['label']}: {pay['url']}"])
+    lines.extend([
         "",
         "We have attached another copy of your PDF invoice for convenience. "
         "If you have already sent payment, please disregard this note — otherwise reply or call us with any questions.",
         "",
         _contact_footer(info),
-    ]
+    ])
     return subject, "\n".join(lines)
 
 

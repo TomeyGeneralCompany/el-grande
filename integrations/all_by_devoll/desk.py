@@ -38,6 +38,7 @@ import job_reports
 import job_calendar
 import shop_ui
 import office_settings
+import accountant_export
 import backup_manager
 import customer_comms
 import setup_wizard
@@ -887,6 +888,49 @@ class Handler(BaseHTTPRequestHandler):
             document=path_pdf.read_bytes()
             self.response_headers(200,"application/pdf")
             self.wfile.write(document)
+            return
+        if path=="/reports/accountant":
+            q=parse_qs(urlsplit(self.path).query)
+            year_arg=q.get("year",[""])[0]
+            try:
+                year_val=accountant_export.parse_year(year_arg) if year_arg else None
+            except ValueError as ex:
+                return self.response_text(str(ex),400,"text/plain")
+            with closing(db()) as con:
+                body=accountant_export.render_page(con,year=year_val)
+            return self.response_text(shop_ui.page_shell(body))
+        if path=="/reports/accountant.zip":
+            q=parse_qs(urlsplit(self.path).query)
+            try:
+                year_val=accountant_export.parse_year(q.get("year",[""])[0])
+            except ValueError as ex:
+                return self.response_text(str(ex),400,"text/plain")
+            with closing(db()) as con:
+                payload=accountant_export.build_tax_pack_zip(con,year_val)
+            self.send_response(200)
+            self.send_header("Content-Type","application/zip")
+            self.send_header("Content-Disposition",f'attachment; filename="el-grande-tax-pack-{year_val}.zip"')
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length",str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if path=="/reports/year-end.csv":
+            q=parse_qs(urlsplit(self.path).query)
+            try:
+                year_val=accountant_export.parse_year(q.get("year",[""])[0])
+            except ValueError as ex:
+                return self.response_text(str(ex),400,"text/plain")
+            with closing(db()) as con:
+                summary=accountant_export.build_summary(con,year_val)
+            csv_body=accountant_export.jobs_csv(summary).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type","text/csv; charset=utf-8")
+            self.send_header("Content-Disposition",f'attachment; filename="el-grande-year-end-{year_val}.csv"')
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length",str(len(csv_body)))
+            self.end_headers()
+            self.wfile.write(csv_body)
             return
         if path=="/payments.csv":
             with db() as con:

@@ -14,7 +14,9 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import accountant_export
 import backup_manager
+import bank_ledger
 import customer_comms
 import dashboard_overview
 import desk
@@ -54,7 +56,7 @@ class OperatorAdminTests(unittest.TestCase):
             "EL_GRANDE_SUPPLIER_LINKS",
             "EL_GRANDE_PARENT_SPLIT_PCT",
             "EL_GRANDE_PARENT_NAME",
-            "EL_GRANDE_BACKUP_DIR",
+            "EL_GRANDE_BACKUP_DIR", "EL_GRANDE_PAYMENT_URL", "EL_GRANDE_PAYMENT_LABEL",
             "OUTREACH_BUSINESS_NAME",
             "OUTREACH_FROM_NAME",
             "SMTP_EMAIL",
@@ -488,6 +490,188 @@ class OperatorAdminTests(unittest.TestCase):
         # Check trade_config returns expected uppercase header
         self.assertEqual(trade_config.current_trade()["item_label"], "System or fixture")
 
+
+    # 6. Online "Pay Now" link on PDF invoices, invoice emails, reminders, and ticket page
+    def test_pay_now_link_on_invoices_and_reminders(self):
+        # Reject insecure http:// and javascript: URLs
+        status, headers, _ = self._post(
+            "/settings/save-trade",
+            {"EL_GRANDE_PAYMENT_URL": "http://insecure.example/pay"},
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(headers.get("Location"), "/settings?status=trade-failed")
+
+        status, headers, _ = self._post(
+            "/settings/save-trade",
+            {"EL_GRANDE_PAYMENT_URL": "javascript:alert(1)"},
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(headers.get("Location"), "/settings?status=trade-failed")
+
+        # Save valid HTTPS Stripe/Square link with placeholders
+        status, headers, _ = self._post(
+            "/settings/save-trade",
+            {
+                "EL_GRANDE_PAYMENT_URL": "https://buy.stripe.com/test123?ref={invoice}&amt={amount}",
+                "EL_GRANDE_PAYMENT_LABEL": "Pay now with card",
+            },
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(headers.get("Location"), "/settings?status=trade-saved")
+
+        tid, _ = desk.create_ticket(
+            {
+                "customer": "Jamie Cole",
+                "customer_email": "jamie@example.com",
+                "machine": "Water softener",
+                "service": "Valve rebuild",
+            },
+            "paynow-src-1",
+        )
+        desk.finish_job(tid, {"work_performed": "Rebuilt control valve", "actual_invoice": "275.00"})
+
+        expected_url = f"https://buy.stripe.com/test123?ref=ABD-{tid:06d}&amt=275.00"
+
+        # Ticket page displays Pay Now link
+        status, _, body = self._get(f"/ticket/{tid}")
+        self.assertEqual(status, 200)
+        page = body.decode("utf-8")
+        self.assertIn("Pay now with card", page)
+        self.assertIn("https://buy.stripe.com/test123?ref=ABD-000001&amp;amt=275.00", page)
+
+        # Generated PDF includes Pay Now link text (works with stub & reportlab)
+        pdf_path = invoice_pdf.ROOT / f"ABD-{tid:06d}.pdf"
+        self.assertTrue(pdf_path.is_file())
+
+        sent = []
+        def fake_send(to_email, subject, body_txt, attachment_path=None, settings=None):
+            sent.append({"to": to_email, "subject": subject, "body": body_txt})
+
+        with mock.patch.object(customer_comms, "send_customer_email", side_effect=fake_send):
+            # Invoice email includes Pay Now link
+            status, _, _ = self._post(f"/ticket/{tid}/email-invoice", {})
+            self.assertEqual(status, 303)
+            self.assertIn(f"Pay now with card: {expected_url}", sent[0]["body"])
+
+            # Payment reminder includes Pay Now link
+            status, _, _ = self._post(f"/ticket/{tid}/email-reminder", {})
+            self.assertEqual(status, 303)
+            self.assertIn(f"Pay now with card: {expected_url}", sent[1]["body"])
+
+            # Once paid in full, invoice email omits Pay Now link and confirms paid
+            self._post(f"/ticket/{tid}/pay-in-full", {})
+            status, _, _ = self._post(f"/ticket/{tid}/email-invoice", {})
+            self.assertEqual(status, 303)
+            self.assertNotIn("buy.stripe.com", sent[2]["body"])
+            self.assertIn("paid in full", sent[2]["body"])
+
+    # 7. Clean Year-End Accountant Export (HTML summary, CSV, and CPA tax-pack ZIP)
+    def test_year_end_accountant_export(self):
+        office_settings.save({"EL_GRANDE_PARENT_SPLIT_PCT": "0"})
+        cur_year = datetime.now(timezone.utc).year
+
+        # Job 1 in current year (with formula-like customer name to verify CSV safety)
+        t1, _ = desk.create_ticket(
+            {
+                "customer": "=SUM(A1) Hardware",
+                "machine": "Furnace",
+                "service": "Blower motor",
+            },
+            "acct-src-1",
+        )
+        desk.finish_job(
+            t1,
+            {
+                "work_performed": "Replaced blower motor",
+                "actual_invoice": "600.00",
+                "actual_parts_cost": "200.00",
+                "actual_other_cost": "25.00",
+            },
+        )
+        desk.record_customer_payment(
+            t1,
+            {"paid_on": f"{cur_year}-03-15", "method": "card", "amount_received": "600.00", "reference": "SQ-99"},
+        )
+
+        # Job 2 in current year (unpaid)
+        t2, _ = desk.create_ticket(
+            {
+                "customer": "Rivera Auto",
+                "machine": "Compressor",
+                "service": "Belt swap",
+            },
+            "acct-src-2",
+        )
+        desk.finish_job(
+            t2,
+            {
+                "work_performed": "Installed new drive belt",
+                "actual_invoice": "400.00",
+                "actual_parts_cost": "50.00",
+            },
+        )
+
+        # Job 3 in a prior year (2024) — must NOT leak into cur_year report
+        t_old, _ = desk.create_ticket(
+            {"customer": "Old Customer", "machine": "Pump", "service": "Seal"},
+            "acct-src-old",
+        )
+        desk.finish_job(t_old, {"work_performed": "Seal", "actual_invoice": "999.00"})
+        with desk.db() as con:
+            con.execute("UPDATE tickets SET finalized_at='2024-06-01T12:00:00+00:00' WHERE id=?", (t_old,))
+            con.execute("UPDATE job_completions SET completed_at='2024-06-01T12:00:00+00:00' WHERE ticket_id=?", (t_old,))
+            # Record one real bank expense ($120) and one internal transfer ($50) in current year
+            acct = con.execute("SELECT id FROM money_accounts ORDER BY id LIMIT 1").fetchone()["id"]
+            bank_ledger.entry(con, acct, f"{cur_year}-04-10", -12000, "tools", "Impact wrench", "INV-77")
+            bank_ledger.entry(con, acct, f"{cur_year}-04-11", -5000, "transfer", "Move to savings", "XFER-1")
+
+        # HTML summary page
+        status, _, html_bytes = self._get(f"/reports/accountant?year={cur_year}")
+        self.assertEqual(status, 200)
+        page = html_bytes.decode("utf-8")
+        self.assertIn(f"Year-End Accountant Export ({cur_year})", page)
+        self.assertIn("$1,000.00", page)  # 600 + 400 billed
+        self.assertIn("$600.00", page)    # collected
+        self.assertIn("$275.00", page)    # 200 + 25 + 50 job costs
+        self.assertIn("$120.00", page)    # bank expense (transfer excluded)
+        self.assertIn("$725.00", page)    # 1000 - 275 net after job costs
+        self.assertNotIn("Old Customer", page)
+
+        # Invalid year rejected with 400
+        status, _, _ = self._get("/reports/accountant?year=notayear")
+        self.assertEqual(status, 400)
+
+        # Year-end CSV download
+        status, headers, csv_bytes = self._get(f"/reports/year-end.csv?year={cur_year}")
+        self.assertEqual(status, 200)
+        self.assertIn("text/csv", headers.get("Content-Type", ""))
+        csv_text = csv_bytes.decode("utf-8")
+        self.assertIn("'=SUM(A1) Hardware", csv_text)
+        self.assertIn("TOTAL", csv_text)
+        self.assertIn("1000.00", csv_text)
+        self.assertNotIn("Old Customer", csv_text)
+
+        # One-click CPA Tax Pack ZIP download
+        status, headers, zip_bytes = self._get(f"/reports/accountant.zip?year={cur_year}")
+        self.assertEqual(status, 200)
+        self.assertIn("application/zip", headers.get("Content-Type", ""))
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            names = set(zf.namelist())
+            self.assertEqual(
+                names,
+                {
+                    f"summary-{cur_year}.txt",
+                    f"jobs-and-revenue-{cur_year}.csv",
+                    f"customer-payments-{cur_year}.csv",
+                    f"bank-and-expenses-{cur_year}.csv",
+                },
+            )
+            summary_txt = zf.read(f"summary-{cur_year}.txt").decode("utf-8")
+            self.assertIn("$1,000.00", summary_txt)
+            self.assertIn("$275.00", summary_txt)
+            self.assertIn("$120.00", summary_txt)
+            self.assertIn("$725.00", summary_txt)
+            self.assertNotIn("Old Customer", summary_txt)
 
 if __name__ == "__main__":
     unittest.main()

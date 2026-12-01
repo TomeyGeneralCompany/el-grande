@@ -187,3 +187,42 @@ def revenue_split(settings=None):
         "operator_pct_label": format_pct(operator_pct),
         "enabled": pct > 0,
     }
+def validate_payment_url(raw):
+    """Validate an optional HTTPS online payment link (Stripe, Square, PayPal, etc.)."""
+    url = str(raw or "").strip()
+    if not url:
+        return ""
+    if len(url) > 300:
+        raise ValueError("Payment link is too long (max 300 characters)")
+    if any(ch.isspace() for ch in url):
+        raise ValueError("Payment link cannot contain spaces")
+    # Temporarily replace allowed placeholders so urlsplit validates the real host/path
+    probe = url.replace("{invoice}", "ABD-000001").replace("{amount}", "100.00")
+    parsed = urlsplit(probe)
+    if parsed.scheme.lower() != "https" or not parsed.netloc or not parsed.hostname:
+        raise ValueError("Online payment link must start with https:// and include a valid domain")
+    return url
+
+
+def payment_link(ticket_id=None, amount=None, settings=None):
+    """Return {'url': ..., 'label': ...} when an online payment link is configured, else None."""
+    raw = _lookup("EL_GRANDE_PAYMENT_URL", settings)
+    if not raw:
+        return None
+    try:
+        url = validate_payment_url(raw)
+    except ValueError:
+        return None
+    if not url:
+        return None
+    if ticket_id is not None:
+        inv = f"ABD-{int(ticket_id):06d}"
+        url = url.replace("{invoice}", inv)
+    if amount is not None:
+        try:
+            amt = f"{Decimal(str(amount)):.2f}"
+        except (InvalidOperation, ValueError):
+            amt = ""
+        url = url.replace("{amount}", amt)
+    label = _lookup("EL_GRANDE_PAYMENT_LABEL", settings) or "Pay online by card"
+    return {"url": url, "label": label[:80]}

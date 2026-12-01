@@ -257,6 +257,10 @@ def page(settings, error="", notice="", nonce=""):
                  hint="Set 0 if you keep 100% with no parent-company split.", placeholder="0")
         + _input(settings, "EL_GRANDE_PARENT_NAME", "Parent company name (optional)",
                  hint="Only shown when split % is above 0.", placeholder="Optional")
+        + "</div><div class=\"fields\">"
+        + _input(settings, "EL_GRANDE_PAYMENT_URL", "Online Pay Now link (optional)", "url",
+                 hint="Paste your Stripe, Square, or PayPal link to put a Pay Now link on every invoice.",
+                 placeholder="https://buy.stripe.com/...")
         + "</div></section>"
         "<section><h2>2. Email account</h2>"
         "<p class=\"muted\">Connect the mailbox used for incoming desk requests and outgoing outreach.</p>"

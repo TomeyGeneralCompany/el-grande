@@ -226,9 +226,15 @@ def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
             +button("Send payment reminder","action secondary")+'</form>'
             if paid_state["due"]>0 and cust_email else ''
         )
+        pay_link=trade_config.payment_link(n,paid_state["due"]) if paid_state["due"]>0 else None
+        pay_now_box=(
+            '<p class="small"><strong>'+esc(pay_link["label"])+':</strong> '
+            '<a href="'+esc(pay_link["url"])+'" target="_blank" rel="noopener noreferrer">'+esc(pay_link["url"])+'</a></p>'
+            if pay_link else ''
+        )
         payment_html=('<section class="worksection"><h3>Customer invoice</h3>'
             '<p><a class="action" href="/ticket/'+str(n)+'/invoice.pdf" target="_blank" rel="noopener">View / print PDF invoice</a></p>'
-            +email_invoice_form+reminder_form+
+            +pay_now_box+email_invoice_form+reminder_form+
             '<div class="jobinfo">'
             '<div><span>Invoice total</span><b>$'+format(paid_state["invoice"],",.2f")+'</b></div>'
             '<div><span>Payment status</span><b>'+("Paid" if paid_state["due"]==0 else "Unpaid" if paid_state["received"]==0 else "Partly paid")+'</b></div>'
@@ -307,7 +313,7 @@ def page_shell(content):
 <a href="/bank">$ &nbsp;Money &amp; Banks</a>
 <a href="/bank#cash-count">▣ &nbsp;Safe Count</a>
 <a href="http://127.0.0.1:5050/prospects">◎ &nbsp;Prospects &amp; Outreach</a>
-<a href="/payments.csv">▥ &nbsp;Reports</a>
+<a href="/reports/accountant">▥ &nbsp;Reports &amp; Tax Export</a>
 <a href="/setup">✦ &nbsp;Setup Wizard</a>
 <a href="/settings">⚙ &nbsp;Settings</a>
 </div>

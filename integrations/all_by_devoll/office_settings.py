@@ -28,7 +28,7 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_LOCATION","OUTREACH_LOGO_PATH",
           "EL_GRANDE_PARENT_NAME","EL_GRANDE_PARENT_SPLIT_PCT",
           "EL_GRANDE_TRADE_PRESET","EL_GRANDE_ITEM_LABEL",
-          "EL_GRANDE_SUPPLIER_LINKS","EL_GRANDE_BACKUP_DIR")
+          "EL_GRANDE_SUPPLIER_LINKS","EL_GRANDE_BACKUP_DIR","EL_GRANDE_PAYMENT_URL","EL_GRANDE_PAYMENT_LABEL")
 TEMPLATE_TEXT_KEYS=frozenset({
     "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
     "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
@@ -203,6 +203,9 @@ def save(payload):
             import trade_config
             if v and v not in trade_config.TRADE_PRESETS:
                 raise ValueError("Choose a valid trade preset")
+        elif key=="EL_GRANDE_PAYMENT_URL":
+            import trade_config
+            v=trade_config.validate_payment_url(v)
         if key in TEMPLATE_TEXT_KEYS:
             sep="; " if key=="EL_GRANDE_SUPPLIER_LINKS" else " "
             v=re.sub(r"\s*[\r\n]+\s*",sep,v).strip()
@@ -383,16 +386,20 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
         '<p class="hint">Format: Name|https://url separated by semicolons. Leave blank to use the trade preset links.</p>'
         '<label>Parent company name (optional)<input name="EL_GRANDE_PARENT_NAME" type="text" placeholder="Tomey General" value="'+escape(settings.get("EL_GRANDE_PARENT_NAME",""))+'"></label>'
         '<label>Parent revenue split % (0 = standalone business)<input name="EL_GRANDE_PARENT_SPLIT_PCT" type="number" min="0" max="100" step="0.5" value="'+escape(settings.get("EL_GRANDE_PARENT_SPLIT_PCT",split_cfg["parent_pct_label"]))+'"></label>'
+        '<label>Online "Pay Now" link for invoices (optional)<input name="EL_GRANDE_PAYMENT_URL" type="url" placeholder="https://buy.stripe.com/... or https://square.link/... or https://paypal.me/..." value="'+escape(settings.get("EL_GRANDE_PAYMENT_URL",""))+'"></label>'
+        '<p class="hint">Must start with https://. Added automatically to PDF invoices, invoice emails, and payment reminders. Optional placeholders: {invoice} and {amount}.</p>'
+        '<label>Online payment link label (optional)<input name="EL_GRANDE_PAYMENT_LABEL" type="text" placeholder="Pay online by card" value="'+escape(settings.get("EL_GRANDE_PAYMENT_LABEL",""))+'"></label>'
         '<label>Automatic daily backup folder (optional)<input name="EL_GRANDE_BACKUP_DIR" type="text" placeholder="'+escape(str(backup_manager.DEFAULT_BACKUP_DIR))+'" value="'+escape(settings.get("EL_GRANDE_BACKUP_DIR",""))+'"></label>'
         '<p class="hint">Point this at a USB drive or cloud-synced folder for off-device safety. Passwords and secrets are never included in backup files.</p>'
-        '<button type="submit">Save trade, split &amp; backup settings</button></form></section>'
-        '<section id="backups"><h2>Local backups</h2>'
+        '<button type="submit">Save trade, payments &amp; backup settings</button></form></section>'
+        '<section id="backups"><h2>Local backups &amp; year-end tax export</h2>'
         '<p class="muted">El Grande automatically backs up your jobs database, PDF invoices, logo, and non-secret settings once a day (keeping the last 14 copies).</p>'
         '<p><strong>Backup folder:</strong> '+escape(bak_info["dir"])+'<br>'
         '<strong>Saved backups:</strong> '+str(bak_info["count"])+' · <strong>Latest:</strong> '+escape(bak_info["latest_time"])+'</p>'
         '<form method="post" action="/backup/run" style="display:inline-block;margin-right:10px">'
         '<button type="submit">Run backup now</button></form>'
-        '<a href="/backup/download" style="display:inline-block;padding:11px 17px;border:1px solid #176961;border-radius:8px;font-weight:700;text-decoration:none">Download full backup (.zip)</a>'
+        '<a href="/backup/download" style="display:inline-block;padding:11px 17px;border:1px solid #176961;border-radius:8px;font-weight:700;text-decoration:none;margin-right:10px">Download full backup (.zip)</a>'
+        '<a href="/reports/accountant" style="display:inline-block;padding:11px 17px;border:1px solid #176961;border-radius:8px;font-weight:700;text-decoration:none">Year-end accountant export</a>'
         '</section>'
     )
     page_html=page_html.replace("<section><h2>Business Gmail</h2>",readiness.render_html(settings)+"<section><h2>Business Gmail</h2>",1)
