@@ -5,7 +5,7 @@ After=el-grande-outreach.service
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/el-grande/outreach
-Environment=PYTHONPATH=/opt/el-grande/outreach
+Environment=PYTHONPATH=/opt/el-grande/outreach:/opt/el-grande/integrations/all_by_devoll
 Environment=OUTLEAD_HOME=%h/.local/share/el-grande/outreach
 Environment=OUTLEAD_ENV_FILE=%h/.config/el-grande/desk.env
 Environment=OUTLEAD_SEED_CSV=/opt/el-grande/outreach/data/manistee-county-prospects.csv
