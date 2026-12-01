@@ -76,9 +76,16 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
             message = f"Qwen controller returned HTTP {exc.code}"
             if detail:
                 message += f": {detail}"
-            if exc.code == 422 and attempt < 2:
-                delay = 0.5 * (2 ** attempt)
-            elif exc.code in {502, 503, 504} and attempt < len(_TRANSIENT_RETRY_DELAYS):
+            if exc.code == 422:
+                # The controller already makes one constrained JSON recovery
+                # inference before returning 422. Replaying the same stage can
+                # only repeat an invalid output and consume the step deadline.
+                raise ControllerUnavailable(message) from exc
+            inference_timeout = any(marker in detail.casefold() for marker in
+                                    ("timed out", "inference budget expired"))
+            if (exc.code in {502, 503, 504}
+                    and not (exc.code == 503 and inference_timeout)
+                    and attempt < len(_TRANSIENT_RETRY_DELAYS)):
                 delay = _TRANSIENT_RETRY_DELAYS[attempt]
             else:
                 raise ControllerUnavailable(message) from exc
