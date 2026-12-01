@@ -55,6 +55,43 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(sum("WRITE stage" in call[0] for call in calls), 2)
         self.assertTrue(all('"quote"' in call[1] for call in calls if "WRITE stage" in call[0]))
 
+    def test_outreach_controller_evidence_skips_model_read_and_starts_write(self):
+        schema = {"type": "object", "properties": {"answer": {
+            "type": "string", "minLength": 1}}, "required": ["answer"],
+            "additionalProperties": False}
+        source = '{"verified_website_quotes":[{"quote":"Roof repair and replacement.","claim":"The site offers roofing services."}]}'
+        request = controller.TaskRequest(
+            task_id="test:controller-pre-read", service="outlead", operation="draft",
+            system_prompt="Write only from the supplied controller evidence.",
+            source_text=source, output_schema=schema,
+            prefilled_facts=[{"quote": "Roof repair and replacement.",
+                              "fact": "The site offers roofing services."}])
+
+        initial = controller.QwenController()
+        initial.create(request)
+        state = initial.status(request.task_id)
+        self.assertEqual(state["stage"], "WRITE")
+        self.assertEqual(state["read_cursor"], state["read_total"])
+
+        calls = []
+        def fake_infer(system, user, active_schema, max_tokens):
+            calls.append(system)
+            evidence_ids = active_schema["properties"]["evidence"]["items"]["enum"]
+            return {"value": "A short supported answer.", "evidence": evidence_ids}
+
+        with patch.object(controller, "_infer", side_effect=fake_infer):
+            result = controller.QwenController().run(request)
+
+        self.assertEqual(result["stage"], "COMPLETE")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("WRITE stage", calls[0])
+        self.assertNotIn("READ stage", calls[0])
+        with controller._connect() as con:
+            events = con.execute(
+                "SELECT event FROM qwen_controller_events WHERE task_id=? AND stage='READ'",
+                (request.task_id,)).fetchall()
+        self.assertEqual([row["event"] for row in events], ["controller_accepted"])
+
     def test_rejects_output_schema_violation(self):
         schema = {"type": "object", "properties": {"answer": {
             "type": "string", "minLength": 3}}, "required": ["answer"],
