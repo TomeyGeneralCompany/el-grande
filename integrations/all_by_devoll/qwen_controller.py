@@ -584,7 +584,7 @@ class QwenController:
                                 (task_id, "REVIEW", review_ordinal, "rejected", event_digest,
                                  hashlib.sha256(review_error.encode()).hexdigest(), time.time()))
                     if attempt + 1 >= MAX_REVIEW_ATTEMPTS:
-                        message = f"Controller review blocked output unit {index + 1}: {review_error}"
+                        message = f"Controller review evidence gate blocked output unit {index + 1}: {review_error}"
                         con.execute("UPDATE qwen_controller_tasks SET stage='BLOCKED',unit_attempts=?,error=?,updated_at=?,lease_until=? WHERE task_id=?",
                                     (attempt + 1, message, time.time(), time.time() + 900, task_id))
                         con.commit(); raise ControllerError(message)
