@@ -9,6 +9,19 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+def _ensure_controller_client_path() -> None:
+    import sys
+    from pathlib import Path
+    here = Path(__file__).resolve()
+    for parent in (*here.parents, Path("/opt/el-grande")):
+        candidate = parent / "integrations" / "all_by_devoll"
+        if (candidate / "controller_client.py").is_file():
+            text = str(candidate)
+            if text not in sys.path:
+                sys.path.insert(0, text)
+            break
+
+_ensure_controller_client_path()
 import controller_client
 
 

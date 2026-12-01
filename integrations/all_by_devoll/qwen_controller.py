@@ -37,7 +37,7 @@ NUM_CTX = int(os.getenv("EL_GRANDE_QWEN_NUM_CTX", "8192"))
 NUM_THREADS = max(1, int(os.getenv("EL_GRANDE_QWEN_NUM_THREADS", "4")))
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
-ALLOWED_SERVICES = {"el_grande", "agentsdr", "quickly", "outlead"}
+ALLOWED_SERVICES = {"el_grande", "outlead"}
 _OLLAMA_INFERENCE_LOCK = threading.Lock()
 
 

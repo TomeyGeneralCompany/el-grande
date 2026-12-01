@@ -75,8 +75,17 @@ def ensure_first_run_defaults():
     existing = read_env()
     shipped = read_optional_defaults()
 
-    def default_for(key, fallback=""):
-        return shipped.get(key, os.getenv("EL_GRANDE_DEFAULT_" + key, fallback))
+    def default_for(key, fallback="", alias=""):
+        if key in shipped:
+            return shipped[key]
+        val = os.getenv("EL_GRANDE_DEFAULT_" + key)
+        if val is not None:
+            return val
+        if alias:
+            alias_val = os.getenv("EL_GRANDE_DEFAULT_" + alias)
+            if alias_val is not None:
+                return alias_val
+        return fallback
 
     already_configured = bool(
         existing.get("OUTREACH_BUSINESS_NAME")
@@ -84,8 +93,8 @@ def ensure_first_run_defaults():
         or existing.get("ABD_IMAP_USER")
     )
     values = {
-        "ABD_OWNER_REPORT_TO": default_for("ABD_OWNER_REPORT_TO", ""),
-        "ABD_IMAP_USER": default_for("ABD_IMAP_USER", ""),
+        "ABD_OWNER_REPORT_TO": default_for("ABD_OWNER_REPORT_TO", "", "OWNER_REPORT_TO"),
+        "ABD_IMAP_USER": default_for("ABD_IMAP_USER", "", "IMAP_USER"),
         "ABD_IMAP_APP_PASSWORD": "",
         "ABD_DB": str(DATA / "data" / "tickets.sqlite3"),
         "ABD_BIND": "127.0.0.1",
@@ -101,11 +110,11 @@ def ensure_first_run_defaults():
         "SMTP_PORT": default_for("SMTP_PORT", "587"),
         "IMAP_HOST": default_for("IMAP_HOST", "imap.gmail.com"),
         "IMAP_PORT": default_for("IMAP_PORT", "993"),
-        "OUTREACH_FROM_NAME": default_for("OUTREACH_FROM_NAME", ""),
-        "OUTREACH_TITLE": default_for("OUTREACH_TITLE", ""),
-        "OUTREACH_BUSINESS_NAME": default_for("OUTREACH_BUSINESS_NAME", ""),
-        "OUTREACH_CONTACT_EMAIL": default_for("OUTREACH_CONTACT_EMAIL", ""),
-        "OUTREACH_WEBSITE": default_for("OUTREACH_WEBSITE", ""),
+        "OUTREACH_FROM_NAME": default_for("OUTREACH_FROM_NAME", "", "FROM_NAME"),
+        "OUTREACH_TITLE": default_for("OUTREACH_TITLE", "", "TITLE"),
+        "OUTREACH_BUSINESS_NAME": default_for("OUTREACH_BUSINESS_NAME", "", "BUSINESS_NAME"),
+        "OUTREACH_CONTACT_EMAIL": default_for("OUTREACH_CONTACT_EMAIL", "", "CONTACT_EMAIL"),
+        "OUTREACH_WEBSITE": default_for("OUTREACH_WEBSITE", "", "WEBSITE"),
         "OUTREACH_AUTOSEND_ENABLED": "0",
     }
     write_env({key: value for key, value in values.items() if key not in existing})

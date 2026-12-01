@@ -87,14 +87,14 @@ jobs:
           done
           systemctl --user daemon-reload
           systemctl --user start el-grande-qwen-controller.service
-          if ! PYTHONPATH=vendor/outlead /usr/bin/python3 -c 'from controller_client import controller_health; controller_health()'; then
+          if ! PYTHONPATH=vendor/outlead:integrations/all_by_devoll /usr/bin/python3 -c 'from controller_client import controller_health; controller_health()'; then
             systemctl --user show el-grande-qwen-controller.service --property=ActiveState,SubState,Result,ExecMainStatus
             exit 1
           fi
 
       - name: Run the website proposal preview on local Qwen
         env:
-          PYTHONPATH: ${{ github.workspace }}/vendor/outlead
+          PYTHONPATH: ${{ github.workspace }}/vendor/outlead:${{ github.workspace }}/integrations/all_by_devoll
           PREVIEW_WEBSITE: ${{ inputs.business_website }}
           PREVIEW_NAME: ${{ inputs.business_name }}
           PREVIEW_CATEGORY: ${{ inputs.business_category }}

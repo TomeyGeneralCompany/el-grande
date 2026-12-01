@@ -4,6 +4,19 @@ from __future__ import annotations
 import json
 import logging
 
+def _ensure_controller_client_path() -> None:
+    import sys
+    from pathlib import Path
+    here = Path(__file__).resolve()
+    for parent in (*here.parents, Path("/opt/el-grande")):
+        candidate = parent / "integrations" / "all_by_devoll"
+        if (candidate / "controller_client.py").is_file():
+            text = str(candidate)
+            if text not in sys.path:
+                sys.path.insert(0, text)
+            break
+
+_ensure_controller_client_path()
 from controller_client import complete_json, controller_health
 from config import LLM
 from core.logbook import get_logger

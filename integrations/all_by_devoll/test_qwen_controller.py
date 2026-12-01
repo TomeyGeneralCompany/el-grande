@@ -202,5 +202,47 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(controller._valid_value({"subject": None}, normalized))
 
 
+
+class ControllerServerSecurityTests(unittest.TestCase):
+    def test_defaults_to_loopback_bind(self):
+        import importlib
+        import os
+        import qwen_controller_server as server
+
+        saved = os.environ.pop("EL_GRANDE_CONTROLLER_BIND", None)
+        try:
+            importlib.reload(server)
+            self.assertEqual(server.BIND, "127.0.0.1")
+        finally:
+            if saved is not None:
+                os.environ["EL_GRANDE_CONTROLLER_BIND"] = saved
+            importlib.reload(server)
+
+    def test_authorized_requires_valid_bearer_token_and_local_or_private_peer(self):
+        import qwen_controller_server as server
+
+        token = "a" * 40
+        handler = server.Handler.__new__(server.Handler)
+        handler.client_address = ("127.0.0.1", 54321)
+
+        with patch.object(server, "TOKEN", token):
+            handler.headers = {"Authorization": "Bearer " + token}
+            self.assertTrue(handler._authorized())
+
+            handler.headers = {"Authorization": "Bearer " + ("b" * 40)}
+            self.assertFalse(handler._authorized())
+
+            handler.headers = {}
+            self.assertFalse(handler._authorized())
+
+            handler.client_address = ("8.8.8.8", 54321)
+            handler.headers = {"Authorization": "Bearer " + token}
+            self.assertFalse(handler._authorized())
+
+        with patch.object(server, "TOKEN", "short-token"):
+            handler.client_address = ("127.0.0.1", 54321)
+            handler.headers = {"Authorization": "Bearer short-token"}
+            self.assertFalse(handler._authorized())
+
 if __name__ == "__main__":
     unittest.main()
