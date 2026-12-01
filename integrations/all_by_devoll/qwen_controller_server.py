@@ -1,6 +1,7 @@
 """Authenticated private-network HTTP service for controller-owned Qwen tasks."""
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 import logging
@@ -9,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import qwen_controller as controller
 
-BIND = os.getenv("EL_GRANDE_CONTROLLER_BIND", "0.0.0.0")
+BIND = os.getenv("EL_GRANDE_CONTROLLER_BIND", "127.0.0.1")
 PORT = int(os.getenv("EL_GRANDE_CONTROLLER_PORT", "8766"))
 TOKEN = os.getenv("EL_GRANDE_CONTROLLER_TOKEN", "")
 MAX_BODY = 8_000_000
@@ -30,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _authorized(self) -> bool:
-        if len(TOKEN) < 32 or self.headers.get("Authorization", "") != "Bearer " + TOKEN:
+        if len(TOKEN) < 32 or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + TOKEN):
             return False
         try:
             peer = ipaddress.ip_address(self.client_address[0].split("%", 1)[0])
