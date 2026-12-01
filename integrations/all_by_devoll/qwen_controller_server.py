@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
                          state.get("task_id", ""),
                          state.get("read_cursor", 0), state.get("read_total", 0))
             else:
-                log.info("Qwen checkpoint: task=%s stage=%s write=%d/%d",
+                log.info("Qwen checkpoint: task=%s stage=%s unit=%d/%d",
                          state.get("task_id", ""), state.get("stage", ""),
                          state.get("unit_cursor", 0), state.get("unit_total", 0))
             self._json(200, state)

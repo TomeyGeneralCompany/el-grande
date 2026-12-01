@@ -103,7 +103,7 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaisesRegex(controller.ControllerError, "evidence gate"):
                 controller.QwenController().run(request)
         state = controller.QwenController().status(request.task_id)
-        self.assertEqual(state["stage"], "WRITE")
+        self.assertEqual(state["stage"], "BLOCKED")
         self.assertEqual(state["unit_cursor"], 0)
 
     def test_paragraph_gate_rejects_multiple_paragraphs_in_one_unit(self):
@@ -148,6 +148,7 @@ class ControllerTests(unittest.TestCase):
         sent = json.loads(urlopen.call_args.args[0].data)
         self.assertEqual(sent["options"]["num_ctx"], controller.NUM_CTX)
         self.assertEqual(sent["options"]["num_predict"], 100)
+        self.assertEqual(sent["options"]["num_thread"], controller.NUM_THREADS)
 
     def test_older_ollama_schema_rejection_retries_in_json_mode(self):
         schema = {"type":"object","properties":{"answer":{"type":"string","minLength":2}},

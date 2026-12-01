@@ -69,6 +69,7 @@ def ensure_first_run_defaults():
         "EL_GRANDE_CONTROLLER_TOKEN":secrets.token_urlsafe(48),
         "EL_GRANDE_CONTROLLER_URL":"http://127.0.0.1:8766",
         "EL_GRANDE_QWEN_MODEL":"qwen3:4b",
+        "EL_GRANDE_QWEN_NUM_THREADS":"4",
         "EL_GRANDE_OLLAMA_URL":"http://127.0.0.1:11434/api/chat",
         "SMTP_HOST":"smtp.gmail.com",
         "SMTP_PORT":"587",
