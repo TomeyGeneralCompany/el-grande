@@ -7,18 +7,19 @@ import readiness
 import trade_config
 
 STARTER_TEMPLATE = {
-    "OUTREACH_TEMPLATE_GREETING": "Hello {business_name} team,",
+    "OUTREACH_TEMPLATE_GREETING": "Hi, this is {sender} with {company}.",
     "OUTREACH_TEMPLATE_INTRO": (
-        "This is {sender}, {title}, with {business_name}. We provide {services}."
+        "We are a {tagline} based in {location}, and we provide {services}."
     ),
     "OUTREACH_TEMPLATE_RESEARCH_INTRO": (
-        "After reviewing your website, we believe your business may benefit "
-        "from the following options:"
+        "After looking at your website, we believe you would benefit from:"
     ),
     "OUTREACH_TEMPLATE_INVITATION": (
-        "If you would like more information or a quote, contact us at {email}, call {phone}, or visit {website}."
+        "If you would like to reach out to us for a quote, feel free to contact us in whichever way you deem most convenient: || {phone} || {email} || {website}"
     ),
-    "OUTREACH_TEMPLATE_CLOSING": "Thank you very much for your time and consideration.",
+    "OUTREACH_TEMPLATE_CLOSING": (
+        "Thank you for taking your time to read our message, and we look forward to hearing from you. Have a blessed day."
+    ),
     "OUTREACH_TEMPLATE_SUBJECTS": "a local service question | following up | closing the loop",
     "OUTREACH_REPLY_NOTE": (
         "Not a fit? Just reply UNSUBSCRIBE and we will remove your address immediately."
@@ -69,6 +70,8 @@ def _preview_parts(merged):
     company = (merged.get("OUTREACH_BUSINESS_NAME") or "Your Business").strip()
     sender = (merged.get("OUTREACH_FROM_NAME") or "Your Name").strip()
     title = (merged.get("OUTREACH_TITLE") or "Owner").strip()
+    tagline = (merged.get("OUTREACH_TAGLINE") or "local service company").strip()
+    location = (merged.get("OUTREACH_LOCATION") or "your area").strip()
     email = (merged.get("OUTREACH_CONTACT_EMAIL") or merged.get("SMTP_EMAIL") or "hello@yourbusiness.com").strip()
     phone = (merged.get("OUTREACH_PHONE") or "").strip()
     raw_site = (merged.get("OUTREACH_WEBSITE") or "yourbusiness.com").strip()
@@ -78,18 +81,32 @@ def _preview_parts(merged):
 
     subjects = [s.strip() for s in str(merged.get("OUTREACH_TEMPLATE_SUBJECTS") or "").split("|") if s.strip()]
     subject = subjects[0] if subjects else "a local service question"
-    greeting = sub(merged.get("OUTREACH_TEMPLATE_GREETING"), {"business_name": "Oak Street Bistro", "prospect_name": "Oak Street Bistro"})
+    greeting = sub(merged.get("OUTREACH_TEMPLATE_GREETING"), {
+        "business_name": "Oak Street Bistro", "prospect_name": "Oak Street Bistro",
+        "sender": sender, "title": title, "company": company,
+    })
     intro = re.sub(r",\s*,", ",", sub(merged.get("OUTREACH_TEMPLATE_INTRO"), {
-        "sender": sender, "title": title, "business_name": company, "company": company, "services": services,
+        "sender": sender, "title": title, "business_name": company, "company": company,
+        "tagline": tagline, "location": location, "services": services,
     }))
     research = sub(merged.get("OUTREACH_TEMPLATE_RESEARCH_INTRO"), {
         "business_name": "Oak Street Bistro", "prospect_name": "Oak Street Bistro", "company": company,
     })
     inv_tpl = str(merged.get("OUTREACH_TEMPLATE_INVITATION") or "")
     if not phone and "{phone}" in inv_tpl:
-        inv_tpl = re.sub(r",?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?", " ", inv_tpl, flags=re.IGNORECASE)
-        inv_tpl = re.sub(r"\s+,", ",", inv_tpl)
-    invitation = sub(inv_tpl, {"email": email, "phone": phone, "website": website, "business_name": company, "company": company})
+        if "||" in inv_tpl or "\n" in inv_tpl:
+            inv_tpl = inv_tpl.replace("{phone}", "")
+        else:
+            inv_tpl = re.sub(r",?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?", " ", inv_tpl, flags=re.IGNORECASE)
+            inv_tpl = re.sub(r"\s+,", ",", inv_tpl)
+    if "||" in inv_tpl or "\n" in inv_tpl:
+        invitation = "\n".join(
+            sub(part, {"email": email, "phone": phone, "website": website, "business_name": company, "company": company})
+            for part in re.split(r"\s*\|\|\s*|\r?\n", inv_tpl)
+            if sub(part, {"email": email, "phone": phone, "website": website, "business_name": company, "company": company})
+        )
+    else:
+        invitation = sub(inv_tpl, {"email": email, "phone": phone, "website": website, "business_name": company, "company": company})
     closing = sub(merged.get("OUTREACH_TEMPLATE_CLOSING"), {"sender": sender, "title": title, "business_name": company, "company": company})
     footer = str(merged.get("OUTREACH_REPLY_NOTE") or "").strip()
     signature = f"{sender} — {title}, {company}"
@@ -176,6 +193,8 @@ def page(settings, error="", notice="", nonce=""):
             "var company=val('OUTREACH_BUSINESS_NAME','Your Business');"
             "var sender=val('OUTREACH_FROM_NAME','Your Name');"
             "var title=val('OUTREACH_TITLE','Owner');"
+            "var tagline=val('OUTREACH_TAGLINE','local service company');"
+            "var loc=val('OUTREACH_LOCATION','your area');"
             "var email=val('OUTREACH_CONTACT_EMAIL',val('SMTP_EMAIL','hello@yourbusiness.com'));"
             "var phone=val('OUTREACH_PHONE','');"
             "var rawSite=val('OUTREACH_WEBSITE','yourbusiness.com');"
@@ -184,12 +203,13 @@ def page(settings, error="", notice="", nonce=""):
             "var services=rawSrv.split(/[;\n]+/).map(function(s){var i=s.indexOf(':');return (i>=0?s.slice(i+1):s).trim();}).filter(Boolean).join(', ')||'your listed services';"
             "var subjs=val('OUTREACH_TEMPLATE_SUBJECTS','a local service question').split('|').map(function(s){return s.trim();}).filter(Boolean);"
             "set('pv-subject',subjs[0]||'a local service question');"
-            "set('pv-greeting',sub(val('OUTREACH_TEMPLATE_GREETING','Hello {business_name} team,'),{business_name:'Oak Street Bistro',prospect_name:'Oak Street Bistro'}));"
-            "set('pv-intro',sub(val('OUTREACH_TEMPLATE_INTRO',''),{sender:sender,title:title,business_name:company,company:company,services:services}).replace(/,\s*,/g,','));"
+            "set('pv-greeting',sub(val('OUTREACH_TEMPLATE_GREETING','Hi, this is {sender} with {company}.'),{business_name:'Oak Street Bistro',prospect_name:'Oak Street Bistro',sender:sender,title:title,company:company}));"
+            "set('pv-intro',sub(val('OUTREACH_TEMPLATE_INTRO',''),{sender:sender,title:title,business_name:company,company:company,tagline:tagline,location:loc,services:services}).replace(/,\s*,/g,','));"
             "set('pv-research',sub(val('OUTREACH_TEMPLATE_RESEARCH_INTRO',''),{business_name:'Oak Street Bistro',prospect_name:'Oak Street Bistro',company:company}));"
             "var invTpl=val('OUTREACH_TEMPLATE_INVITATION','');"
-            "if(!phone&&invTpl.indexOf('{phone}')>=0){invTpl=invTpl.replace(/,?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?/ig,' ').replace(/\s+,/g,',');}"
-            "set('pv-invitation',sub(invTpl,{email:email,phone:phone,website:website,business_name:company,company:company}));"
+            "if(!phone&&invTpl.indexOf('{phone}')>=0){invTpl=(invTpl.indexOf('||')>=0||invTpl.indexOf('\n')>=0)?invTpl.split('{phone}').join(''):invTpl.replace(/,?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?/ig,' ').replace(/\s+,/g,',');}"
+            "var invRendered=(invTpl.indexOf('||')>=0||invTpl.indexOf('\n')>=0)?invTpl.split(/\s*\|\|\s*|\r?\n/).map(function(p){return sub(p,{email:email,phone:phone,website:website,business_name:company,company:company});}).filter(Boolean).join('\n'):sub(invTpl,{email:email,phone:phone,website:website,business_name:company,company:company});"
+            "set('pv-invitation',invRendered);"
             "set('pv-closing',sub(val('OUTREACH_TEMPLATE_CLOSING',''),{sender:sender,title:title,business_name:company,company:company}));"
             "set('pv-signature',sender+' — '+title+', '+company);"
             "set('pv-footer',val('OUTREACH_REPLY_NOTE',''));"

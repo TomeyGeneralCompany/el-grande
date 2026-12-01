@@ -235,6 +235,8 @@ OUTREACH_IDENTITY = {
     "from_name": os.environ.get("OUTREACH_FROM_NAME", "Matthew DeVall"),
     "title": os.environ.get("OUTREACH_TITLE", "Operator"),
     "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "All By DeVoll"),
+    "tagline": os.environ.get("OUTREACH_TAGLINE", "").strip(),
+    "location": os.environ.get("OUTREACH_LOCATION", "").strip(),
     "phone": os.environ.get("OUTREACH_PHONE", ""),
     "email": os.environ.get("OUTREACH_CONTACT_EMAIL") or os.environ.get("SMTP_EMAIL", ""),
     # Store the host/path only; renderers add https:// when making links.

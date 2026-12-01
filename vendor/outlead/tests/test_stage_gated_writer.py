@@ -310,5 +310,84 @@ class WriterStageGateTests(unittest.TestCase):
             self.assertIn("https://northstarplumbing.test", inv_no_phone)
 
 
+    def test_strict_framework_with_stacked_contacts_and_location(self):
+        """Verify the strict intro -> location/services -> website benefit -> stacked contact -> blessed day framework."""
+        strict_identity = {
+            "from_name": "Isaiz Tomey",
+            "title": "Owner",
+            "business_name": "Tomey General Company",
+            "tagline": "local service and repair company",
+            "location": "Manistee County, Michigan",
+            "phone": "(555) 234-5678",
+            "email": "hello@tomeygeneral.test",
+            "website": "tomeygeneral.test",
+        }
+        strict_template = {
+            "greeting": "Hi, this is {sender} with {company}.",
+            "business_intro": "We are a {tagline} based in {location}, and we provide {services}.",
+            "research_intro": "After looking at your website, we believe you would benefit from:",
+            "invitation": (
+                "If you would like to reach out to us for a quote, feel free to contact us "
+                "in whichever way you deem most convenient: || {phone} || {email} || {website}"
+            ),
+            "closing": (
+                "Thank you for taking your time to read our message, and we look forward "
+                "to hearing from you. Have a blessed day."
+            ),
+            "subjects": ["a quick question for your team", "following up", "closing the loop"],
+            "model_instructions": "",
+        }
+        strict_offer = {
+            "what_you_sell": "commercial maintenance and hauling",
+            "services": {"roof_debris": "construction debris hauling"},
+            "service_keywords": {"roof_debris": ["roof", "debris", "crew", "hauling"]},
+        }
+        lead = dict(LEAD)
+        site = SOURCE
+
+        def fake_qwen(*args, **kwargs):
+            return {
+                "text": (
+                    "Construction debris hauling could support your roofing crew on local residential "
+                    "projects by keeping job sites clear as tear-off work wraps up."
+                )
+            }
+
+        with (
+            patch.dict(llm_writer.OUTREACH_IDENTITY, strict_identity, clear=False),
+            patch.dict(llm_writer.OUTREACH_OFFER, strict_offer, clear=False),
+            patch.dict(llm_writer.OUTREACH_TEMPLATE, strict_template, clear=False),
+            patch.object(llm_writer, "complete_json", side_effect=fake_qwen),
+        ):
+            diag = {}
+            output = llm_writer.compose_emails(lead, site, diagnostics=diag)
+            self.assertIsNotNone(output, f"strict framework failed: {diag}")
+            draft = __import__("json").loads(output)
+            self.assertTrue(llm_writer.validate_saved_draft(lead, draft, site))
+            sec0 = draft["steps"][0]["sections"]
+            self.assertEqual(sec0["greeting"], "Hi, this is Isaiz Tomey with Tomey General Company.")
+            self.assertEqual(
+                sec0["business_intro"],
+                "We are a local service and repair company based in Manistee County, Michigan, "
+                "and we provide construction debris hauling.",
+            )
+            self.assertEqual(
+                sec0["research_intro"],
+                "After looking at your website, we believe you would benefit from:",
+            )
+            self.assertEqual(
+                sec0["invitation"].splitlines(),
+                [
+                    "If you would like to reach out to us for a quote, feel free to contact us in whichever way you deem most convenient:",
+                    "(555) 234-5678",
+                    "hello@tomeygeneral.test",
+                    "https://tomeygeneral.test",
+                ],
+            )
+            self.assertEqual(
+                sec0["closing"],
+                "Thank you for taking your time to read our message, and we look forward to hearing from you. Have a blessed day.",
+            )
+
 if __name__ == "__main__":
     unittest.main()

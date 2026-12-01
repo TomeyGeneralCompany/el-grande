@@ -114,6 +114,20 @@ def _render_placeholders(template: str, mapping: dict[str, str]) -> str:
     return _clean(rendered)
 
 
+def _render_multiline(template: str, mapping: dict[str, str]) -> str:
+    """Render a template preserving explicit line breaks (|| or newline)."""
+    parts = re.split(r"\s*\|\|\s*|\r?\n", str(template or ""))
+    lines = []
+    for part in parts:
+        rendered = part
+        for key, value in mapping.items():
+            rendered = rendered.replace("{" + key + "}", str(value))
+        cleaned = _clean(rendered)
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines)
+
+
 def _template_section(section: str, lead: dict, service: dict | None = None) -> str:
     """Controller-owned copy for fixed portions of the outreach template."""
     custom = _custom_template(section)
@@ -128,6 +142,9 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
             return _render_placeholders(custom, {
                 "business_name": lead_name,
                 "prospect_name": lead_name,
+                "sender": sender,
+                "title": title,
+                "company": company,
             })
         return f"Hello {lead_name} team,"
 
@@ -144,12 +161,18 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
         listed = [configured_names.get(key, str(value))
                   for key, value in catalog.items()]
         services_text = ", ".join(listed)
+        tagline = str(OUTREACH_IDENTITY.get("tagline") or "").strip() or "local service company"
+        location = str(OUTREACH_IDENTITY.get("location") or "").strip() or "your area"
+        what_you_sell = str(OUTREACH_OFFER.get("what_you_sell") or "").strip() or services_text
         if custom:
             rendered = _render_placeholders(custom, {
                 "sender": sender,
                 "title": title,
                 "business_name": company,
                 "company": company,
+                "tagline": tagline,
+                "location": location,
+                "what_you_sell": what_you_sell,
                 "services": services_text,
             })
             # Clean up dangling commas if title was left blank (e.g. "This is Alex, , with Acme.")
@@ -178,8 +201,19 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
         if custom:
             text_tpl = custom
             if not phone and "{phone}" in text_tpl:
-                text_tpl = re.sub(r",?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?", " ", text_tpl, flags=re.IGNORECASE)
-                text_tpl = re.sub(r"\s+,", ",", text_tpl)
+                if "||" in text_tpl or "\n" in text_tpl:
+                    text_tpl = text_tpl.replace("{phone}", "")
+                else:
+                    text_tpl = re.sub(r",?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?", " ", text_tpl, flags=re.IGNORECASE)
+                    text_tpl = re.sub(r"\s+,", ",", text_tpl)
+            if "||" in text_tpl or "\n" in text_tpl:
+                return _render_multiline(text_tpl, {
+                    "email": email,
+                    "phone": phone,
+                    "website": website,
+                    "business_name": company,
+                    "company": company,
+                })
             return _render_placeholders(text_tpl, {
                 "email": email,
                 "phone": phone,
@@ -429,14 +463,16 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
             if contact:
                 checked_text = checked_text.replace(contact, "")
     elif section == "greeting":
-        # Business names are source data and may legitimately contain digits.
-        business_name = _clean(lead.get("name") or "")
-        if business_name:
-            checked_text = checked_text.replace(business_name, "")
+        # Business and sender names are configured/source data and may legitimately contain digits.
+        for known in (lead.get("name"), OUTREACH_IDENTITY.get("business_name"), OUTREACH_IDENTITY.get("from_name")):
+            cleaned_known = _clean(known or "")
+            if cleaned_known:
+                checked_text = checked_text.replace(cleaned_known, "")
     elif section == "business_intro":
-        own_business = _clean(OUTREACH_IDENTITY.get("business_name") or "")
-        if own_business:
-            checked_text = checked_text.replace(own_business, "")
+        for known in (OUTREACH_IDENTITY.get("business_name"), OUTREACH_IDENTITY.get("location"), OUTREACH_IDENTITY.get("tagline")):
+            cleaned_known = _clean(known or "")
+            if cleaned_known:
+                checked_text = checked_text.replace(cleaned_known, "")
     if _URL_RE.search(checked_text) or _EMAIL_RE.search(checked_text) or "[BOOK_LINK]" in checked_text:
         errors.append("contains an unconfigured URL, email address, or booking-link placeholder")
     if re.search(r"\d|[$€£%]", checked_text):
@@ -454,12 +490,14 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         return errors
 
     if section == "greeting":
-        if not (re.match(r"^(hi|hello|dear|good morning|good afternoon)\b", lower)
-                and text.rstrip().endswith(",")):
-            errors.append("must be a polite greeting ending with a comma")
+        valid_end = text.rstrip().endswith((",", ".")) if custom_tpl else text.rstrip().endswith(",")
+        if not (re.match(r"^(hi|hello|dear|good morning|good afternoon)\b", lower) and valid_end):
+            errors.append("must be a polite greeting ending with a comma or period")
     elif section == "business_intro":
         business = str(OUTREACH_IDENTITY.get("business_name") or "").strip().lower()
-        if business and business not in lower:
+        greeting_tpl = _custom_template("greeting")
+        named_in_greeting = bool(greeting_tpl and ("{company}" in greeting_tpl or "{business_name}" in greeting_tpl and "{sender}" in greeting_tpl))
+        if business and business not in lower and not (custom_tpl and named_in_greeting):
             errors.append(f"must name {OUTREACH_IDENTITY['business_name']}")
         if custom_tpl:
             sender = str(OUTREACH_IDENTITY.get("from_name") or "").strip().lower()
@@ -591,9 +629,13 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         f"CONTROLLER SERVICE FITS: {matches}\n"
         f"SELECTED SERVICES AND CONTROLLER REASONS: {json.dumps(selected, ensure_ascii=False)}\n"
         f"EARLIER TEMPLATE SECTIONS: {previous}\n"
+        "STRICT FRAMEWORK RULE: Write ONLY the specific service recommendation "
+        "that immediately follows the research intro line. Do NOT repeat the "
+        "greeting, company intro, phone/email/website, or sign-off. Name the "
+        "selected service(s) clearly and tie each one to a concrete detail from "
+        "the verified website packet in 2-3 concise, plain-language sentences. "
         "STYLE: courteous, plain language, no exclamation marks, no em dash, "
-        "no markdown. Avoid generic claims; connect the possibility to the "
-        "specific operations described in the verified packet."
+        "no markdown."
     )
     extra_instructions = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
     if extra_instructions:
