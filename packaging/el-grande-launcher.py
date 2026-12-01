@@ -60,12 +60,13 @@ def ensure_first_run_defaults():
     # is offered in Settings when convenient, not as a startup obstacle.
     prepare_local_data()
     values={
-        "ABD_OWNER_REPORT_TO":"isaiztomey7@gmail.com",
-        "ABD_IMAP_USER":"allbydevoll@gmail.com",
+        "ABD_OWNER_REPORT_TO":os.getenv("EL_GRANDE_DEFAULT_OWNER_REPORT_TO","isaiztomey7@gmail.com"),
+        "ABD_IMAP_USER":os.getenv("EL_GRANDE_DEFAULT_IMAP_USER","allbydevoll@gmail.com"),
         "ABD_IMAP_APP_PASSWORD":"",
         "ABD_DB":str(DATA / "data" / "tickets.sqlite3"),
         "ABD_BIND":"127.0.0.1",
         "ABD_DASHBOARD_PASSWORD":"",
+        "EL_GRANDE_CONTROLLER_BIND":"127.0.0.1",
         "EL_GRANDE_CONTROLLER_TOKEN":secrets.token_urlsafe(48),
         "EL_GRANDE_CONTROLLER_URL":"http://127.0.0.1:8766",
         "EL_GRANDE_QWEN_MODEL":"qwen3:4b",
@@ -75,13 +76,20 @@ def ensure_first_run_defaults():
         "SMTP_PORT":"587",
         "IMAP_HOST":"imap.gmail.com",
         "IMAP_PORT":"993",
-        "OUTREACH_FROM_NAME":"Matthew DeVall",
-        "OUTREACH_TITLE":"Operator",
-        "OUTREACH_BUSINESS_NAME":"All By DeVoll",
-        "OUTREACH_CONTACT_EMAIL":"allbydevoll@gmail.com",
-        "OUTREACH_WEBSITE":"allbydevoll.com",
+        "OUTREACH_FROM_NAME":os.getenv("EL_GRANDE_DEFAULT_FROM_NAME","Matthew DeVall"),
+        "OUTREACH_TITLE":os.getenv("EL_GRANDE_DEFAULT_TITLE","Operator"),
+        "OUTREACH_BUSINESS_NAME":os.getenv("EL_GRANDE_DEFAULT_BUSINESS_NAME","All By DeVoll"),
+        "OUTREACH_CONTACT_EMAIL":os.getenv("EL_GRANDE_DEFAULT_CONTACT_EMAIL","allbydevoll@gmail.com"),
+        "OUTREACH_WEBSITE":os.getenv("EL_GRANDE_DEFAULT_WEBSITE","allbydevoll.com"),
         "OUTREACH_AUTOSEND_ENABLED":"0"
     }
+    defaults_file=Path(__file__).resolve().parent / "defaults.env"
+    if defaults_file.exists():
+        for line in defaults_file.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k,v=line.split("=",1)
+                if k in values:
+                    values[k]=v
     existing=read_env()
     write_env({key:value for key,value in values.items() if key not in existing})
 
