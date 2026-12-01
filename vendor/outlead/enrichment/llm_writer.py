@@ -662,7 +662,10 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 paragraph_plan={"/text": {"count": 1,
                     "min_words": _SECTION_MIN_WORDS[section],
                     "max_words": _SECTION_MAX_WORDS[section]}},
-                task_id=f"outlead:{task_key}:email:{index + 1}:{section}{retry_key}",
+                prefilled_facts=[{"quote": item["quote"][:280],
+                                  "fact": item.get("claim") or item.get("fact", "")}
+                                 for item in research["facts"]],
+                task_id=f"outlead:{task_key}:research-v2:email:{index + 1}:{section}{retry_key}",
             )
         except Exception as exc:
             if isinstance(exc, ControllerUnavailable):

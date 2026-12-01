@@ -115,12 +115,15 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
 def complete_json(*, service: str, operation: str, system_prompt: str,
                   source_text: str, output_schema: dict,
                   max_output_tokens: int = 1024, paragraph_plan: dict | None = None,
+                  prefilled_facts: list[dict] | None = None,
                   task_id: str | None = None, timeout: int = 7200) -> dict:
     payload = {"service": service, "operation": operation, "system_prompt": system_prompt,
                "source_text": source_text, "output_schema": output_schema,
                "max_output_tokens": max_output_tokens}
     if paragraph_plan:
         payload["paragraph_plan"] = paragraph_plan
+    if prefilled_facts is not None:
+        payload["prefilled_facts"] = prefilled_facts
     payload["task_id"] = task_id or f"{service}:" + hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     url = _controller_url() + "/v1/tasks"

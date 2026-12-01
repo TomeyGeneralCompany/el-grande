@@ -438,6 +438,7 @@ class TaskRequest:
     output_schema: dict
     max_output_tokens: int = 1024
     paragraph_plan: dict | None = None
+    prefilled_facts: list[dict] | None = None
 
     def __post_init__(self) -> None:
         if not self.task_id or len(self.task_id) > 160 or not all(c.isalnum() or c in "_.:-" for c in self.task_id):
@@ -457,6 +458,19 @@ class TaskRequest:
             raise ControllerError("Top-level output schema must be an object")
         if self.paragraph_plan is not None and (not isinstance(self.paragraph_plan, dict) or len(self.paragraph_plan) > 80):
             raise ControllerError("Paragraph plan must be an object")
+        if self.prefilled_facts is not None:
+            if self.service != "outlead":
+                raise ControllerError("Only the deterministic outreach research stage may preload evidence")
+            if not isinstance(self.prefilled_facts, list) or len(self.prefilled_facts) > MAX_WRITE_UNITS:
+                raise ControllerError("Preloaded controller evidence is invalid")
+            if not self.prefilled_facts:
+                raise ControllerError("Preloaded controller evidence cannot be empty")
+            for item in self.prefilled_facts:
+                if (not isinstance(item, dict) or set(item) != {"quote", "fact"}
+                        or not isinstance(item["quote"], str) or not isinstance(item["fact"], str)
+                        or not item["quote"].strip() or len(item["quote"]) > 280
+                        or not item["fact"].strip() or len(item["fact"]) > 220):
+                    raise ControllerError("Preloaded controller evidence has an invalid quote or fact")
 
 
 
@@ -466,7 +480,8 @@ def request_from_json(payload: Any) -> TaskRequest:
     return TaskRequest(task_id=str(payload.get("task_id", "")), service=str(payload.get("service", "")),
         operation=str(payload.get("operation", "")), system_prompt=payload.get("system_prompt", ""),
         source_text=payload.get("source_text", ""), output_schema=payload.get("output_schema", {}),
-        max_output_tokens=payload.get("max_output_tokens", 1024), paragraph_plan=payload.get("paragraph_plan"))
+        max_output_tokens=payload.get("max_output_tokens", 1024), paragraph_plan=payload.get("paragraph_plan"),
+        prefilled_facts=payload.get("prefilled_facts"))
 
 
 def _read_schema() -> dict:
@@ -551,10 +566,28 @@ class QwenController:
         now = time.time()
         chunk_bytes = (_read_chunk_limit(request.system_prompt)
                        if request.source_text else READ_CHUNK_BYTES)
-        chunk_count = len(_chunks(request.source_text, chunk_bytes))
-        stage = "READ" if chunk_count else "WRITE"
+        chunks = _chunks(request.source_text, chunk_bytes)
+        chunk_count = len(chunks)
         units = _units(request.output_schema, request.paragraph_plan or {})
         digest = hashlib.sha256(request.source_text.encode()).hexdigest()
+        notes: list[dict] = []
+        if request.prefilled_facts is not None:
+            per_chunk: dict[int, int] = {}
+            for item in request.prefilled_facts:
+                quote, fact_text = item["quote"].strip(), item["fact"].strip()
+                matching_chunks = [index for index, chunk in enumerate(chunks)
+                                   if quote in chunk]
+                if not matching_chunks:
+                    raise ControllerError(
+                        "Preloaded evidence quote failed exact-source validation")
+                chunk_index = matching_chunks[0]
+                per_chunk[chunk_index] = per_chunk.get(chunk_index, 0) + 1
+                notes.append({"id": f"c{chunk_index + 1}f{per_chunk[chunk_index]}",
+                              "chunk": chunk_index, "quote": quote, "fact": fact_text})
+        preloaded = request.prefilled_facts is not None
+        stage = "WRITE" if preloaded else ("READ" if chunk_count else "WRITE")
+        initial_read_cursor = chunk_count if preloaded else 0
+        notes_json = json.dumps(notes, ensure_ascii=False)
         with _connect() as con:
             existing = con.execute(
                 "SELECT 1 FROM qwen_controller_tasks WHERE task_id=?",
@@ -569,13 +602,25 @@ class QwenController:
                     f"maximum {MAX_WRITE_UNITS})")
             con.execute("""INSERT OR IGNORE INTO qwen_controller_tasks
                 (task_id,service,operation,stage,source_text,source_digest,system_prompt,
-                 output_schema,paragraph_plan,notes_json,units_json,max_output_tokens,read_chunk_bytes,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (request.task_id, request.service, request.operation,
+                 output_schema,paragraph_plan,read_cursor,notes_json,units_json,max_output_tokens,
+                 read_chunk_bytes,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (request.task_id, request.service, request.operation,
                 stage, request.source_text, digest, request.system_prompt,
                 json.dumps(request.output_schema), json.dumps(request.paragraph_plan or {}),
-                "[]", json.dumps(units), request.max_output_tokens, chunk_bytes, now, now))
-            row = con.execute("SELECT service,operation,source_digest,output_schema,paragraph_plan,max_output_tokens FROM qwen_controller_tasks WHERE task_id=?", (request.task_id,)).fetchone()
-        if not row or row["service"] != request.service or row["operation"] != request.operation or row["source_digest"] != digest or row["output_schema"] != json.dumps(request.output_schema) or row["paragraph_plan"] != json.dumps(request.paragraph_plan or {}) or row["max_output_tokens"] != request.max_output_tokens:
+                initial_read_cursor, notes_json, json.dumps(units), request.max_output_tokens,
+                chunk_bytes, now, now))
+            if preloaded:
+                for chunk_index, chunk in enumerate(chunks):
+                    accepted = [fact for fact in notes if fact["chunk"] == chunk_index]
+                    accepted_digest = hashlib.sha256(json.dumps(
+                        accepted, ensure_ascii=False).encode()).hexdigest()
+                    con.execute("""INSERT OR IGNORE INTO qwen_controller_events
+                        (task_id,stage,ordinal,event,input_digest,output_digest,created_at)
+                        VALUES(?,?,?,?,?,?,?)""", (
+                            request.task_id, "READ", chunk_index, "controller_accepted",
+                            hashlib.sha256(chunk.encode()).hexdigest(), accepted_digest, now))
+            row = con.execute("SELECT service,operation,source_digest,output_schema,paragraph_plan,max_output_tokens,notes_json FROM qwen_controller_tasks WHERE task_id=?", (request.task_id,)).fetchone()
+        if not row or row["service"] != request.service or row["operation"] != request.operation or row["source_digest"] != digest or row["output_schema"] != json.dumps(request.output_schema) or row["paragraph_plan"] != json.dumps(request.paragraph_plan or {}) or row["max_output_tokens"] != request.max_output_tokens or (preloaded and row["notes_json"] != notes_json):
             raise ControllerError("Task ID already belongs to a different request")
 
     def _claim(self, task_id: str) -> str:

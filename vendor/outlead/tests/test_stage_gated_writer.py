@@ -63,6 +63,12 @@ class WriterStageGateTests(unittest.TestCase):
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
             packets.append(kwargs["source_text"])
+            self.assertTrue(kwargs["prefilled_facts"])
+            self.assertTrue(all(set(item) == {"quote", "fact"}
+                                for item in kwargs["prefilled_facts"]))
+            self.assertTrue(all(item["quote"] in kwargs["source_text"]
+                                for item in kwargs["prefilled_facts"]))
+            self.assertNotIn("imaginary fleet of 19 trucks", kwargs["source_text"])
             return qwen_result(kwargs["operation"], kwargs["source_text"])
 
         with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
