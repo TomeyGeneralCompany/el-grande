@@ -133,8 +133,21 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertNotIn("REWRITE THE PARAGRAPH", prompts[0])
         self.assertIn("REWRITE THE PARAGRAPH", prompts[1])
         self.assertEqual(failure["section"], "tailored_benefit")
-        self.assertIn("word count", failure["reason"])
+        self.assertNotIn("word count", failure["reason"])
         self.assertEqual(failure["attempt"], 3)
+
+    def test_short_researched_benefit_passes_without_word_count_gate(self):
+        research = {"service_matches": [{
+            "service_id": "routine_trash",
+            "reason": "Roofing contractors generate packaging and ordinary waste.",
+        }]}
+        service = [{"id": "routine_trash", "description": "scheduled business trash pickup"}]
+        errors = llm_writer._section_gate_errors(
+            "tailored_benefit",
+            "Roofing contractors could use scheduled business trash pickup.",
+            lead={"name": "Baker Roofing", "category": "Roofing contractor"},
+            research=research, service=service)
+        self.assertEqual(errors, [])
 
     def test_property_holding_company_gets_operations_based_service_fits(self):
         lead = {**LEAD, "name": "Tommy General Company",

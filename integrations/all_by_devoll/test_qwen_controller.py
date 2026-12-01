@@ -30,8 +30,7 @@ class ControllerTests(unittest.TestCase):
             task_id="test:chunk-gates", service="outlead", operation="draft",
             system_prompt="Write only from the provided source.",
             source_text="A" * (controller.READ_CHUNK_BYTES + 1),
-            output_schema=schema, paragraph_plan={"/body": {
-                "count": 2, "min_words": 1, "max_words": 10}})
+            output_schema=schema, paragraph_plan={"/body": {"count": 2}})
         calls = []
 
         def fake_infer(system, user, active_schema, max_tokens):
@@ -92,11 +91,8 @@ class ControllerTests(unittest.TestCase):
                 (request.task_id,)).fetchall()
         self.assertEqual([row["event"] for row in events], ["controller_accepted"])
 
-    def test_paragraph_review_uses_same_hyphenated_word_count_as_writer(self):
-        value = ("Your retail-focused location could benefit from scheduled trash "
-                 "pickup to keep waste manageable during peak periods annually.")
-        self.assertEqual(len(value.split()), 17)
-        self.assertEqual(controller._word_count(value), 18)
+    def test_paragraph_review_ignores_legacy_word_count_bounds(self):
+        value = "Clear, concise benefit."
         schema = {"type": "object", "properties": {"text": {
             "type": "string", "minLength": 1}}, "required": ["text"],
             "additionalProperties": False}
@@ -106,6 +102,7 @@ class ControllerTests(unittest.TestCase):
             operation="write_outreach_tailored_benefit",
             system_prompt="Write one supported paragraph.", source_text=source,
             output_schema=schema,
+            # Ignore stale bounds persisted by earlier El Grande releases.
             paragraph_plan={"/text": {"count": 1, "min_words": 18, "max_words": 18}},
             prefilled_facts=[{"quote": "Retail services and operating details.",
                               "fact": "The site describes retail services."}])
@@ -174,7 +171,7 @@ class ControllerTests(unittest.TestCase):
             system_prompt="", source_text="The customer asked about a service visit.",
             output_schema={"type":"object","properties":{"body":{"type":"string"}},
                            "required":["body"],"additionalProperties":False},
-            paragraph_plan={"/body":{"count":2,"min_words":1,"max_words":20}})
+            paragraph_plan={"/body":{"count":2}})
         def fake_infer(system, user, active_schema, max_tokens):
             if "READ stage" in system:
                 quote = user.split("\n", 1)[1]

@@ -38,7 +38,6 @@ NUM_THREADS = max(1, int(os.getenv("EL_GRANDE_QWEN_NUM_THREADS", "4")))
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "outlead"}
-_WORD_RE = re.compile(r"[A-Za-z0-9']+")
 _OLLAMA_INFERENCE_LOCK = threading.Lock()
 
 
@@ -157,14 +156,9 @@ def _units(schema: dict, plan: dict) -> list[dict]:
             count = paragraph.get("count")
             if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 40:
                 raise ControllerError(f"Paragraph plan count is invalid at {pointer}")
-            minimum = paragraph.get("min_words", 1)
-            maximum = paragraph.get("max_words", 180)
-            if (not isinstance(minimum, int) or isinstance(minimum, bool) or minimum < 1
-                    or not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < minimum):
-                raise ControllerError(f"Paragraph word bounds are invalid at {pointer}")
             for index in range(count):
                 units.append({"path": path, "spec": spec, "paragraph": index,
-                              "count": count, "min_words": minimum, "max_words": maximum})
+                              "count": count})
         else:
             units.append({"path": path, "spec": spec})
 
@@ -529,11 +523,6 @@ def _fact_terms(text: str) -> set[str]:
     return {term for term in re.findall(r"[\w'-]{3,}", text.casefold())}
 
 
-def _word_count(text: str) -> int:
-    """Use the same tokenization as the outreach paragraph gate."""
-    return len(_WORD_RE.findall(text))
-
-
 def _select_facts(notes: list[Any], query: str, byte_limit: int) -> list[dict]:
     terms = _fact_terms(query)
     candidates = []
@@ -740,9 +729,6 @@ class QwenController:
                         paragraphs = re.split(r"\n\s*\n", value.strip()) if isinstance(value, str) else []
                         if len(paragraphs) != len(planned_units):
                             reject_final_review("Final review found an incomplete paragraph sequence")
-                        if any(not unit["min_words"] <= _word_count(paragraph) <= unit["max_words"]
-                               for paragraph, unit in zip(paragraphs, planned_units)):
-                            reject_final_review("Final review found a paragraph outside its word bounds")
                     final_digest = hashlib.sha256(json.dumps(
                         {"result": output, "unit_evidence": evidence_by_unit},
                         ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -776,8 +762,6 @@ class QwenController:
                     review_error = "review requires paragraph text"
                 elif "paragraph" in unit and len(re.split(r"\n\s*\n", value.strip())) != 1:
                     review_error = "review rejected multiple paragraphs in one paragraph unit"
-                elif "paragraph" in unit and not unit["min_words"] <= _word_count(value) <= unit["max_words"]:
-                    review_error = "review rejected paragraph word count outside the requested bounds"
                 else:
                     review_error = ""
 
@@ -827,7 +811,7 @@ class QwenController:
                 partial = json.loads(row["result_json"])
                 if "paragraph" in unit:
                     task = (f"Write paragraph {unit['paragraph']+1} of {unit['count']} for field {pointer}. "
-                            f"Use {unit['min_words']} to {unit['max_words']} words. Return just the paragraph as value.")
+                            "Use as much detail as needed to explain the point clearly. Return just this paragraph as value.")
                 else:
                     task = f"Fill field {pointer}. " + str(unit["spec"].get("description", "Return the value for this field."))
                 system = row["system_prompt"] + "\n\nWRITE stage: complete only the one current field/paragraph described by the controller. Use only the accepted evidence supplied below for source facts. Do not add fields, continue to another paragraph, or claim task completion. Return the IDs of the evidence records that support your output."
