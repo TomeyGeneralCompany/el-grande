@@ -1,0 +1,109 @@
+name: El Grande Qwen email preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      business_website:
+        description: Public business website to read and preview
+        required: true
+        type: string
+      business_name:
+        description: Business name (leave blank to use the website domain)
+        required: false
+        type: string
+      business_category:
+        description: Business type (for example, jewelry store or metal fabricator)
+        required: false
+        default: local business
+        type: string
+      recipient:
+        description: Optional recipient override; otherwise use an email found on the website
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    # Register the El Grande laptop as a self-hosted runner for this repository.
+    # It must run under the same Linux user that owns the local Qwen controller.
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 45
+    steps:
+      - name: Check out El Grande
+        uses: actions/checkout@v4
+
+      - name: Load local El Grande settings
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          config_file="$HOME/.config/el-grande/desk.env"
+          if [[ ! -r "$config_file" ]]; then
+            echo "Missing $config_file. Launch El Grande once to create its local controller settings." >&2
+            exit 1
+          fi
+          python3 - "$config_file" "$GITHUB_ENV" <<'PY'
+          import sys
+          from pathlib import Path
+          values = {}
+          for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+              if "=" in line and not line.lstrip().startswith("#"):
+                  key, value = line.split("=", 1)
+                  values[key.strip()] = value.strip()
+          token = values.get("EL_GRANDE_CONTROLLER_TOKEN", "")
+          if len(token) < 32:
+              raise SystemExit("The local Qwen controller token is missing or invalid.")
+          with open(sys.argv[2], "a", encoding="utf-8") as output:
+              output.write("EL_GRANDE_CONTROLLER_TOKEN=" + token + "\n")
+              output.write("EL_GRANDE_CONTROLLER_URL=" + values.get("EL_GRANDE_CONTROLLER_URL", "http://127.0.0.1:8766") + "\n")
+              # The runner is a separate system service; it does not inherit
+              # the outreach identity configured by the El Grande desktop app.
+              # Export only fields required to render a preview, never mailbox
+              # credentials or other private settings.
+              for key in (
+                  "OUTREACH_FROM_NAME", "OUTREACH_TITLE",
+                  "OUTREACH_BUSINESS_NAME", "OUTREACH_PHONE",
+                  "OUTREACH_CONTACT_EMAIL", "OUTREACH_WEBSITE",
+                  "OUTREACH_REPLY_NOTE", "OUTREACH_WHAT_YOU_SELL",
+                  "OUTREACH_ANGLE", "SMTP_EMAIL",
+              ):
+                  if key in values:
+                      output.write(key + "=" + values[key] + "\n")
+          print("::add-mask::" + token)
+          PY
+
+      - name: Verify installed controller and start local service
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          for file in qwen_controller.py qwen_controller_server.py; do
+            if ! cmp -s "integrations/all_by_devoll/$file" "/opt/el-grande/integrations/all_by_devoll/$file"; then
+              echo "::error::Installed controller differs from checkout ($file). Install the current El Grande package before previewing."
+              exit 1
+            fi
+          done
+          systemctl --user daemon-reload
+          systemctl --user start el-grande-qwen-controller.service
+          if ! PYTHONPATH=vendor/outlead /usr/bin/python3 -c 'from controller_client import controller_health; controller_health()'; then
+            systemctl --user show el-grande-qwen-controller.service --property=ActiveState,SubState,Result,ExecMainStatus
+            exit 1
+          fi
+
+      - name: Run the website proposal preview on local Qwen
+        env:
+          PYTHONPATH: ${{ github.workspace }}/vendor/outlead
+          PREVIEW_WEBSITE: ${{ inputs.business_website }}
+          PREVIEW_NAME: ${{ inputs.business_name }}
+          PREVIEW_CATEGORY: ${{ inputs.business_category }}
+          PREVIEW_RECIPIENT: ${{ inputs.recipient }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          /usr/bin/python3 vendor/outlead/tools/preview_proposal.py \
+            --website "$PREVIEW_WEBSITE" \
+            --name "$PREVIEW_NAME" \
+            --category "$PREVIEW_CATEGORY" \
+            --recipient "$PREVIEW_RECIPIENT"

@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             try:
-                self._json(200, controller.health())
+                self._json(200, {**controller.health(), "protocol_version": 1})
             except controller.ControllerError as exc:
                 self._json(503, {"ok": False, "model": controller.MODEL, "error": str(exc)[:200]})
             return
@@ -71,10 +71,22 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(self.rfile.read(int(length)))
             request = controller.request_from_json(payload)
-            state = controller.QwenController().run(request)
+            state = controller.QwenController().advance(request)
+            if state.get("stage") == "READ":
+                log.info("Qwen checkpoint: task=%s stage=READ read=%d/%d",
+                         state.get("task_id", ""),
+                         state.get("read_cursor", 0), state.get("read_total", 0))
+            else:
+                log.info("Qwen checkpoint: task=%s stage=%s write=%d/%d",
+                         state.get("task_id", ""), state.get("stage", ""),
+                         state.get("unit_cursor", 0), state.get("unit_total", 0))
             self._json(200, state)
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._json(400, {"error": "invalid JSON request"})
+        except controller.TransientControllerError as exc:
+            # The client retries 503 with the same task ID, so any completed
+            # READ/WRITE checkpoints remain intact across local Ollama hiccups.
+            self._json(503, {"error": str(exc)[:500]})
         except (ValueError, TypeError, controller.ControllerError) as exc:
             log.info("Controller request rejected: %s", type(exc).__name__)
             self._json(422, {"error": str(exc)[:500]})

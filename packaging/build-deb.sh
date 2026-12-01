@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
-VERS="${1:-0.17.0}"
+VERS="${1:-0.18.11}"
 OUT="$ROOT/artifacts"
 PKG="$ROOT/build/el-grande-package"
 rm -rf "$PKG"
@@ -42,5 +42,22 @@ Description: El Grande local operations and outreach
  email outreach with an authenticated local Qwen controller.
 EOF
 chmod 755 "$PKG/opt/el-grande/packaging/el-grande-launcher.py"
+cat >"$PKG/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -n "${2:-}" ]; then
+    for bus in /run/user/[0-9]*/bus; do
+        [ -S "$bus" ] || continue
+        uid=${bus#/run/user/}
+        uid=${uid%/bus}
+        user=$(getent passwd "$uid" | cut -d: -f1)
+        [ -n "$user" ] || continue
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" systemctl --user daemon-reload || continue
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" systemctl --user try-restart el-grande-qwen-controller.service || echo "El Grande controller restart failed for $user" >&2
+    done
+fi
+exit 0
+POSTINST
+chmod 755 "$PKG/DEBIAN/postinst"
 dpkg-deb --root-owner-group --build "$PKG" "$OUT/el-grande_${VERS}_all.deb"
 echo "Package: $OUT/el-grande_${VERS}_all.deb"

@@ -231,11 +231,14 @@ SMTP = {
 # Set these in .env (see .env.example); the defaults below are placeholders
 # and the sender refuses to run live until you replace them.
 OUTREACH_IDENTITY = {
-    "from_name": os.environ.get("OUTREACH_FROM_NAME", "Your Name"),
-    "title": os.environ.get("OUTREACH_TITLE", "Founder"),
-    "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "All by Devoll"),
-    # href target; the email displays the business name, not the raw URL
-    "website": os.environ.get("OUTREACH_WEBSITE", "example.com"),
+    "from_name": os.environ.get("OUTREACH_FROM_NAME", "Matthew DeVall"),
+    "title": os.environ.get("OUTREACH_TITLE", "Operator"),
+    "business_name": os.environ.get("OUTREACH_BUSINESS_NAME", "All By DeVoll"),
+    "phone": os.environ.get("OUTREACH_PHONE", ""),
+    "email": os.environ.get("OUTREACH_CONTACT_EMAIL") or os.environ.get("SMTP_EMAIL", ""),
+    # Store the host/path only; renderers add https:// when making links.
+    "website": (os.environ.get("OUTREACH_WEBSITE", "example.com")
+                .strip().removeprefix("https://").removeprefix("http://").strip("/")),
     "calendly_url": os.environ.get("OUTREACH_BOOKING_URL",
                                    "https://calendly.com/your-handle/intro-call"),
     "reply_note": os.environ.get(
@@ -261,13 +264,14 @@ _DEFAULT_OUTREACH_SERVICES = {
     "scrap_metal": "scrap metal collection for welders and contractors",
     "construction_debris": "construction debris and trash removal",
     "vehicle_maintenance": "business vehicle service and maintenance",
+    "snow_removal": "commercial snow plowing and winter lot clearing",
 }
 OUTREACH_OFFER = {
     "what_you_sell": os.environ.get(
         "OUTREACH_WHAT_YOU_SELL",
-        "All by Devoll provides affordable cleanouts, routine trash removal, scrap metal collection, construction debris removal, and business vehicle servicing and maintenance in Manistee County."),
-    # Service descriptions are the operator-editable catalog supplied to
-    # Qwen's research stage and required intro paragraph.
+        "All By DeVoll is a mobile mechanic service based in Manistee County. We also provide cleanouts and removal of old stock and fixtures, scheduled business trash pickup, scrap metal collection, construction debris removal, business vehicle service and maintenance, and commercial snow plowing and winter lot clearing."),
+    # Service descriptions are the operator-editable catalog used by the
+    # deterministic controller assessment and the required intro paragraph.
     "services": _DEFAULT_OUTREACH_SERVICES,
     "service_keywords": {
         "cleanouts": ["cleanout", "old", "stock", "fixture", "jewelry", "display"],
@@ -275,6 +279,7 @@ OUTREACH_OFFER = {
         "scrap_metal": ["scrap", "metal", "welding", "welder", "fabrication"],
         "construction_debris": ["construction", "debris", "job-site", "contractor"],
         "vehicle_maintenance": ["vehicle", "servicing", "maintenance", "fleet"],
+        "snow_removal": ["snow", "plowing", "plow", "winter", "lot clearing"],
     },
     # Keep the business value claim careful: no invented savings or fixed
     # quote. The owner can set the exact offer in El Grande Settings.

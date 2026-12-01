@@ -75,6 +75,11 @@ def ensure_first_run_defaults():
         "SMTP_PORT":"587",
         "IMAP_HOST":"imap.gmail.com",
         "IMAP_PORT":"993",
+        "OUTREACH_FROM_NAME":"Matthew DeVall",
+        "OUTREACH_TITLE":"Operator",
+        "OUTREACH_BUSINESS_NAME":"All By DeVoll",
+        "OUTREACH_CONTACT_EMAIL":"allbydevoll@gmail.com",
+        "OUTREACH_WEBSITE":"allbydevoll.com",
         "OUTREACH_AUTOSEND_ENABLED":"0"
     }
     existing=read_env()

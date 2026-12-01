@@ -31,8 +31,9 @@ def section(settings):
 
     return (
         '<section id="outreach-email"><h2>Email outreach</h2>'
-        '<p class="muted">Configure your sending mailbox here. Prospect records, campaign drafts, '
-        'reply handling, opt-outs and paced follow-ups are managed in the local Outreach app.</p>'
+        '<p class="muted">Configure the sender mailbox and the phone, public email, and website that '
+        'appear in every email template. Prospect records, campaign drafts, reply handling, opt-outs, '
+        'and paced follow-ups are managed in the local Outreach app.</p>'
         '<p class="notice">' + html.escape(state + identity_state) + '</p>'
         '<details class="details" open><summary>' +
         ("Edit email setup" if configured else "Set up email outreach") +
@@ -50,21 +51,28 @@ def section(settings):
         _field(settings, "OUTREACH_FROM_NAME", "Your name") +
         _field(settings, "OUTREACH_TITLE", "Your title") +
         _field(settings, "OUTREACH_BUSINESS_NAME", "Business name") +
+        _field(settings, "OUTREACH_PHONE", "Business phone number (optional)", "tel",
+               "Included in the contact block when provided; email and website work without it.") +
+        _field(settings, "OUTREACH_CONTACT_EMAIL", "Public business email", "email",
+               "Defaults to the sending email address when left blank.") +
         _field(settings, "OUTREACH_WEBSITE", "Business website") +
         _field(settings, "OUTREACH_BOOKING_URL", "Booking or contact link", "url") +
         '<h3>What the campaign offers</h3>' +
         _field(settings, "OUTREACH_WHAT_YOU_SELL", "Service or offer") +
         _field(settings, "OUTREACH_ANGLE", "Reason a prospect may need it") +
         _field(settings, "OUTREACH_REPLY_NOTE", "Email footer and opt-out instructions") +
-        '<p class="hint">Preparation creates drafts but sends nothing. Test delivery and review the Qwen drafts '
-        'before enabling this setting. When enabled, the background timer sends due first emails and later '
-        'steps within the daily cap. Any reply pauses the sequence; an opt-out suppresses that address. '
-        'New installations keep sending paused until you enable it.</p>'
+        '<p class="hint">Preparation checks the contact, then the controller assesses website evidence and service fit. '
+        'The controller fills a fixed template for the greeting, sender introduction, All By DeVoll service summary, '
+        'website-research transition, contact invitation, closing thanks, signature, and inline logo. '
+        'Qwen receives only verified research and the selected service fit, then writes the business-specific benefit paragraph. '
+        'Each section and the full sequence must pass the controller gates before it is eligible for automatic sending. There is no per-email '
+        'approval step. When enabled, the background timer sends due emails within the daily cap. Any reply pauses '
+        'the sequence; an opt-out suppresses that address. New installations keep sending paused until you enable it.</p>'
         '<label>Automatic campaign sending<select name="OUTREACH_AUTOSEND_ENABLED">' +
         options +
         '</select></label><button type="submit">Save email and outreach settings</button></form>'
         '<p><a href="http://127.0.0.1:5050/prospects">Open Manistee prospects</a></p>'
-        '<p><a href="http://127.0.0.1:5050/email-drafts">Review Qwen email previews</a></p>'
+        '<p><a href="http://127.0.0.1:5050/email-drafts">View Qwen controller gate results</a></p>'
         '<p><a href="http://127.0.0.1:5050/outreach/sender">Review email sends and test delivery</a></p>'
         '</details></section>'
     )

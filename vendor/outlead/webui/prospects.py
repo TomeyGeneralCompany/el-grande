@@ -1,10 +1,16 @@
 """Local screen for the installed Manistee County starter contact list."""
 import html
 import json
-from datetime import datetime
+import base64
+import hashlib
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
-from flask import Blueprint, Response, redirect
+from flask import Blueprint, Response, jsonify, request
 
+from enrichment import llm_writer
+from enrichment.harvester import harvest_site
+from sequencer import mailer, templates
 from storage import store
 
 bp = Blueprint("prospects", __name__)
@@ -15,17 +21,17 @@ def email_drafts_page():
     with store.connect() as conn:
         cur = conn.execute(
             """SELECT place_key,name,email,category,website,website_text,
-                      llm_emails,email_review_status
+                      llm_emails,email_gate_status
                FROM leads WHERE llm_emails IS NOT NULL ORDER BY name"""
         )
         columns = [d[0] for d in cur.description]
         rows = [dict(zip(columns, row)) for row in cur.fetchall()]
     cards = "".join(_draft_card(row) for row in rows)
     if not cards:
-        cards = "<section>No Qwen draft previews yet. Use “Check and draft saved emails” on the prospects page.</section>"
+        cards = "<section>No Qwen sequences yet. Prepare the saved prospect emails to run the controller gates.</section>"
     return Response("""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen email previews | El Grande</title><style>
+<title>Qwen controller gates | El Grande</title><style>
 body{margin:0;background:#101512;color:#edf5f0;font:15px/1.55 system-ui,sans-serif}
 header,main{max-width:1100px;margin:auto;padding:22px}header{background:#164c48}
 a{color:#71ddd0}section,.draft{background:#1a2521;border:1px solid #33463f;
@@ -33,11 +39,14 @@ border-radius:12px;padding:18px;margin:16px 0}h1,h2,h3{line-height:1.2}
 .muted{color:#bed0c7;font-size:13px}.email{background:#fff;color:#111;
 border-radius:8px;padding:18px;margin:12px 0;max-width:650px}
 .email p{white-space:pre-wrap;margin:0 0 14px}.pass{color:#78e0a7}
-button{background:#0c9d91;color:white;border:0;border-radius:8px;padding:12px 16px;
-font-weight:700;cursor:pointer}.status{font-weight:700}
-</style><header><h1>Qwen email previews</h1>
-<p>Every draft is generated locally, checked paragraph by paragraph, and held for review.
-Nothing is sent while drafting. A sequence must be approved here before it can enter the send queue.</p>
+.status{font-weight:700}
+</style><header><h1>Qwen controller gates</h1>
+<p>The controller assesses source facts and service fit, then fills a fixed template with the
+greeting, sender introduction, All By DeVoll service summary, research transition, contact invitation,
+closing thanks, signature, and inline logo. Qwen receives only the bounded packet and writes the
+business-specific service-benefit paragraph. Each section must pass in order. A complete sequence enters the automatic send queue;
+there is no per-message approval step. Sending still follows your mailbox setup, campaign switch,
+daily cap, reply pause, and opt-out rules.</p>
 <a href="/prospects">Back to Manistee County prospects</a></header><main>"""+cards+"""</main></html>""",
                     mimetype="text/html")
 
@@ -47,13 +56,13 @@ def _draft_card(row):
     try:
         draft = json.loads(row.get("llm_emails") or "")
     except (json.JSONDecodeError, TypeError):
-        return "<section>Blocked: the saved preview is not valid JSON.</section>"
+        return "<section>Blocked: the saved sequence is not valid JSON.</section>"
     gates = draft.get("gate_checklist") or {}
     names = (
         ("evidence_quotes_verified", "Research quotes match saved website text"),
         ("all_three_emails_have_greeting", "All three emails have a polite greeting"),
-        ("all_three_emails_thank_reader", "All three thank the reader"),
-        ("all_three_identify_business_and_services", "All three identify All by Devoll and its services"),
+        ("all_three_emails_have_closing_thanks", "All three thank the reader and close politely"),
+        ("all_three_identify_business_and_services", "All three identify All By DeVoll and its services"),
         ("all_three_have_researched_service_benefit", "All three connect a service to this business"),
         ("all_three_invite_contact", "All three invite the reader to contact us"),
         ("all_paragraphs_passed_sequential_gate", "Every paragraph passed its stage gate"),
@@ -71,16 +80,15 @@ def _draft_card(row):
     for index, step in enumerate(draft.get("steps") or [], 1):
         sections = step.get("sections") or {}
         parts = "".join("<p>"+esc(sections.get(key))+"</p>" for key in
-                        ("greeting","thanks","business_intro","tailored_benefit","invitation"))
+                        ("greeting", "business_intro", "research_intro",
+                         "tailored_benefit", "invitation", "closing"))
         steps_html.append(
             '<div class="email"><h3>'+f"Email {index}: "+esc(step.get("subject"))+
             "</h3>"+parts+"</div>"
         )
-    status = row.get("email_review_status") or draft.get("review_status") or "pending"
-    approve = ""
-    if status == "pending" and draft.get("gates_passed") is True:
-        approve = ('<form method="post" action="/email-drafts/'+esc(row["place_key"])+'/approve">'
-                   '<button type="submit">Approve this sequence for the send queue</button></form>')
+    status = row.get("email_gate_status") or "blocked"
+    status_label = ("Controller passed; queued automatically" if status == "passed"
+                    else "Blocked; will not send")
     source = research.get("source_url")
     if not isinstance(source, str) or not source.lower().startswith(("https://", "http://")):
         source = ""
@@ -88,30 +96,120 @@ def _draft_card(row):
                    if source else "No website URL saved")
     return ('<article class="draft"><h2>'+esc(row.get("name"))+
             '</h2><div class="muted">'+esc(row.get("category"))+" · "+
-            esc(row.get("email"))+" · Review status: <span class='status'>"+
-            esc(status)+"</span></div><h3>Controller gate checklist</h3><ul>"+
+            esc(row.get("email"))+" · <span class='status'>"+
+            esc(status_label)+"</span></div><h3>Controller gate checklist</h3><ul>"+
             checklist+"</ul><h3>Saved business research</h3><p>"+source_html+
-            "</p><ul>"+evidence+"</ul>"+ "".join(steps_html)+approve+"</article>")
+            "</p><ul>"+evidence+"</ul>"+ "".join(steps_html)+"</article>")
 
 
-@bp.route("/email-drafts/<path:place_key>/approve", methods=["POST"])
-def approve_email_draft(place_key):
-    lead = None
-    with store.connect() as conn:
-        lead = store.lead_row(conn, place_key)
-        if not lead:
-            return Response("Prospect not found.", status=404)
-        try:
-            draft = json.loads(lead.get("llm_emails") or "")
-        except (json.JSONDecodeError, TypeError):
-            return Response("Draft is not valid JSON and cannot be approved.", status=409)
-        from enrichment.llm_writer import validate_saved_draft
-        if not validate_saved_draft(lead, draft, lead.get("website_text") or ""):
-            return Response("The saved research or email content failed revalidation; regenerate it before approval.", status=409)
-        store.set_email_review_status(
-            conn, place_key, "approved",
-            datetime.now().astimezone().isoformat(timespec="seconds"))
-    return redirect("/email-drafts", code=303)
+
+@bp.route("/api/prospects/preview-proposal", methods=["POST"])
+def preview_proposal():
+    """Run the production website research and Qwen gates without saving or sending."""
+    data = request.get_json(force=True, silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Preview details must be sent as a JSON object."}), 400
+    website = str(data.get("website") or "").strip()
+    category = str(data.get("category") or "local business").strip()[:120]
+    if len(website) > 2048 or not website.startswith(("https://", "http://")):
+        return jsonify({"error": "Enter a website beginning with https:// or http://."}), 400
+
+    try:
+        parsed = urlsplit(website)
+    except ValueError:
+        return jsonify({"error": "Enter a valid public business website URL."}), 400
+    if not parsed.hostname or parsed.username or parsed.password:
+        return jsonify({"error": "Enter a public business website URL."}), 400
+    try:
+        if not ip_address(parsed.hostname).is_global:
+            return jsonify({"error": "The test website must use a public address."}), 400
+    except ValueError:
+        pass
+
+    name = str(data.get("name") or parsed.hostname.removeprefix("www.")).strip()[:160]
+    requested_recipient = str(data.get("recipient") or "").strip()[:254]
+    try:
+        harvested = harvest_site("qwen-proposal-preview", website)
+        if not harvested.page_text:
+            return jsonify({"error": "Could not read usable text from that website."}), 422
+        # The supplied URL is the prospect's website. Search it (including
+        # contact pages) for the prospect's public email unless the user gave
+        # an explicit preview-only recipient override.
+        recipient = requested_recipient or str(getattr(harvested, "email", "") or "").strip()
+        recipient_source = (
+            "provided" if requested_recipient
+            else str(getattr(harvested, "source", "") or "") or None
+        )
+        recipient_source_url = None
+        if recipient and recipient_source and recipient_source != "provided":
+            recipient_source_url = (
+                website if recipient_source == "homepage" else recipient_source
+            )
+        # Identical inputs reuse the controller checkpoint after a transient
+        # local-model failure; changed site text or sender settings get a new ID.
+        task_identity = json.dumps({
+            "name": name, "category": category, "website": website,
+            "site_text": harvested.page_text,
+            "sender": llm_writer.OUTREACH_IDENTITY,
+            "offer": llm_writer.OUTREACH_OFFER,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        task_key = hashlib.sha256(task_identity.encode("utf-8")).hexdigest()[:32]
+        lead = {"place_key": "qwen-proposal-preview-" + task_key, "name": name,
+                "category": category, "fit_reason": "", "website": website,
+                "website_text": harvested.page_text}
+        research = llm_writer._make_research(lead, harvested.page_text)
+        if research is None:
+            return jsonify({"error": "The site text was captured, but the controller could not build a research packet. Check the configured service catalog."}), 422
+        gate_failure = {}
+        draft = llm_writer.compose_emails(
+            lead, harvested.page_text, diagnostics=gate_failure)
+        if not draft:
+            section = str(gate_failure.get("section") or "unknown section")
+            reason = str(gate_failure.get("reason") or "the writer did not return a valid draft")
+            attempt = gate_failure.get("attempt")
+            attempt_text = f" after {attempt} attempts" if attempt else ""
+            if section == "contact details":
+                message = f"Email template setup is incomplete: {reason}."
+            elif section == "tailored_benefit":
+                message = (f"Qwen could not complete the researched benefit paragraph{attempt_text}: "
+                           f"{reason}.")
+            else:
+                message = f"Controller stopped at {section}{attempt_text}: {reason}."
+            return jsonify({"error": message}), 422
+        lead.update({"llm_emails": draft, "email_gate_status": "passed"})
+        emails = []
+        decoded = json.loads(draft)
+        for index, step in enumerate(decoded["steps"]):
+            rendered = templates.render_email("preview", index, lead)
+            if rendered is None:
+                return jsonify({"error": f"Email {index + 1} failed controller revalidation."}), 422
+            subject, body, html_body = rendered
+            logo = mailer._all_by_devoll_logo()
+            if logo is not None and "cid:all-by-devoll-logo" in html_body:
+                logo_data = base64.b64encode(logo.read_bytes()).decode("ascii")
+                html_body = html_body.replace(
+                    "cid:all-by-devoll-logo", f"data:image/png;base64,{logo_data}")
+            catalog = llm_writer._service_catalog()
+            selected = {item["service_id"]: catalog[item["service_id"]]
+                        for item in research["service_matches"]}
+            emails.append({
+                "number": index + 1,
+                "subject": subject,
+                "body": body,
+                "html": html_body,
+                "service_ids": step.get("service_ids", []),
+                "services": [selected[item] for item in step.get("service_ids", [])
+                             if item in selected],
+            })
+        return jsonify({"ok": True, "sent": False, "saved": False,
+                        "name": name, "website": website, "recipient": recipient or None,
+                        "recipient_source": recipient_source,
+                        "recipient_source_url": recipient_source_url,
+                        "research": research["facts"],
+                        "service_fits": research["service_matches"],
+                        "gates": decoded["gate_checklist"], "emails": emails})
+    except Exception as exc:
+        return jsonify({"error": f"Preview failed ({type(exc).__name__}): {exc}"}), 502
 
 
 @bp.route("/prospects")
@@ -162,25 +260,43 @@ font-weight:700;cursor:pointer}button:disabled{opacity:.6}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:11px;
 border-bottom:1px solid #34453e;vertical-align:top}th{position:sticky;top:0;background:#23322c}
 .table{overflow:auto;max-height:68vh}.hint{color:#bed0c7;font-size:13px}
+.preview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.preview-grid label{display:grid;gap:5px;font-size:13px}.preview-grid input{box-sizing:border-box;
+width:100%;padding:10px;border:1px solid #53665d;border-radius:7px;background:#111a16;color:#fff}
+.preview-email{background:#111a16;border:1px solid #33463f;border-radius:10px;padding:16px;margin:14px 0}
+.preview-email pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111;padding:16px;border-radius:8px}
+.preview-email iframe{width:100%;height:600px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
+.preview-services{color:#b9eee5}.preview-result{margin-top:18px}
 </style><header><h1>Manistee County prospects</h1>
 <div>Saved call-sheet contacts and public Chamber directory discoveries · stored in local SQLite</div></header>
 <main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
 <div class="card"><strong>"""+str(phones)+"""</strong>public phone numbers</div></div>
+<section id="proposal-preview"><strong>Preview the real outreach sequence — nothing sends</strong>
+<p class="hint">Enter your own website or another business website. El Grande reads the public site, runs the same controller and local Qwen stages used for outreach, then displays all three finished emails, selected services, research evidence, and gate results. The preview does not send email, create a prospect, or add anything to a campaign queue. It does not use SMTP.</p>
+<div class="preview-grid">
+<label>Business website<input id="preview-website" type="url" placeholder="https://example.com" required></label>
+<label>Business name<input id="preview-name" type="text" placeholder="Defaults to the website domain"></label>
+<label>Business type or category<input id="preview-category" type="text" placeholder="Jewelry store, welder, construction company"></label>
+<label>Recipient email (display only)<input id="preview-recipient" type="email" placeholder="Optional; never sent"></label>
+</div>
+<p><button id="preview-button" onclick="previewProposal()">Generate all three email previews</button></p>
+<p id="preview-status" class="hint" aria-live="polite"></p><div id="preview-result" class="preview-result"></div></section>
 <section><strong>Find more Manistee businesses</strong><p class="hint">Scan the public Chamber member directory in resumable batches of 100.
 Use the button again to continue through later members.
 El Grande keeps county ZIP matches eligible for outreach, flags other locations for review,
-then visits public business websites to find published emails and prepare local Qwen drafts.
+then visits public business websites to find published emails and prepare local Qwen sequences.
 The scan does not send email; automatic sending remains governed by your Email outreach setting.</p>
 <div class="actions"><button id="discover" onclick="discoverBusinesses()">Scan next Chamber batch and find emails</button>
 <button id="prepare" onclick="prepareContacts()">Check and draft saved emails</button></div>
 <strong>Email workflow</strong><p class="hint">Save your SMTP/IMAP account and sender identity in
 <a href="http://127.0.0.1:8765/settings#outreach-email">El Grande Settings</a>. Then prepare the listed emails:
-the app checks syntax and mail-domain DNS, qualifies the record, and asks local Qwen to draft a
-three-step sequence. Preparation never sends. Review drafts and test delivery first; the campaign timer
-respects the daily cap, reply pause and opt-out suppression.</p>
+the app checks syntax and mail-domain DNS, qualifies the record, and assesses website facts and service fit
+deterministically before asking local Qwen to write a three-step sequence from that bounded packet.
+Every paragraph must pass its controller gate before the sequence is eligible for automatic sending.
+No per-message approval is required; the campaign timer respects the daily cap, reply pause and opt-out suppression.</p>
 <div class="actions">
-<a href="/outreach">Open email campaigns</a><a href="/email-drafts">Review Qwen email previews</a><a href="/terminal">View run progress</a>
+<a href="/outreach">Open email campaigns</a><a href="/email-drafts">View Qwen controller gate results</a><a href="/terminal">View run progress</a>
 <a href="/">Open prospecting</a></div>
 <p id="status" class="hint" aria-live="polite"></p></section>
 <div class="table"><table><thead><tr><th>Business</th><th>Area</th><th>Source</th><th>Website</th><th>Public email</th>
@@ -195,4 +311,39 @@ s.textContent='Started. Follow live progress on the Outreach terminal.';
 function prepareContacts(){return startJob('prepare','/api/prospects/prepare',
 'Checking saved emails and preparing local Qwen drafts…')}
 function discoverBusinesses(){return startJob('discover','/api/prospects/discover',
-'Scanning Chamber listings, business websites and public emails…')}</script></html>"""
+'Scanning Chamber listings, business websites and public emails…')}
+function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+function previewProposal(){const button=document.getElementById('preview-button');
+const status=document.getElementById('preview-status');const resultBox=document.getElementById('preview-result');
+const payload={website:document.getElementById('preview-website').value.trim(),
+name:document.getElementById('preview-name').value.trim(),
+category:document.getElementById('preview-category').value.trim(),
+recipient:document.getElementById('preview-recipient').value.trim()};
+if(!payload.website){status.textContent='Enter a business website first.';return}
+button.disabled=true;resultBox.replaceChildren();status.textContent='Reading the website and writing the controller-gated sequence with local Qwen…';
+fetch('/api/prospects/preview-proposal',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify(payload)}).then(async response=>{const data=await response.json();
+if(!response.ok)throw new Error(data.error||'The preview failed.');
+status.textContent='Preview complete. Nothing was sent, saved as a prospect, or queued.';
+resultBox.append(node('h2',data.name+' — controller research'));
+resultBox.append(node('p',data.website));
+if(data.recipient)resultBox.append(node('p','Displayed recipient only: '+data.recipient));
+const facts=node('ul');for(const fact of data.research||[])facts.append(node('li',fact.quote));
+resultBox.append(node('h3','Website evidence'),facts);
+const fits=node('ul');for(const fit of data.service_fits||[]){const li=node('li');
+li.append(node('strong',fit.service_id.replaceAll('_',' ')+': '));li.append(document.createTextNode(fit.reason));fits.append(li)}
+resultBox.append(node('h3','Controller-assessed service fits'),fits);
+const gates=node('ul');for(const [key,passed] of Object.entries(data.gates||{}))
+gates.append(node('li',(passed?'PASS  ':'FAIL  ')+key.replaceAll('_',' '),passed?'preview-services':''));
+resultBox.append(node('h3','Gate checklist'),gates);
+for(const email of data.emails||[]){const card=node('article',undefined,'preview-email');
+card.append(node('h2','Email '+email.number));card.append(node('p','Subject: '+email.subject));
+if(data.recipient)card.append(node('p','To: '+data.recipient));
+card.append(node('p','Controller-selected services: '+(email.services||[]).join(', '),'preview-services'));
+card.append(node('h3','Plain-text email as sent'));card.append(node('pre',email.body));
+card.append(node('h3','HTML email preview, including logo'));
+const frame=node('iframe');frame.setAttribute('sandbox','');frame.title='Email '+email.number+' HTML preview';
+frame.srcdoc=email.html;card.append(frame);resultBox.append(card)}})
+.catch(error=>{status.textContent=error.message||'Could not reach the local outreach service.';})
+.finally(()=>{button.disabled=false})}
+</script></html>"""
