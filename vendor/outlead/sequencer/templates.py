@@ -129,6 +129,18 @@ def _render_html(greeting: str, body_raw: str, note: str) -> str:
         paragraphs.append(
             f'<p style="margin:0 0 16px 0;line-height:1.6;">{safe}</p>')
 
+    from sequencer import mailer
+    biz_escaped = html_lib.escape(OUTREACH_IDENTITY["business_name"], quote=True)
+    if mailer._resolve_logo() is not None:
+        logo_block = (
+            '<p style="margin:12px 0 0 0;">'
+            f'<img src="cid:all-by-devoll-logo" alt="{biz_escaped} logo" width="150" '
+            'style="display:block;width:150px;height:auto;border:0;"/>'
+            '</p>'
+        )
+    else:
+        logo_block = ""
+
     return (_html_template_cache
             .replace("{greeting}", html_lib.escape(greeting))
             .replace("{paragraphs}", "\n".join(paragraphs))
@@ -136,4 +148,5 @@ def _render_html(greeting: str, body_raw: str, note: str) -> str:
             .replace("{title}", html_lib.escape(OUTREACH_IDENTITY["title"]))
             .replace("{business_name}", html_lib.escape(OUTREACH_IDENTITY["business_name"]))
             .replace("{website}", html_lib.escape(OUTREACH_IDENTITY["website"]))
+            .replace("{logo_block}", logo_block)
             .replace("{reply_note}", html_lib.escape(note)))

@@ -199,5 +199,116 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertTrue(all("If " in item["reason"] for item in research["service_matches"]))
 
 
+    def test_custom_operator_template_and_services_replace_hardcoded_shop_copy(self):
+        import config
+        services, keywords = config.parse_outreach_services(
+            "commercial_plumbing: commercial plumbing maintenance; "
+            "emergency leak repair; drain clearing"
+        )
+        self.assertEqual(
+            list(services.keys()),
+            ["commercial_plumbing", "emergency_leak_repair", "drain_clearing"],
+        )
+        self.assertIn("plumbing", keywords["commercial_plumbing"])
+        self.assertIn("leak", keywords["emergency_leak_repair"])
+
+        custom_identity = {
+            "from_name": "Jordan Lee",
+            "title": "Owner",
+            "business_name": "North Star Plumbing",
+            "phone": "(555) 234-5678",
+            "email": "hello@northstarplumbing.test",
+            "website": "northstarplumbing.test",
+            "reply_note": "Reply STOP to opt out.",
+        }
+        custom_offer = {
+            "what_you_sell": "North Star Plumbing handles commercial plumbing maintenance, emergency leak repair, and drain clearing.",
+            "services": services,
+            "service_keywords": keywords,
+            "angle": "Provide a reliable local plumbing partner for routine facility upkeep.",
+        }
+        custom_template = {
+            "greeting": "Hi {prospect_name} team,",
+            "business_intro": "This is {sender}, {title}, with {business_name}. We handle {services}.",
+            "research_intro": "After looking at your site, here are options that could fit your operation:",
+            "invitation": "Reach out at {email}, call {phone}, or visit {website}.",
+            "closing": "Thanks for your time and consideration.",
+            "subjects": ["commercial plumbing support", "quick follow up", "closing the loop"],
+            "model_instructions": "Keep sentences crisp and focus on preventing facility downtime.",
+        }
+        lead = {
+            "id": 99,
+            "place_key": "place:oak-bistro",
+            "name": "Oak Street Bistro",
+            "category": "Restaurant and commercial kitchen",
+            "address": "100 Oak St",
+            "website": "https://oakstreetbistro.test",
+            "fit_reason": "Busy restaurant kitchen with daily dishwashing and drain lines",
+        }
+        site = (
+            "Oak Street Bistro operates a full-service restaurant and commercial kitchen "
+            "serving lunch and dinner daily. Our facility manages high-volume plumbing, "
+            "grease traps, and drain lines across two dining rooms."
+        )
+        seen_prompts = []
+
+        def fake_qwen(**kwargs):
+            seen_prompts.append(kwargs["system_prompt"])
+            packet = __import__("json").loads(kwargs["source_text"])
+            self.assertEqual(packet["company_angle"], custom_offer["angle"])
+            return {
+                "text": (
+                    "For a busy restaurant kitchen like Oak Street Bistro, commercial plumbing "
+                    "maintenance could keep fixtures running smoothly, emergency leak repair "
+                    "could help avoid kitchen downtime if a pipe issue arises, and drain "
+                    "clearing could support high-volume drain lines if useful."
+                )
+            }
+
+        with (
+            patch.dict(llm_writer.OUTREACH_IDENTITY, custom_identity, clear=False),
+            patch.dict(llm_writer.OUTREACH_OFFER, custom_offer, clear=False),
+            patch.dict(llm_writer.OUTREACH_TEMPLATE, custom_template, clear=False),
+            patch.object(llm_writer, "complete_json", side_effect=fake_qwen),
+        ):
+            diag = {}
+            output = llm_writer.compose_emails(lead, site, diagnostics=diag)
+            self.assertIsNotNone(output, f"custom template failed: {diag}")
+            draft = __import__("json").loads(output)
+            self.assertTrue(llm_writer.validate_saved_draft(lead, draft, site))
+
+            self.assertEqual([s["subject"] for s in draft["steps"]], custom_template["subjects"])
+            sec0 = draft["steps"][0]["sections"]
+            self.assertEqual(sec0["greeting"], "Hi Oak Street Bistro team,")
+            self.assertIn("North Star Plumbing", sec0["business_intro"])
+            self.assertIn("Jordan Lee", sec0["business_intro"])
+            self.assertIn("commercial plumbing maintenance", sec0["business_intro"])
+            self.assertNotIn("All By DeVoll", output)
+            self.assertNotIn("Manistee County", output)
+            self.assertNotIn("blessed day", output)
+            self.assertIn("(555) 234-5678", sec0["invitation"])
+            self.assertIn("hello@northstarplumbing.test", sec0["invitation"])
+            self.assertIn("https://northstarplumbing.test", sec0["invitation"])
+            self.assertTrue(any("preventing facility downtime" in p for p in seen_prompts))
+
+        # Without a phone number, {phone} in the custom invitation is cleanly omitted.
+        with (
+            patch.dict(llm_writer.OUTREACH_IDENTITY, {**custom_identity, "phone": ""}, clear=False),
+            patch.dict(llm_writer.OUTREACH_OFFER, custom_offer, clear=False),
+            patch.dict(llm_writer.OUTREACH_TEMPLATE, custom_template, clear=False),
+            patch.object(llm_writer, "complete_json", side_effect=fake_qwen),
+        ):
+            diag = {}
+            output_no_phone = llm_writer.compose_emails(lead, site, diagnostics=diag)
+            self.assertIsNotNone(output_no_phone, f"no-phone custom template failed: {diag}")
+            draft_no_phone = __import__("json").loads(output_no_phone)
+            self.assertTrue(llm_writer.validate_saved_draft(lead, draft_no_phone, site))
+            inv_no_phone = draft_no_phone["steps"][0]["sections"]["invitation"]
+            self.assertNotIn("{phone}", inv_no_phone)
+            self.assertNotIn("call", inv_no_phone.lower())
+            self.assertIn("hello@northstarplumbing.test", inv_no_phone)
+            self.assertIn("https://northstarplumbing.test", inv_no_phone)
+
+
 if __name__ == "__main__":
     unittest.main()

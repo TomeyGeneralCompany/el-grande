@@ -55,43 +55,69 @@ def prepare_local_data():
                 source.backup(dest)
 
 
-def ensure_first_run_defaults():
-    # A brand-new install should open the shop directly. Email authorization
-    # is offered in Settings when convenient, not as a startup obstacle.
-    prepare_local_data()
-    values={
-        "ABD_OWNER_REPORT_TO":os.getenv("EL_GRANDE_DEFAULT_OWNER_REPORT_TO","isaiztomey7@gmail.com"),
-        "ABD_IMAP_USER":os.getenv("EL_GRANDE_DEFAULT_IMAP_USER","allbydevoll@gmail.com"),
-        "ABD_IMAP_APP_PASSWORD":"",
-        "ABD_DB":str(DATA / "data" / "tickets.sqlite3"),
-        "ABD_BIND":"127.0.0.1",
-        "ABD_DASHBOARD_PASSWORD":"",
-        "EL_GRANDE_CONTROLLER_BIND":"127.0.0.1",
-        "EL_GRANDE_CONTROLLER_TOKEN":secrets.token_urlsafe(48),
-        "EL_GRANDE_CONTROLLER_URL":"http://127.0.0.1:8766",
-        "EL_GRANDE_QWEN_MODEL":"qwen3:4b",
-        "EL_GRANDE_QWEN_NUM_THREADS":"4",
-        "EL_GRANDE_OLLAMA_URL":"http://127.0.0.1:11434/api/chat",
-        "SMTP_HOST":"smtp.gmail.com",
-        "SMTP_PORT":"587",
-        "IMAP_HOST":"imap.gmail.com",
-        "IMAP_PORT":"993",
-        "OUTREACH_FROM_NAME":os.getenv("EL_GRANDE_DEFAULT_FROM_NAME","Matthew DeVall"),
-        "OUTREACH_TITLE":os.getenv("EL_GRANDE_DEFAULT_TITLE","Operator"),
-        "OUTREACH_BUSINESS_NAME":os.getenv("EL_GRANDE_DEFAULT_BUSINESS_NAME","All By DeVoll"),
-        "OUTREACH_CONTACT_EMAIL":os.getenv("EL_GRANDE_DEFAULT_CONTACT_EMAIL","allbydevoll@gmail.com"),
-        "OUTREACH_WEBSITE":os.getenv("EL_GRANDE_DEFAULT_WEBSITE","allbydevoll.com"),
-        "OUTREACH_AUTOSEND_ENABLED":"0"
-    }
-    defaults_file=Path(__file__).resolve().parent / "defaults.env"
-    if defaults_file.exists():
-        for line in defaults_file.read_text(encoding="utf-8").splitlines():
+def read_optional_defaults():
+    """Optional site defaults shipped beside the launcher for custom builds."""
+    defaults_path = Path(__file__).resolve().parent / "defaults.env"
+    vals = {}
+    if defaults_path.exists():
+        for line in defaults_path.read_text().splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
-                k,v=line.split("=",1)
-                if k in values:
-                    values[k]=v
-    existing=read_env()
-    write_env({key:value for key,value in values.items() if key not in existing})
+                k, v = line.split("=", 1)
+                vals[k.strip()] = v.strip()
+    return vals
+
+
+def ensure_first_run_defaults():
+    # Prepare local config with safe defaults and mark fresh installs for the
+    # guided first-run onboarding wizard (email, business identity, and model
+    # template). Existing configured installations skip straight to the desk.
+    prepare_local_data()
+    existing = read_env()
+    shipped = read_optional_defaults()
+
+    def default_for(key, fallback="", alias=""):
+        if key in shipped:
+            return shipped[key]
+        val = os.getenv("EL_GRANDE_DEFAULT_" + key)
+        if val is not None:
+            return val
+        if alias:
+            alias_val = os.getenv("EL_GRANDE_DEFAULT_" + alias)
+            if alias_val is not None:
+                return alias_val
+        return fallback
+
+    already_configured = bool(
+        existing.get("OUTREACH_BUSINESS_NAME")
+        or existing.get("SMTP_EMAIL")
+        or existing.get("ABD_IMAP_USER")
+    )
+    values = {
+        "ABD_OWNER_REPORT_TO": default_for("ABD_OWNER_REPORT_TO", "", "OWNER_REPORT_TO"),
+        "ABD_IMAP_USER": default_for("ABD_IMAP_USER", "", "IMAP_USER"),
+        "ABD_IMAP_APP_PASSWORD": "",
+        "ABD_DB": str(DATA / "data" / "tickets.sqlite3"),
+        "ABD_BIND": "127.0.0.1",
+        "ABD_DASHBOARD_PASSWORD": "",
+        "EL_GRANDE_CONTROLLER_BIND": default_for("EL_GRANDE_CONTROLLER_BIND", "127.0.0.1"),
+        "EL_GRANDE_CONTROLLER_TOKEN": secrets.token_urlsafe(48),
+        "EL_GRANDE_CONTROLLER_URL": "http://127.0.0.1:8766",
+        "EL_GRANDE_QWEN_MODEL": "qwen3:4b",
+        "EL_GRANDE_QWEN_NUM_THREADS": "4",
+        "EL_GRANDE_OLLAMA_URL": "http://127.0.0.1:11434/api/chat",
+        "EL_GRANDE_SETUP_COMPLETE": "1" if already_configured else "0",
+        "SMTP_HOST": default_for("SMTP_HOST", "smtp.gmail.com"),
+        "SMTP_PORT": default_for("SMTP_PORT", "587"),
+        "IMAP_HOST": default_for("IMAP_HOST", "imap.gmail.com"),
+        "IMAP_PORT": default_for("IMAP_PORT", "993"),
+        "OUTREACH_FROM_NAME": default_for("OUTREACH_FROM_NAME", "", "FROM_NAME"),
+        "OUTREACH_TITLE": default_for("OUTREACH_TITLE", "", "TITLE"),
+        "OUTREACH_BUSINESS_NAME": default_for("OUTREACH_BUSINESS_NAME", "", "BUSINESS_NAME"),
+        "OUTREACH_CONTACT_EMAIL": default_for("OUTREACH_CONTACT_EMAIL", "", "CONTACT_EMAIL"),
+        "OUTREACH_WEBSITE": default_for("OUTREACH_WEBSITE", "", "WEBSITE"),
+        "OUTREACH_AUTOSEND_ENABLED": "0",
+    }
+    write_env({key: value for key, value in values.items() if key not in existing})
 
 def try_dashboard(settings):
     request = urllib.request.Request(URL + "/ready")

@@ -4,12 +4,14 @@ Gmail credentials and bank display details stay on the workstation.
 """
 import html
 import imaplib
+import smtplib
 import os
 from pathlib import Path
 import re
 import tempfile
 
 HOME_CONFIG=Path.home()/".config"/"el-grande"/"desk.env"
+BRAND_DIR=Path.home()/".local"/"share"/"el-grande"/"brand"
 EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "ABD_BANK_NAME","ABD_BANK_LABEL","ABD_BANK_LAST4",
           "SMTP_EMAIL","SMTP_APP_PASSWORD","TEST_SEND_ADDRESS",
@@ -17,7 +19,20 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_FROM_NAME","OUTREACH_TITLE","OUTREACH_BUSINESS_NAME",
           "OUTREACH_PHONE","OUTREACH_CONTACT_EMAIL",
           "OUTREACH_WEBSITE","OUTREACH_BOOKING_URL","OUTREACH_REPLY_NOTE",
-          "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED")
+          "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED",
+          "EL_GRANDE_SETUP_COMPLETE","OUTREACH_SERVICES",
+          "OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
+          "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
+          "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS",
+          "OUTREACH_MODEL_INSTRUCTIONS","OUTREACH_TAGLINE",
+          "OUTREACH_LOCATION","OUTREACH_LOGO_PATH")
+TEMPLATE_TEXT_KEYS=frozenset({
+    "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
+    "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
+    "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
+    "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS",
+    "OUTREACH_MODEL_INSTRUCTIONS",
+})
 DEFAULT_OWNER="isaiztomey7@gmail.com"
 DEFAULT_BUSINESS="allbydevoll@gmail.com"
 
@@ -29,6 +44,130 @@ def existing():
                 key,value=line.split("=",1)
                 values[key]=value
     return values
+
+def needs_setup(settings=None):
+    """Return True on a fresh install until first-run onboarding is saved or skipped."""
+    current=existing() if settings is None else settings
+    return current.get("EL_GRANDE_SETUP_COMPLETE")=="0"
+
+
+def _atomic_write_env(values):
+    HOME_CONFIG.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    os.chmod(HOME_CONFIG.parent,0o700)
+    fd,tmp=tempfile.mkstemp(prefix=".desk-",dir=HOME_CONFIG.parent)
+    try:
+        with os.fdopen(fd,"w") as out:
+            for k,v in sorted(values.items()):
+                if not re.fullmatch(r"[A-Z][A-Z0-9_]*",k):
+                    raise ValueError("Invalid settings name")
+                if any(c in v for c in ("\r","\n","'","\"","\\","%")):
+                    raise ValueError("Invalid settings value")
+                out.write(k+"="+v+"\n")
+        os.chmod(tmp,0o600)
+        os.replace(tmp,HOME_CONFIG)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
+
+def custom_logo_path(settings=None):
+    """Return the user-uploaded PNG logo path if configured and present."""
+    current=existing() if settings is None else settings
+    configured=str(current.get("OUTREACH_LOGO_PATH") or os.environ.get("OUTREACH_LOGO_PATH") or "").strip()
+    if configured:
+        candidate=Path(configured)
+        if candidate.is_file():
+            return candidate
+    default_logo=BRAND_DIR/"logo.png"
+    if default_logo.is_file():
+        return default_logo
+    return None
+
+
+def save_logo(png_bytes):
+    """Validate and save a PNG logo locally with restrictive permissions."""
+    if not isinstance(png_bytes,(bytes,bytearray)) or len(png_bytes)<24:
+        raise ValueError("Choose a valid PNG image file")
+    if len(png_bytes)>512*1024:
+        raise ValueError("Logo PNG must be 512 KB or smaller")
+    if not bytes(png_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Only PNG images are supported for logos")
+    BRAND_DIR.mkdir(parents=True,exist_ok=True,mode=0o700)
+    os.chmod(BRAND_DIR,0o700)
+    target=BRAND_DIR/"logo.png"
+    fd,tmp=tempfile.mkstemp(prefix=".logo-",suffix=".png",dir=BRAND_DIR)
+    try:
+        with os.fdopen(fd,"wb") as out:
+            out.write(png_bytes)
+        os.chmod(tmp,0o600)
+        os.replace(tmp,target)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    old=existing()
+    old["OUTREACH_LOGO_PATH"]=str(target)
+    _atomic_write_env(old)
+    os.environ["OUTREACH_LOGO_PATH"]=str(target)
+    return target
+
+
+def remove_logo():
+    """Remove any custom uploaded PNG logo and clear OUTREACH_LOGO_PATH."""
+    target=BRAND_DIR/"logo.png"
+    if target.exists():
+        target.unlink()
+    old=existing()
+    if old.pop("OUTREACH_LOGO_PATH",None) is not None or HOME_CONFIG.exists():
+        _atomic_write_env(old)
+    os.environ.pop("OUTREACH_LOGO_PATH",None)
+
+
+def test_email_connection(payload=None):
+    """Verify SMTP STARTTLS and IMAP SSL login using submitted or saved credentials."""
+    saved=existing()
+    merged={**saved,**({k:v for k,v in (payload or {}).items() if str(v).strip()})}
+    email_addr=str(merged.get("SMTP_EMAIL") or merged.get("ABD_IMAP_USER") or "").strip()
+    password=str(merged.get("SMTP_APP_PASSWORD") or merged.get("ABD_IMAP_APP_PASSWORD") or "").replace(" ","").strip()
+    if not email_addr or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email_addr):
+        raise ValueError("Enter a valid email address before testing the connection")
+    if not password:
+        raise ValueError("Enter an email app password (or save one first) before testing")
+    smtp_host=str(merged.get("SMTP_HOST") or "smtp.gmail.com").strip()
+    smtp_port_raw=str(merged.get("SMTP_PORT") or "587").strip()
+    imap_host=str(merged.get("IMAP_HOST") or "imap.gmail.com").strip()
+    imap_port_raw=str(merged.get("IMAP_PORT") or "993").strip()
+    if not smtp_port_raw.isdecimal() or not 1<=int(smtp_port_raw)<=65535:
+        raise ValueError("SMTP port must be between 1 and 65535")
+    if not imap_port_raw.isdecimal() or not 1<=int(imap_port_raw)<=65535:
+        raise ValueError("IMAP port must be between 1 and 65535")
+    with smtplib.SMTP(smtp_host,int(smtp_port_raw),timeout=10) as client:
+        client.ehlo()
+        client.starttls()
+        client.ehlo()
+        client.login(email_addr,password)
+    with imaplib.IMAP4_SSL(imap_host,int(imap_port_raw),timeout=10) as mailbox:
+        mailbox.login(email_addr,password)
+    return f"Verified SMTP ({smtp_host}) and IMAP ({imap_host}) login for {email_addr}."
+
+def mark_setup_complete():
+    """Mark first-run setup complete without requiring email fields first."""
+    old=existing()
+    old["EL_GRANDE_SETUP_COMPLETE"]="1"
+    HOME_CONFIG.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    os.chmod(HOME_CONFIG.parent,0o700)
+    fd,tmp=tempfile.mkstemp(prefix=".desk-",dir=HOME_CONFIG.parent)
+    try:
+        with os.fdopen(fd,"w") as out:
+            for k,v in sorted(old.items()):
+                if not re.fullmatch(r"[A-Z][A-Z0-9_]*",k):
+                    raise ValueError("Invalid settings name")
+                if any(c in v for c in ("\r","\n","'","\"","\\","%")):
+                    raise ValueError("Invalid settings value")
+                out.write(k+"="+v+"\n")
+        os.chmod(tmp,0o600)
+        os.replace(tmp,HOME_CONFIG)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    os.environ["EL_GRANDE_SETUP_COMPLETE"]="1"
+    return old
 
 def save(payload):
     """Update email fields while preserving other settings in the protected service file."""
@@ -51,12 +190,20 @@ def save(payload):
                 raise ValueError("Mail server ports must be between 1 and 65535")
         elif key=="OUTREACH_AUTOSEND_ENABLED" and v not in ("0","1"):
             raise ValueError("Automatic email sending must be enabled or disabled")
-        if any(c in v for c in ("\r","\n","'","\"","\\","%")):
-            raise ValueError("Invalid characters in settings")
-        if len(v)>320:raise ValueError("Setting too long")
+        elif key=="EL_GRANDE_SETUP_COMPLETE" and v not in ("0","1"):
+            raise ValueError("Setup completion flag must be 0 or 1")
+        if key in TEMPLATE_TEXT_KEYS:
+            v=re.sub(r"\s*[\r\n]+\s*"," ",v).strip()
+            if any(c in v for c in ("'","\"","\\","%")):
+                raise ValueError("Template text cannot contain quotes, backslashes, or percent signs")
+            if len(v)>800:raise ValueError("Template setting is too long (max 800 characters)")
+        else:
+            if any(c in v for c in ("\r","\n","'","\"","\\","%")):
+                raise ValueError("Invalid characters in settings")
+            if len(v)>320:raise ValueError("Setting too long")
         updates[key]=v
-    owner=updates.get("ABD_OWNER_REPORT_TO",old.get("ABD_OWNER_REPORT_TO",DEFAULT_OWNER))
-    business=updates.get("ABD_IMAP_USER",old.get("ABD_IMAP_USER",DEFAULT_BUSINESS))
+    owner=updates.get("ABD_OWNER_REPORT_TO") or old.get("ABD_OWNER_REPORT_TO") or updates.get("SMTP_EMAIL") or DEFAULT_OWNER
+    business=updates.get("ABD_IMAP_USER") or old.get("ABD_IMAP_USER") or updates.get("SMTP_EMAIL") or DEFAULT_BUSINESS
     for address in (owner,business):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
             raise ValueError("Enter a valid email address")
@@ -65,7 +212,7 @@ def save(payload):
         if address and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
             raise ValueError("Enter a valid outreach email address")
     phone=updates.get("OUTREACH_PHONE",old.get("OUTREACH_PHONE",""))
-    if phone and not re.fullmatch(r"\+?[0-9][0-9 .()\-]{5,24}",phone):
+    if phone and (not re.fullmatch(r"\+?[0-9(][0-9 .()\-]{5,24}",phone) or sum(c.isdigit() for c in phone)<7):
         raise ValueError("Enter the business phone with digits, spaces, parentheses, or hyphens")
     old.update(updates)
     old["ABD_OWNER_REPORT_TO"]=owner
@@ -127,6 +274,9 @@ def page(settings,status):
         "connected":"Gmail login successful.",
         "failed":"Gmail login could not be verified.",
         "bank-saved":"Bank information saved.",
+        "logo-saved":"Custom PNG logo saved.",
+        "logo-removed":"Custom logo removed.",
+        "logo-failed":"Logo upload failed. Choose a PNG image 512 KB or smaller.",
         "bank-failed":"Bank information could not be saved. Check the bank name and last four digits.",
         "plaid-saved":"Bank connection provider is configured.",
         "plaid-failed":"Bank connection needs valid provider credentials. You can still use the money ledger.",
@@ -140,7 +290,7 @@ def page(settings,status):
         bank_display+=(" •••• "+escape(settings["ABD_BANK_LAST4"]))
     page_html = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Settings | All by Devoll</title>
+<title>Settings | El Grande</title>
 <style>
 :root{color-scheme:light}
 *{box-sizing:border-box}body{margin:0;background:#f5f7f6;color:#193634;font:15px/1.5 system-ui,sans-serif}
@@ -157,7 +307,7 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
 .details summary:focus-visible{outline:3px solid #e3ac40;outline-offset:3px}
 .details[open] summary{margin-bottom:14px}.hint{font-size:13px;color:#647876}
 </style></head><body>
-<header>ALL BY DEVOLL</header><main><a href="/">← Back to jobs</a><h1>Settings</h1>""" + (
+<header>EL GRANDE</header><main><a href="/">← Back to dashboard</a> · <a href="/setup">Setup wizard</a> · <a href="http://127.0.0.1:5050/prospects">Prospects &amp; Outreach</a><h1>Settings</h1>""" + (
         '<p class="notice">'+escape(status_text)+'</p>' if status_text else ""
     )+"""
 <section><h2>Business Gmail</h2>
@@ -197,5 +347,7 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
 </section>
 </main></body></html>"""
     import outreach_settings
+    import readiness
+    page_html=page_html.replace("<section><h2>Business Gmail</h2>",readiness.render_html(settings)+"<section><h2>Business Gmail</h2>",1)
     page_html=page_html.replace("</main>",outreach_settings.section(settings)+"</main>")
     return page_html.replace("</style>","</style><style>"+mavis_theme.CSS+"</style>")

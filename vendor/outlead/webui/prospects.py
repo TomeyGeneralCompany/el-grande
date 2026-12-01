@@ -1,5 +1,6 @@
 """Local screen for the installed Manistee County starter contact list."""
 import html
+import os
 import json
 import base64
 import hashlib
@@ -15,6 +16,41 @@ from storage import store
 
 bp = Blueprint("prospects", __name__)
 
+_NAV_CSS = (
+    ".eg-nav{background:#0f1917;border-bottom:2px solid #e09915;padding:10px 20px;"
+    "display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:14px}"
+    ".eg-nav strong{color:#f5c25b;letter-spacing:.04em;margin-right:8px}"
+    ".eg-nav a{color:#d8ece6;text-decoration:none;padding:5px 10px;border-radius:6px}"
+    ".eg-nav a:hover,.eg-nav a.active{background:#1c322e;color:#ffffff}"
+)
+
+
+def _nav_bar(active: str) -> str:
+    links = [
+        ("dashboard", "http://127.0.0.1:8765/", "← Dashboard"),
+        ("prospects", "/prospects", "Prospects"),
+        ("drafts", "/email-drafts", "Email Drafts"),
+        ("outreach", "/outreach", "Campaigns"),
+        ("terminal", "/terminal", "Run Log"),
+        ("setup", "http://127.0.0.1:8765/setup", "Setup Wizard"),
+        ("settings", "http://127.0.0.1:8765/settings", "Settings"),
+    ]
+    items = "".join(
+        f'<a href="{href}"' + (' class="active"' if key == active else "") + f">{label}</a>"
+        for key, href, label in links
+    )
+    return f'<nav class="eg-nav" aria-label="El Grande navigation"><strong>EL GRANDE</strong>{items}</nav>'
+
+
+def _business_label() -> str:
+    return str(llm_writer.OUTREACH_IDENTITY.get("business_name") or "your business").strip()
+
+
+def _prospects_heading() -> str:
+    loc = str(os.environ.get("OUTREACH_LOCATION") or "").strip()
+    return f"{loc} prospects" if loc else "Business prospects"
+
+
 
 @bp.route("/email-drafts")
 def email_drafts_page():
@@ -29,10 +65,12 @@ def email_drafts_page():
     cards = "".join(_draft_card(row) for row in rows)
     if not cards:
         cards = "<section>No Qwen sequences yet. Prepare the saved prospect emails to run the controller gates.</section>"
+    biz = html.escape(_business_label())
     return Response("""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Qwen controller gates | El Grande</title><style>
 body{margin:0;background:#101512;color:#edf5f0;font:15px/1.55 system-ui,sans-serif}
+""" + _NAV_CSS + """
 header,main{max-width:1100px;margin:auto;padding:22px}header{background:#164c48}
 a{color:#71ddd0}section,.draft{background:#1a2521;border:1px solid #33463f;
 border-radius:12px;padding:18px;margin:16px 0}h1,h2,h3{line-height:1.2}
@@ -40,14 +78,14 @@ border-radius:12px;padding:18px;margin:16px 0}h1,h2,h3{line-height:1.2}
 border-radius:8px;padding:18px;margin:12px 0;max-width:650px}
 .email p{white-space:pre-wrap;margin:0 0 14px}.pass{color:#78e0a7}
 .status{font-weight:700}
-</style><header><h1>Qwen controller gates</h1>
-<p>The controller assesses source facts and service fit, then fills a fixed template with the
-greeting, sender introduction, All By DeVoll service summary, research transition, contact invitation,
-closing thanks, signature, and inline logo. Qwen receives only the bounded packet and writes the
+</style>""" + _nav_bar("drafts") + """<header><h1>Qwen controller gates</h1>
+<p>The controller assesses source facts and service fit, then fills your configured template with the
+greeting, sender introduction, """ + biz + """ service summary, research transition, contact invitation,
+closing thanks, and signature. Qwen receives only the bounded packet and writes the
 business-specific service-benefit paragraph. Each section must pass in order. A complete sequence enters the automatic send queue;
 there is no per-message approval step. Sending still follows your mailbox setup, campaign switch,
 daily cap, reply pause, and opt-out rules.</p>
-<a href="/prospects">Back to Manistee County prospects</a></header><main>"""+cards+"""</main></html>""",
+<a href="/prospects">Back to prospects</a></header><main>"""+cards+"""</main></html>""",
                     mimetype="text/html")
 
 
@@ -62,7 +100,7 @@ def _draft_card(row):
         ("evidence_quotes_verified", "Research quotes match saved website text"),
         ("all_three_emails_have_greeting", "All three emails have a polite greeting"),
         ("all_three_emails_have_closing_thanks", "All three thank the reader and close politely"),
-        ("all_three_identify_business_and_services", "All three identify All By DeVoll and its services"),
+        ("all_three_identify_business_and_services", f"All three identify {_business_label()} and its services"),
         ("all_three_have_researched_service_benefit", "All three connect a service to this business"),
         ("all_three_invite_contact", "All three invite the reader to contact us"),
         ("all_paragraphs_passed_sequential_gate", "Every paragraph passed its stage gate"),
@@ -152,6 +190,7 @@ def preview_proposal():
             "site_text": harvested.page_text,
             "sender": llm_writer.OUTREACH_IDENTITY,
             "offer": llm_writer.OUTREACH_OFFER,
+            "template": llm_writer.OUTREACH_TEMPLATE,
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         task_key = hashlib.sha256(task_identity.encode("utf-8")).hexdigest()[:32]
         lead = {"place_key": "qwen-proposal-preview-" + task_key, "name": name,
@@ -212,6 +251,37 @@ def preview_proposal():
         return jsonify({"error": f"Preview failed ({type(exc).__name__}): {exc}"}), 502
 
 
+
+@bp.route("/api/prospects/import-csv", methods=["POST"])
+def import_prospects_csv_route():
+    """Import prospects from an uploaded CSV file or JSON csv_text payload."""
+    csv_text = ""
+    source_label = "CSV import"
+    if request.files.get("file"):
+        uploaded = request.files["file"]
+        raw = uploaded.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            return jsonify({"error": "CSV file must be 2 MB or smaller."}), 400
+        csv_text = raw.decode("utf-8-sig", errors="replace")
+        if uploaded.filename:
+            source_label = f"CSV: {uploaded.filename[:80]}"
+    else:
+        data = request.get_json(silent=True) or {}
+        csv_text = str(data.get("csv_text") or "")
+        if len(csv_text.encode("utf-8")) > 2 * 1024 * 1024:
+            return jsonify({"error": "CSV text must be 2 MB or smaller."}), 400
+        if str(data.get("source") or "").strip():
+            source_label = str(data["source"]).strip()[:80]
+    if not csv_text.strip():
+        return jsonify({"error": "Choose a CSV file or paste CSV rows with a header line first."}), 400
+    try:
+        with store.connect() as conn:
+            result = store.import_prospects_csv(conn, csv_text, source_label=source_label)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+    return jsonify({"ok": True, **result})
+
+
 @bp.route("/prospects")
 def prospects_page():
     with store.connect() as conn:
@@ -267,8 +337,10 @@ width:100%;padding:10px;border:1px solid #53665d;border-radius:7px;background:#1
 .preview-email pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111;padding:16px;border-radius:8px}
 .preview-email iframe{width:100%;height:600px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
 .preview-services{color:#b9eee5}.preview-result{margin-top:18px}
-</style><header><h1>Manistee County prospects</h1>
-<div>Saved call-sheet contacts and public Chamber directory discoveries · stored in local SQLite</div></header>
+textarea.csv-box{box-sizing:border-box;width:100%;min-height:90px;padding:10px;border:1px solid #53665d;border-radius:7px;background:#111a16;color:#fff;font:13px/1.4 monospace}
+""" + _NAV_CSS + """
+</style>""" + _nav_bar("prospects") + """<header><h1>""" + html.escape(_prospects_heading()) + """</h1>
+<div>Imported CSV lists, saved contacts, and local discoveries · stored in local SQLite</div></header>
 <main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
 <div class="card"><strong>"""+str(phones)+"""</strong>public phone numbers</div></div>
@@ -282,13 +354,17 @@ width:100%;padding:10px;border:1px solid #53665d;border-radius:7px;background:#1
 </div>
 <p><button id="preview-button" onclick="previewProposal()">Generate all three email previews</button></p>
 <p id="preview-status" class="hint" aria-live="polite"></p><div id="preview-result" class="preview-result"></div></section>
-<section><strong>Find more Manistee businesses</strong><p class="hint">Scan the public Chamber member directory in resumable batches of 100.
-Use the button again to continue through later members.
-El Grande keeps county ZIP matches eligible for outreach, flags other locations for review,
-then visits public business websites to find published emails and prepare local Qwen sequences.
-The scan does not send email; automatic sending remains governed by your Email outreach setting.</p>
-<div class="actions"><button id="discover" onclick="discoverBusinesses()">Scan next Chamber batch and find emails</button>
+<section id="csv-import"><strong>Import your own prospects (CSV)</strong>
+<p class="hint">Upload a CSV file or paste rows with a header row (supported columns: <code>name, website, email, phone, category, address, notes</code>). Works for any city or trade.</p>
+<div class="actions"><input id="csv-file" type="file" accept=".csv,text/csv"></div>
+<textarea id="csv-text" class="csv-box" placeholder="name,website,email,phone,category,address&#10;Oak Street Bistro,https://oakstreetbistro.com,info@oakstreetbistro.com,(555) 234-5678,Restaurant,Grand Rapids MI"></textarea>
+<div class="actions"><button id="import-csv-btn" onclick="importCsv()">Import CSV prospects</button>
 <button id="prepare" onclick="prepareContacts()">Check and draft saved emails</button></div>
+<p id="csv-status" class="hint" aria-live="polite"></p>
+<details style="margin-top:12px"><summary style="cursor:pointer;color:#b9eee5">Optional: Scan Manistee Area Chamber directory</summary>
+<p class="hint">Scan the public Manistee Area Chamber member directory in resumable batches of 100 and look up published emails on member websites.</p>
+<div class="actions"><button id="discover" onclick="discoverBusinesses()">Scan next Chamber batch and find emails</button></div>
+</details>
 <strong>Email workflow</strong><p class="hint">Save your SMTP/IMAP account and sender identity in
 <a href="http://127.0.0.1:8765/settings#outreach-email">El Grande Settings</a>. Then prepare the listed emails:
 the app checks syntax and mail-domain DNS, qualifies the record, and assesses website facts and service fit
@@ -308,6 +384,7 @@ try{const r=await fetch(url,{method:'POST'});const d=await r.json();
 if(!r.ok)throw new Error(d.error||'Could not start the job.');
 s.textContent='Started. Follow live progress on the Outreach terminal.';
 }catch(e){s.textContent=e.message;b.disabled=false}}
+async function importCsv(){const btn=document.getElementById('import-csv-btn');const st=document.getElementById('csv-status');const fileInput=document.getElementById('csv-file');const text=document.getElementById('csv-text').value.trim();btn.disabled=true;st.textContent='Importing CSV…';try{let resp;if(fileInput&&fileInput.files&&fileInput.files.length){const fd=new FormData();fd.append('file',fileInput.files[0]);resp=await fetch('/api/prospects/import-csv',{method:'POST',body:fd});}else{resp=await fetch('/api/prospects/import-csv',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csv_text:text})});}const d=await resp.json();if(!resp.ok)throw new Error(d.error||'CSV import failed.');st.textContent='Imported '+d.inserted+' new, updated '+d.updated+', skipped '+d.skipped+'. Reloading…';setTimeout(()=>window.location.reload(),600);}catch(e){st.textContent=e.message;btn.disabled=false}}
 function prepareContacts(){return startJob('prepare','/api/prospects/prepare',
 'Checking saved emails and preparing local Qwen drafts…')}
 function discoverBusinesses(){return startJob('discover','/api/prospects/discover',
