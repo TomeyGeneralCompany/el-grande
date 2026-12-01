@@ -1,8 +1,8 @@
-"""Persistent stage-gated controller for local Qwen inference.
+"""Persistent READ/WRITE/REVIEW controller for local Qwen inference.
 
-The controller owns source text, the read cursor, output units, and task
-completion. Qwen receives one source chunk or one output unit at a time; a
-unit is checkpointed only after local validation succeeds.
+The controller owns source, retained evidence, cursors, review decisions, and
+completion. Qwen sees one source chunk or one output unit; output stays pending
+until a separate controller review accepts it.
 """
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ DB_PATH = Path(os.getenv("EL_GRANDE_CONTROLLER_DB", str(Path.home() / ".local/sh
 MAX_SOURCE_CHARS = 2_000_000
 READ_CHUNK_BYTES = 3200
 MAX_OUTPUT_TOKENS = 2048
+MAX_REVIEW_ATTEMPTS = 2
 NUM_CTX = int(os.getenv("EL_GRANDE_QWEN_NUM_CTX", "8192"))
+NUM_THREADS = max(1, int(os.getenv("EL_GRANDE_QWEN_NUM_THREADS", "4")))
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "agentsdr", "quickly", "outlead"}
@@ -59,6 +61,8 @@ def init_db() -> None:
             paragraph_plan TEXT NOT NULL, read_cursor INTEGER NOT NULL DEFAULT 0,
             notes_json TEXT NOT NULL DEFAULT '[]', units_json TEXT NOT NULL DEFAULT '[]',
             unit_cursor INTEGER NOT NULL DEFAULT 0, result_json TEXT NOT NULL DEFAULT '{}',
+            pending_json TEXT NOT NULL DEFAULT '{}', unit_evidence_json TEXT NOT NULL DEFAULT '[]',
+            unit_attempts INTEGER NOT NULL DEFAULT 0, review_feedback TEXT NOT NULL DEFAULT '',
             max_output_tokens INTEGER NOT NULL DEFAULT 1024,
             error TEXT NOT NULL DEFAULT '', lease_owner TEXT NOT NULL DEFAULT '',
             lease_until REAL NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL
@@ -73,6 +77,32 @@ def init_db() -> None:
         columns = {row["name"] for row in con.execute("PRAGMA table_info(qwen_controller_tasks)")}
         if "max_output_tokens" not in columns:
             con.execute("ALTER TABLE qwen_controller_tasks ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT 1024")
+        if "pending_json" not in columns:
+            con.execute("ALTER TABLE qwen_controller_tasks ADD COLUMN pending_json TEXT NOT NULL DEFAULT '{}'")
+        if "unit_evidence_json" not in columns:
+            con.execute("ALTER TABLE qwen_controller_tasks ADD COLUMN unit_evidence_json TEXT NOT NULL DEFAULT '[]'")
+        if "unit_attempts" not in columns:
+            con.execute("ALTER TABLE qwen_controller_tasks ADD COLUMN unit_attempts INTEGER NOT NULL DEFAULT 0")
+        if "review_feedback" not in columns:
+            con.execute("ALTER TABLE qwen_controller_tasks ADD COLUMN review_feedback TEXT NOT NULL DEFAULT ''")
+        legacy = con.execute("SELECT task_id,unit_cursor,unit_evidence_json FROM qwen_controller_tasks WHERE unit_cursor>0 AND unit_evidence_json='[]'").fetchall()
+        for row in legacy:
+            accepted = [
+                con.execute("SELECT 1 FROM qwen_controller_events WHERE task_id=? AND stage='WRITE' AND ordinal=? AND event='accepted'",
+                            (row["task_id"], index)).fetchone() is not None
+                for index in range(row["unit_cursor"])
+            ]
+            if all(accepted):
+                con.execute("UPDATE qwen_controller_tasks SET unit_evidence_json=? WHERE task_id=?",
+                            (json.dumps([{"unit_index":index,"evidence":["__legacy_reviewed__"]}
+                                         for index in range(row["unit_cursor"])]), row["task_id"]))
+        # A task completed by an older controller has no final-review receipt.
+        # Reopen it at the controller-owned final gate before returning it.
+        con.execute("""UPDATE qwen_controller_tasks SET stage='REVIEW',updated_at=?
+            WHERE stage='COMPLETE' AND NOT EXISTS (
+                SELECT 1 FROM qwen_controller_events e
+                WHERE e.task_id=qwen_controller_tasks.task_id
+                  AND e.stage='REVIEW' AND e.event='final_accepted')""", (time.time(),))
 
 
 def _validate_schema_shape(schema: Any, depth: int = 0) -> None:
@@ -264,7 +294,8 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
         raise ControllerError("Controller prompt exceeds the configured Qwen context budget")
     payload = {"model": MODEL, "messages": [{"role": "system", "content": system},
                 {"role": "user", "content": user}], "stream": False,
-               "format": active_schema, "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens}}
+               "format": active_schema,
+               "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens, "num_thread": NUM_THREADS}}
     request = urllib.request.Request(_ollama_endpoint(), data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST")
     try:
@@ -417,6 +448,9 @@ class QwenController:
             stage = row["stage"]
             if stage == "COMPLETE":
                 con.commit(); return self._status_row(row)
+            if stage == "BLOCKED":
+                reason = row["error"] or "A controller review gate blocked this task"
+                con.rollback(); raise ControllerError(reason)
             if stage == "READ":
                 chunks = _chunks(row["source_text"])
                 cursor = row["read_cursor"]
@@ -446,13 +480,140 @@ class QwenController:
                 con.execute("UPDATE qwen_controller_tasks SET read_cursor=?,notes_json=?,updated_at=?,lease_until=? WHERE task_id=?", (cursor+1,json.dumps(notes),time.time(),time.time()+900,task_id))
                 con.commit()
                 return {"task_id":task_id,"stage":"READ","read_cursor":cursor+1,"read_total":len(chunks)}
+            if stage == "REVIEW":
+                units = json.loads(row["units_json"])
+                index = row["unit_cursor"]
+                notes = json.loads(row["notes_json"])
+                known_fact_ids = _read_fact_ids(notes)
+                pending = json.loads(row["pending_json"] or "{}")
+                if not pending:
+                    def reject_final_review(reason: str) -> None:
+                        con.execute("UPDATE qwen_controller_tasks SET stage='BLOCKED',error=?,updated_at=?,lease_until=? WHERE task_id=?",
+                                    (reason, time.time(), time.time() + 900, task_id))
+                        con.commit()
+                        raise ControllerError(reason)
+
+                    output = json.loads(row["result_json"])
+                    evidence_by_unit = json.loads(row["unit_evidence_json"] or "[]")
+                    try:
+                        _validate_output(output, json.loads(row["output_schema"]))
+                    except ControllerError as exc:
+                        reject_final_review(f"Final review rejected the completed output: {exc}")
+                    for expected in range(len(units)):
+                        if expected < len(evidence_by_unit):
+                            record = evidence_by_unit[expected]
+                            if not isinstance(record, dict) or record.get("unit_index") != expected:
+                                reject_final_review("Final review found an unreviewed output unit")
+                            evidence = record.get("evidence", [])
+                            if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
+                                reject_final_review("Final review found invalid evidence references")
+                            if not set(evidence) <= known_fact_ids:
+                                if evidence != ["__legacy_reviewed__"]:
+                                    reject_final_review("Final review found invalid evidence references")
+                                prior_gate = con.execute(
+                                    "SELECT 1 FROM qwen_controller_events WHERE task_id=? AND stage='WRITE' AND ordinal=? AND event='accepted'",
+                                    (task_id, expected)).fetchone()
+                                if expected >= index or not prior_gate:
+                                    reject_final_review("Final review found an invalid legacy checkpoint")
+                                continue
+                            if row["source_text"] and not evidence:
+                                reject_final_review("Final review found a unit without source evidence")
+                            continue
+                        # A task resumed from a pre-REVIEW checkpoint is accepted
+                        # only when the former controller recorded its WRITE gate.
+                        prior_gate = con.execute(
+                            "SELECT 1 FROM qwen_controller_events WHERE task_id=? AND stage='WRITE' AND ordinal=? AND event='accepted'",
+                            (task_id, expected)).fetchone()
+                        if expected >= index or not prior_gate:
+                            reject_final_review("Final review found an unreviewed output unit")
+                    paragraph_groups: dict[tuple[str, ...], list[dict]] = {}
+                    for unit in units:
+                        if "paragraph" in unit:
+                            paragraph_groups.setdefault(tuple(unit["path"]), []).append(unit)
+                    for path, planned_units in paragraph_groups.items():
+                        value = _pointer_get(output, list(path))
+                        paragraphs = re.split(r"\n\s*\n", value.strip()) if isinstance(value, str) else []
+                        if len(paragraphs) != len(planned_units):
+                            reject_final_review("Final review found an incomplete paragraph sequence")
+                        if any(not unit["min_words"] <= len(paragraph.split()) <= unit["max_words"]
+                               for paragraph, unit in zip(paragraphs, planned_units)):
+                            reject_final_review("Final review found a paragraph outside its word bounds")
+                    final_digest = hashlib.sha256(json.dumps(
+                        {"result": output, "unit_evidence": evidence_by_unit},
+                        ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+                    con.execute("INSERT OR IGNORE INTO qwen_controller_events(task_id,stage,ordinal,event,input_digest,output_digest,created_at) VALUES(?,?,?,?,?,?,?)",
+                                (task_id, "REVIEW", len(units) * 3, "final_accepted",
+                                 hashlib.sha256(row["result_json"].encode()).hexdigest(), final_digest, time.time()))
+                    con.execute("UPDATE qwen_controller_tasks SET stage='COMPLETE',updated_at=?,lease_until=? WHERE task_id=?",
+                                (time.time(), time.time() + 900, task_id))
+                    con.commit(); return {"task_id":task_id,"stage":"COMPLETE","result":output}
+
+                if index >= len(units) or pending.get("unit_index") != index:
+                    con.rollback(); raise ControllerError("Review checkpoint does not match the current unit")
+                unit = units[index]
+                value = pending.get("value")
+                evidence = pending.get("evidence")
+                raw_allowed_evidence = pending.get("allowed_evidence", [])
+                allowed_evidence_valid = (isinstance(raw_allowed_evidence, list)
+                                          and all(isinstance(item, str) for item in raw_allowed_evidence))
+                allowed_evidence = set(raw_allowed_evidence) if allowed_evidence_valid else set()
+                if (not allowed_evidence_valid or not isinstance(evidence, list)
+                        or any(not isinstance(item, str) for item in evidence)
+                        or not set(evidence) <= allowed_evidence or not allowed_evidence <= known_fact_ids):
+                    review_error = "review rejected evidence identifiers outside the retained source facts"
+                elif allowed_evidence and not evidence:
+                    review_error = "review requires at least one cited source fact"
+                elif row["source_text"] and (not allowed_evidence or not evidence):
+                    review_error = "review requires source evidence for this output unit"
+                elif not _valid_value(value, unit["spec"]):
+                    review_error = "review rejected a value outside the requested field schema"
+                elif "paragraph" in unit and not isinstance(value, str):
+                    review_error = "review requires paragraph text"
+                elif "paragraph" in unit and len(re.split(r"\n\s*\n", value.strip())) != 1:
+                    review_error = "review rejected multiple paragraphs in one paragraph unit"
+                elif "paragraph" in unit and not unit["min_words"] <= len(value.split()) <= unit["max_words"]:
+                    review_error = "review rejected paragraph word count outside the requested bounds"
+                else:
+                    review_error = ""
+
+                attempt = row["unit_attempts"]
+                review_ordinal = index * 3 + attempt
+                if review_error:
+                    event_digest = hashlib.sha256(json.dumps(pending, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+                    con.execute("INSERT OR IGNORE INTO qwen_controller_events(task_id,stage,ordinal,event,input_digest,output_digest,created_at) VALUES(?,?,?,?,?,?,?)",
+                                (task_id, "REVIEW", review_ordinal, "rejected", event_digest,
+                                 hashlib.sha256(review_error.encode()).hexdigest(), time.time()))
+                    if attempt + 1 >= MAX_REVIEW_ATTEMPTS:
+                        message = f"Controller review blocked output unit {index + 1}: {review_error}"
+                        con.execute("UPDATE qwen_controller_tasks SET stage='BLOCKED',unit_attempts=?,error=?,updated_at=?,lease_until=? WHERE task_id=?",
+                                    (attempt + 1, message, time.time(), time.time() + 900, task_id))
+                        con.commit(); raise ControllerError(message)
+                    con.execute("UPDATE qwen_controller_tasks SET stage='WRITE',pending_json='{}',unit_attempts=?,review_feedback=?,updated_at=?,lease_until=? WHERE task_id=?",
+                                (attempt + 1, review_error, time.time(), time.time() + 900, task_id))
+                    con.commit(); return {"task_id":task_id,"stage":"WRITE","unit_cursor":index,
+                                         "unit_total":len(units),"review_retry":attempt + 1}
+
+                partial = json.loads(row["result_json"])
+                path = unit["path"]
+                if "paragraph" in unit:
+                    _put(partial, path, value, append=True)
+                else:
+                    _put(partial, path, value)
+                evidence_by_unit = json.loads(row["unit_evidence_json"] or "[]")
+                evidence_by_unit.append({"unit_index":index,"evidence":sorted(set(evidence))})
+                audit_digest = hashlib.sha256(json.dumps({"value":value,"evidence":evidence},ensure_ascii=False).encode()).hexdigest()
+                input_digest = hashlib.sha256(json.dumps(pending,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+                con.execute("INSERT OR IGNORE INTO qwen_controller_events(task_id,stage,ordinal,event,input_digest,output_digest,created_at) VALUES(?,?,?,?,?,?,?)",
+                            (task_id,"REVIEW",review_ordinal,"accepted",input_digest,audit_digest,time.time()))
+                con.execute("UPDATE qwen_controller_tasks SET stage='WRITE',unit_cursor=?,result_json=?,pending_json='{}',unit_evidence_json=?,unit_attempts=0,review_feedback='',updated_at=?,lease_until=? WHERE task_id=?",
+                            (index+1,json.dumps(partial,ensure_ascii=False),json.dumps(evidence_by_unit),time.time(),time.time()+900,task_id))
+                con.commit()
+                return {"task_id":task_id,"stage":"WRITE","unit_cursor":index+1,"unit_total":len(units),"reviewed":True}
             if stage == "WRITE":
                 units = json.loads(row["units_json"]); index = row["unit_cursor"]
                 if index >= len(units):
-                    output = json.loads(row["result_json"])
-                    _validate_output(output,json.loads(row["output_schema"]))
-                    con.execute("UPDATE qwen_controller_tasks SET stage='COMPLETE',updated_at=?,lease_until=? WHERE task_id=?", (time.time(),time.time()+900,task_id))
-                    con.commit(); return {"task_id":task_id,"stage":"COMPLETE","result":output}
+                    con.execute("UPDATE qwen_controller_tasks SET stage='REVIEW',updated_at=?,lease_until=? WHERE task_id=?", (time.time(),time.time()+900,task_id))
+                    con.commit(); return {"task_id":task_id,"stage":"REVIEW","unit_cursor":index,"unit_total":len(units)}
                 unit = units[index]
                 path = unit["path"]
                 pointer = "/"+"/".join(path)
@@ -477,6 +638,9 @@ class QwenController:
                 if row["source_text"] and not selected_facts:
                     con.rollback(); raise ControllerError("WRITE blocked: no source evidence fits the configured Qwen context")
                 fact_ids = [fact["id"] for fact in selected_facts]
+                feedback = row["review_feedback"]
+                if feedback:
+                    base_user += "\nController review feedback for this retry: " + feedback
                 user = base_user + "\n" + json.dumps(selected_facts,ensure_ascii=False)
                 wrapper_schema = {"type":"object","properties":{
                     "value":value_schema,
@@ -486,31 +650,22 @@ class QwenController:
                 result = _infer(system,user,wrapper_schema,output_tokens)
                 value = result["value"]
                 used_evidence = result["evidence"]
-                if selected_facts and (not used_evidence or not set(used_evidence) <= set(fact_ids)):
-                    con.rollback(); raise ControllerError("WRITE evidence gate failed; unit cursor retained")
-                if "paragraph" in unit:
-                    if not isinstance(value,str):
-                        con.rollback(); raise ControllerError("Paragraph unit must be text")
-                    if len(re.split(r"\n\s*\n", value.strip())) != 1:
-                        con.rollback(); raise ControllerError("Paragraph gate rejected multiple paragraphs; unit cursor retained")
-                    words = len(value.split())
-                    if words < unit["min_words"] or words > unit["max_words"]:
-                        con.rollback(); raise ControllerError("Paragraph word bounds failed; unit cursor retained")
-                    _put(partial,path,value,append=True)
-                else:
-                    _put(partial,path,value)
-                audit_digest = hashlib.sha256(json.dumps({"value":value,"evidence":used_evidence},ensure_ascii=False).encode()).hexdigest()
-                con.execute("INSERT OR IGNORE INTO qwen_controller_events(task_id,stage,ordinal,event,input_digest,output_digest,created_at) VALUES(?,?,?,?,?,?,?)", (task_id,"WRITE",index,"accepted",hashlib.sha256(user.encode()).hexdigest(),audit_digest,time.time()))
-                con.execute("UPDATE qwen_controller_tasks SET unit_cursor=?,result_json=?,updated_at=?,lease_until=? WHERE task_id=?", (index+1,json.dumps(partial,ensure_ascii=False),time.time(),time.time()+900,task_id))
+                pending = {"unit_index":index,"value":value,"evidence":used_evidence,
+                           "allowed_evidence":fact_ids}
+                con.execute("UPDATE qwen_controller_tasks SET stage='REVIEW',pending_json=?,updated_at=?,lease_until=? WHERE task_id=?",
+                            (json.dumps(pending,ensure_ascii=False),time.time(),time.time()+900,task_id))
                 con.commit()
-                return {"task_id":task_id,"stage":"WRITE","unit_cursor":index+1,"unit_total":len(units)}
+                return {"task_id":task_id,"stage":"REVIEW","unit_cursor":index,"unit_total":len(units)}
             con.rollback()
             raise ControllerError("Task has an invalid stage")
 
     @staticmethod
     def _status_row(row: sqlite3.Row) -> dict:
-        return {"task_id":row["task_id"],"stage":row["stage"],"read_cursor":row["read_cursor"],
-                "unit_cursor":row["unit_cursor"],"result":json.loads(row["result_json"])}
+        state = {"task_id":row["task_id"],"stage":row["stage"],"read_cursor":row["read_cursor"],
+                 "unit_cursor":row["unit_cursor"],"result":json.loads(row["result_json"])}
+        if row["error"]:
+            state["error"] = row["error"]
+        return state
 
     def status(self, task_id: str) -> dict:
         with _connect() as con:
