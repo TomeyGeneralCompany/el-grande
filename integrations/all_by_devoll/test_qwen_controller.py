@@ -58,12 +58,14 @@ class ControllerTests(unittest.TestCase):
         schema = {"type": "object", "properties": {"answer": {
             "type": "string", "minLength": 1}}, "required": ["answer"],
             "additionalProperties": False}
-        source = '{"verified_website_quotes":[{"quote":"Roof repair and replacement.","claim":"The site offers roofing services."}]}'
+        quote = 'The website says "roof repair" and emergency storm work are available.'
+        source = json.dumps({"verified_website_quotes": [{
+            "quote": quote, "claim": "The site offers roofing services."}]})
         request = controller.TaskRequest(
             task_id="test:controller-pre-read", service="outlead", operation="draft",
             system_prompt="Write only from the supplied controller evidence.",
             source_text=source, output_schema=schema,
-            prefilled_facts=[{"quote": "Roof repair and replacement.",
+            prefilled_facts=[{"quote": quote,
                               "fact": "The site offers roofing services."}])
 
         initial = controller.QwenController()
