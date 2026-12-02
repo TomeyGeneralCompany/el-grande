@@ -14,8 +14,12 @@ from flask import Flask, Response, jsonify, request, send_file
 
 BASE = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
-if str(BASE) not in sys.path:
-    sys.path.insert(0, str(BASE))
+# app.py is executed by path, which puts webui/ at sys.path[0]. Keep the
+# outreach project root ahead of it so `from dialer import bridge` resolves to
+# outreach/dialer/, not webui/dialer.py (this route module).
+if str(BASE) in sys.path:
+    sys.path.remove(str(BASE))
+sys.path.insert(0, str(BASE))
 
 from config import IDENTITY_IS_PLACEHOLDER, SEQUENCE, TEST_SEND_ADDRESS  # noqa: E402
 from sequencer import mailer                                            # noqa: E402
