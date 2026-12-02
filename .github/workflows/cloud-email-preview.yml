@@ -210,7 +210,7 @@ jobs:
 
       - name: Start El Grande Qwen controller and run AI outreach preview (no send)
         env:
-          PYTHONPATH: ${{ github.workspace }}/vendor/outlead:${{ github.workspace }}/integrations/all_by_devoll
+          PYTHONPATH: ${{ github.workspace }}/outreach:${{ github.workspace }}/integrations/all_by_devoll
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -230,7 +230,7 @@ jobs:
           done
           python3 -c 'from controller_client import controller_health; print("Controller ready:", controller_health())'
 
-          python3 vendor/outlead/tools/preview_proposal.py             --website "$PREVIEW_WEBSITE"             --name "$PREVIEW_NAME"             --category "$PREVIEW_CATEGORY"
+          python3 outreach/tools/preview_proposal.py             --website "$PREVIEW_WEBSITE"             --name "$PREVIEW_NAME"             --category "$PREVIEW_CATEGORY"
 
       - name: Show local service logs on failure
         if: failure()
