@@ -18,7 +18,6 @@ from core.browser import save_failure_screenshot
 from core.logbook import get_logger
 from core.models import Lead
 from core.reliability import BlockDetected, TRANSIENT, guard_block, retry
-from scraper.reviews import collect_reviews
 
 log = get_logger(__name__)
 
@@ -191,12 +190,6 @@ def extract_lead(page, listing, query: str, want_reviews: bool = False) -> Lead 
         plus_code=_clean_plus_code(raw.get("plus_code")),
     )
 
-    # Reviews last: everything above is already captured, so even a total
-    # failure in the reviews panel still yields a complete lead.
-    if want_reviews:
-        lead.reviews_text = collect_reviews(page, lead.name or "")
-        if lead.reviews_text:
-            log.info("  %s: +%d review(s) captured", lead.name, len(lead.reviews_text))
 
     if not lead.name:
         log.warning("listing %s had no name — data may be incomplete", place_key)

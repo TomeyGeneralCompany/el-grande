@@ -1,83 +1,22 @@
-"""
-The lead qualifier — Phase 2, stage 1. Runs BEFORE any outreach.
+"""El Grande local business qualifier.
 
-Pure rules over fields we already scraped in Phase 1 — no LLM, no network
-calls, no cost, instant. Every lead gets three things:
-
-  quality_score   0-100. How worth contacting is this lead? (reachability +
-                  signs the business has budget/traffic: rating, reviews,
-                  verified email, phone, website, socials, currently open)
-  service_fit     which of OUR services best fits their digital gap:
-                    "web_development" — no website, or a website with no
-                                         real online presence (no email/social)
-                    "automation"      — has a digital presence but modest
-                                         volume; needs to systemize follow-up,
-                                         booking, review requests
-                    "ai"              — established, high-volume business;
-                                         ready for an AI agent to handle scale
-  qualify_status  "qualified" | "low_priority" | "skip"
-                    skip = closed, or literally no way to reach them
-                    low_priority = reachable but low quality_score
-                    qualified = everything else
-
-Operates on a plain dict (works with sqlite3.Row via dict(row) or a CSV row),
-so it has no dependency on any one Lead shape.
+Pure deterministic rules over already-collected prospect fields — zero network
+calls, zero LLM overhead, instant on any laptop. Evaluates each prospect on
+actual local outreach readiness (verified email, callable phone, website text
+for Qwen research, and service-area match) instead of generic SaaS agency tiers.
 """
 
-import json
-import re
+from __future__ import annotations
+
 from dataclasses import dataclass
+import os
+import re
 
 from config import QUALIFY
-from core.logbook import get_logger
-
-log = get_logger(__name__)
 
 SOCIAL_FIELDS = ("facebook", "instagram", "linkedin", "youtube", "tiktok", "twitter")
 CLOSED_STATES = {"Permanently closed", "Temporarily closed"}
-
-# Customers complaining about unreachability is the strongest buying signal
-# there is for anything that answers calls or follows up: it's the prospect's
-# own market telling you they have the problem. Only counted when the
-# 'reviews_text' group was captured.
-# `[^.!?]{0,30}?` lets filler words sit between the negative and the verb
-# ("nobody EVER answered", "never once called me back") without leaking across
-# a sentence boundary and pairing an unrelated negative with a later verb.
-_CONTACT_VERB = (r"(?:answer(?:ed|ing)?|call(?:ed)?|respond(?:ed)?|repl(?:y|ied)"
-                 r"|return(?:ed)?|picked? up|get back|got back|reach(?:ed)?)")
-_PAIN_RE = re.compile(
-    rf"(?:nobody|no one|no-one)\b[^.!?]{{0,30}}?\b{_CONTACT_VERB}"
-    rf"|never\b[^.!?]{{0,30}}?\b{_CONTACT_VERB}"
-    rf"|(?:didn'?t|did not|won'?t|wouldn'?t|hasn'?t|haven'?t)\b[^.!?]{{0,25}}?\b{_CONTACT_VERB}"
-    r"|(?:couldn'?t|can'?t|cannot|unable to)\b[^.!?]{0,20}?\b"
-    r"(?:get (?:through|hold|a hold)|reach|speak to|talk to)"
-    r"|(?:goes|going|went|straight) to voicemail"
-    r"|still waiting (?:for|on)"
-    r"|no (?:answer|response|reply|call ?back)\b"
-    r"|unresponsive|hard to reach|impossible to reach"
-    r"|left (?:several|multiple|a few|numerous|\d+)?\s*(?:messages|voicemails)"
-    r"|(?:phone|calls?) (?:just )?(?:rings?|rang)\b",
-    re.IGNORECASE)
-
-
-def _reviews_of(row) -> list:
-    """Parsed review list for a lead row, or [] if the group wasn't captured."""
-    raw = _get(row, "reviews_text")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
-    return raw if isinstance(raw, list) else []
-
-
-def review_signals(row) -> dict:
-    """{pain_hits, owner_replies, count} from captured reviews. All zero when
-    reviews weren't collected, so scoring is unchanged for older leads."""
-    reviews = _reviews_of(row)
-    pain = sum(1 for r in reviews if _PAIN_RE.search(r.get("text") or ""))
-    replies = sum(1 for r in reviews if r.get("owner_replied"))
-    return {"pain_hits": pain, "owner_replies": replies, "count": len(reviews)}
+_BAD_EMAIL_STATUSES = {"invalid", "bounced", "suppressed"}
 
 
 @dataclass
@@ -88,123 +27,166 @@ class Qualification:
     qualify_status: str
 
 
-def _get(row, key):
-    """Tolerate missing columns (older DB rows before a migration) as None."""
+def _get(row, key, default=None):
     try:
-        return row[key]
-    except (KeyError, IndexError):
-        return None
-
-
-def has_social(row) -> bool:
-    return any(_get(row, f) for f in SOCIAL_FIELDS)
-
-
-def has_phone(row) -> bool:
-    return bool(_get(row, "phone") or _get(row, "website_phones"))
-
-
-def is_reachable(row) -> bool:
-    """Any channel at all to contact this business."""
-    return bool(_get(row, "email") or has_phone(row) or has_social(row))
+        val = row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return default if val is None else val
 
 
 def is_closed(row) -> bool:
-    return _get(row, "open_state") in CLOSED_STATES
+    return str(_get(row, "open_state", "") or "").strip() in CLOSED_STATES
+
+
+def has_phone(row) -> bool:
+    for field in ("phone", "website_phones"):
+        raw = str(_get(row, field, "") or "").strip()
+        if len(re.sub(r"\D", "", raw)) >= 10:
+            return True
+    return False
+
+
+def has_usable_email(row) -> bool:
+    email = str(_get(row, "email", "") or "").strip()
+    if not email or "@" not in email:
+        return False
+    status = str(_get(row, "email_status", "") or "").strip().lower()
+    return status not in _BAD_EMAIL_STATUSES
+
+
+def has_social(row) -> bool:
+    return any(bool(_get(row, field)) for field in SOCIAL_FIELDS)
+
+
+def is_reachable(row) -> bool:
+    return has_usable_email(row) or has_phone(row)
+
+
+def _matches_service_area(row) -> bool:
+    if _get(row, "location_verified"):
+        return True
+    configured_loc = str(os.environ.get("OUTREACH_LOCATION", "") or "").strip().lower()
+    if not configured_loc:
+        return False
+    haystack = " ".join(
+        str(_get(row, f, "") or "") for f in ("address", "query", "discovery_source")
+    ).lower()
+    tokens = [
+        tok for tok in re.split(r"[^a-z0-9]+", configured_loc)
+        if len(tok) >= 4 and tok not in {"county", "area", "region", "michigan"}
+    ]
+    return any(tok in haystack for tok in tokens)
 
 
 def score_lead(row) -> int:
-    """0-100 quality score from signals present on the row."""
-    p = QUALIFY["points"]
+    """Compute a 0–100 local outreach readiness score."""
+    if is_closed(row) or not is_reachable(row):
+        return 0
+
+    points = QUALIFY["points"]
     score = 0
 
-    email_status = _get(row, "email_status")
-    if email_status == "valid":
-        score += p["email_valid"]
-    elif email_status == "risky":
-        score += p["email_risky"]
+    email = str(_get(row, "email", "") or "").strip()
+    email_status = str(_get(row, "email_status", "") or "").strip().lower()
+    if email and "@" in email:
+        if email_status == "valid":
+            score += points.get("email_valid", 30)
+        elif email_status == "risky":
+            score += points.get("email_risky", 15)
+        elif email_status not in _BAD_EMAIL_STATUSES:
+            score += 12
 
     if has_phone(row):
-        score += p["has_phone"]
-    if _get(row, "website"):
-        score += p["has_website"]
+        score += max(points.get("has_phone", 10), 15)
+
+    if str(_get(row, "website", "") or "").strip():
+        score += max(points.get("has_website", 10), 15)
+
+    if len(str(_get(row, "website_text", "") or "").strip()) >= 120:
+        score += 10
+
+    if _matches_service_area(row):
+        score += 15
+
     if has_social(row):
-        score += p["has_social"]
+        score += points.get("has_social", 5)
 
     rating = _get(row, "rating")
-    if rating is not None:
-        if rating >= QUALIFY["rating_good"]:
-            score += p["rating_4"]
-        if rating >= QUALIFY["rating_great"]:
-            score += p["rating_45"]
+    if isinstance(rating, (int, float)):
+        if rating >= QUALIFY.get("rating_good", 4.0):
+            score += points.get("rating_4", 10)
+        if rating >= QUALIFY.get("rating_great", 4.5):
+            score += points.get("rating_45", 5)
 
-    reviews = _get(row, "reviews")
-    if reviews is not None:
-        if reviews >= QUALIFY["reviews_established"]:
-            score += p["reviews_20"]
-        if reviews >= QUALIFY["reviews_popular"]:
-            score += p["reviews_100"]
+    reviews = _get(row, "reviews") or 0
+    if isinstance(reviews, (int, float)) and reviews >= QUALIFY.get("reviews_established", 20):
+        score += points.get("reviews_20", 10)
 
-    if _get(row, "open_state") == "Open":
-        score += p["open_now"]
+    if str(_get(row, "open_state", "") or "").strip() == "Open":
+        score += points.get("open_now", 5)
 
-    # Review-derived signals. Both stay 0 when reviews weren't captured, so
-    # scores for leads scraped without the group are exactly as before.
-    sig = review_signals(row)
-    if sig["pain_hits"]:
-        score += p.get("review_pain", 0)
-    if sig["owner_replies"]:
-        score += p.get("owner_engaged", 0)
-
-    return max(0, min(100, score))
+    return max(0, min(100, int(score)))
 
 
 def fit_service(row) -> tuple[str | None, str | None]:
-    """(service_fit, reason). None if the lead is closed (no pitch applies)."""
-    if is_closed(row):
+    """Return (outreach_channel_fit, concise business-grounded summary)."""
+    if is_closed(row) or not is_reachable(row):
         return None, None
 
-    # A customer publicly complaining about unreachability outranks every
-    # other signal — that's the pitch writing itself.
-    sig = review_signals(row)
-    if sig["pain_hits"]:
-        return ("ai", f"{sig['pain_hits']} recent review(s) mention not being "
-                      f"able to reach them — they have the problem today")
+    email_ok = has_usable_email(row)
+    phone_ok = has_phone(row)
+    website_ok = bool(str(_get(row, "website", "") or "").strip())
 
-    website = _get(row, "website")
-    if not website:
-        return "web_development", "no website found — needs a digital presence"
+    if email_ok and phone_ok:
+        channel = "email_and_call"
+    elif email_ok:
+        channel = "email_outreach"
+    else:
+        channel = "call_outreach"
 
-    online_presence = bool(_get(row, "email")) or has_social(row)
-    if not online_presence:
-        return ("web_development",
-                "has a website but no findable email or social profiles — "
-                "weak or outdated online presence")
+    # Preserve an operator-supplied or discovery-supplied fit reason when present
+    # and not from legacy agency templates.
+    existing = str(_get(row, "fit_reason", "") or "").strip()
+    legacy_markers = (
+        "ai agent to handle inquiry volume",
+        "automating follow-ups, bookings, and review requests",
+        "needs a digital presence",
+        "weak or outdated online presence",
+    )
+    if existing and not any(m in existing.lower() for m in legacy_markers):
+        return channel, existing
 
-    reviews = _get(row, "reviews") or 0
-    if reviews >= QUALIFY["reviews_high_volume"]:
-        return ("ai",
-                f"established business ({reviews} reviews) — ready for an AI "
-                f"agent to handle inquiry volume")
-    return ("automation",
-            "has an online presence but modest volume — good fit for "
-            "automating follow-ups, bookings, and review requests")
+    category = str(_get(row, "category", "") or "local business").strip()
+    channels = []
+    if email_ok:
+        channels.append("verified email" if str(_get(row, "email_status", "")).lower() == "valid" else "public email")
+    if phone_ok:
+        channels.append("phone")
+    if website_ok:
+        channels.append("website")
+    detail = ", ".join(channels)
+    if _matches_service_area(row):
+        return channel, f"Local {category} in service area ({detail})"
+    return channel, f"{category} ready for outreach ({detail})"
 
 
 def status_for(row, score: int) -> str:
-    if is_closed(row):
+    if is_closed(row) or not is_reachable(row):
         return "skip"
-    if not is_reachable(row):
-        return "skip"
-    if score < QUALIFY["min_qualified_score"]:
+    if score < QUALIFY.get("min_qualified_score", 30):
         return "low_priority"
     return "qualified"
 
 
 def qualify(row) -> Qualification:
-    """Run the full qualifier on one lead row."""
+    """Run deterministic local qualification on one prospect row."""
     score = score_lead(row)
     fit, reason = fit_service(row)
     status = status_for(row, score)
-    return Qualification(quality_score=score, service_fit=fit,
-                         fit_reason=reason, qualify_status=status)
+    return Qualification(
+        quality_score=score,
+        service_fit=fit,
+        fit_reason=reason,
+        qualify_status=status,
+    )
