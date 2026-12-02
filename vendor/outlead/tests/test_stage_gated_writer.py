@@ -13,7 +13,8 @@ SOURCE = ("Baker Roofing provides residential roof repair and roof replacement. 
           "The company serves homes throughout Manistee County and operates a local crew. "
           "Services include emergency storm repair, roof inspections, shingle replacement, "
           "and gutter repair. It also works on historic homes and new construction projects "
-          "across several nearby townships. Business inquiries are handled through its website. "
+          'across several nearby townships. The site calls these "historic-home projects." '
+          "Business inquiries are handled through its website. "
           "The company owns an imaginary fleet of 19 trucks.")
 LEAD = {
     "place_key": "test-roofing",
@@ -66,7 +67,9 @@ class WriterStageGateTests(unittest.TestCase):
             self.assertTrue(kwargs["prefilled_facts"])
             self.assertTrue(all(set(item) == {"quote", "fact"}
                                 for item in kwargs["prefilled_facts"]))
-            self.assertTrue(all(item["quote"] in kwargs["source_text"]
+            packet = __import__("json").loads(kwargs["source_text"])
+            packet_quotes = {item["quote"] for item in packet["verified_website_quotes"]}
+            self.assertTrue(all(item["quote"] in packet_quotes
                                 for item in kwargs["prefilled_facts"]))
             self.assertNotIn("imaginary fleet of 19 trucks", kwargs["source_text"])
             return qwen_result(kwargs["operation"], kwargs["source_text"])
