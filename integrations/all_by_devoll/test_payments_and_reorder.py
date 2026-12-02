@@ -645,5 +645,148 @@ class TestHTTPIntegrationAndAutoInvoice(unittest.TestCase):
         self.assertEqual(payload["checkout_url"], "https://checkout.stripe.com/c/pay/cs_pos_77")
 
 
+
+    def test_sms_phone_validation_and_host_allowlist(self) -> None:
+        self.assertEqual(customer_comms.normalize_phone_e164("(231) 555-0144"), "+12315550144")
+        self.assertEqual(customer_comms.normalize_phone_e164("1-231-555-0144"), "+12315550144")
+        self.assertEqual(customer_comms.normalize_phone_e164("+442079460958"), "+442079460958")
+        with self.assertRaises(ValueError):
+            customer_comms.normalize_phone_e164("911")
+        with self.assertRaises(ValueError):
+            customer_comms.normalize_phone_e164("2315550144\r\nInjected")
+        with self.assertRaises(ValueError):
+            customer_comms._twilio_http("https://evil.example.com/Messages.json", {}, b"")
+        with self.assertRaises(ValueError):
+            customer_comms._twilio_http("http://api.twilio.com/2010-04-01/Accounts/AC1/Messages.json", {}, b"")
+        with self.assertRaises(ValueError):
+            customer_comms.send_customer_sms(
+                "(231) 555-0144",
+                "Test invoice",
+                settings={
+                    "TWILIO_ACCOUNT_SID": "INVALID_SID",
+                    "TWILIO_AUTH_TOKEN": "tok_secret",
+                    "TWILIO_FROM_NUMBER": "+12315550100",
+                },
+            )
+
+    def test_finish_job_auto_texts_invoice_when_no_email_on_ticket(self) -> None:
+        sid = "AC" + "a1b2c3d4" * 4
+        tid, _ = desk.create_ticket(
+            {
+                "customer": "Chris Walkin",
+                "phone": "(231) 555-0144",
+                "machine": "2017 Chevy Silverado",
+                "problem": "Starter replacement",
+            },
+            "manual:sms-fallback-test",
+        )
+        office_settings.save({
+            "STRIPE_SECRET_KEY": "sk_test_sms_pay",
+            "EL_GRANDE_AUTO_INVOICE_ENABLED": "1",
+            "TWILIO_ACCOUNT_SID": sid,
+            "TWILIO_AUTH_TOKEN": "twilio_secret_token_xyz",
+            "TWILIO_FROM_NUMBER": "+12315550100",
+        })
+
+        def fake_stripe(method, url, headers, body, timeout=15):
+            if url == "https://api.stripe.com/v1/checkout/sessions":
+                return 200, {
+                    "id": "cs_sms_1",
+                    "url": "https://checkout.stripe.com/c/pay/cs_sms_1",
+                    "payment_status": "unpaid",
+                }
+            raise AssertionError(f"Unexpected Stripe call {url}")
+
+        sms_calls = []
+
+        def fake_twilio(url, headers, form_bytes, timeout=15):
+            self.assertEqual(url, f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json")
+            self.assertTrue(headers["Authorization"].startswith("Basic "))
+            sms_calls.append(form_bytes.decode("utf-8"))
+            return 201, {"sid": "SM_TEST_123"}
+
+        with mock.patch.object(payment_gateways, "_default_http", side_effect=fake_stripe),              mock.patch.object(customer_comms, "_twilio_http", side_effect=fake_twilio):
+            desk.finish_job(
+                tid,
+                {
+                    "work_performed": "Installed new starter and tested crank.",
+                    "started_at": "",
+                    "finished_at": "",
+                    "actual_hours": "1.5",
+                    "actual_labor_cost": "50",
+                    "actual_parts_cost": "120",
+                    "actual_other_cost": "0",
+                    "actual_invoice": "245.00",
+                },
+            )
+
+        self.assertEqual(len(sms_calls), 1)
+        self.assertIn("To=%2B12315550144", sms_calls[0])
+        self.assertIn("From=%2B12315550100", sms_calls[0])
+        self.assertIn("245.00", sms_calls[0])
+        self.assertIn("checkout.stripe.com", sms_calls[0])
+
+        with desk.db() as con:
+            row = con.execute("SELECT status, invoice_sms_sent_at FROM tickets WHERE id=?", (tid,)).fetchone()
+        self.assertEqual(row["status"], "invoiced")
+        self.assertTrue(bool(row["invoice_sms_sent_at"]))
+
+        # Ticket page displays SMS timestamp and manual text-invoice / text-reminder forms
+        st, ticket_html, _ = self._req("GET", f"/ticket/{tid}")
+        self.assertEqual(st, 200)
+        self.assertIn("Invoice texted:", ticket_html)
+        self.assertIn(f"/ticket/{tid}/text-invoice", ticket_html)
+        self.assertIn(f"/ticket/{tid}/text-reminder", ticket_html)
+        self.assertNotIn("twilio_secret_token_xyz", ticket_html)
+
+        # Manual text-reminder route works end-to-end
+        with mock.patch.object(customer_comms, "_twilio_http", side_effect=fake_twilio):
+            st_rem, rem_html, _ = self._req(
+                "POST",
+                f"/ticket/{tid}/text-reminder",
+                data={"customer_phone": "(231) 555-0144"},
+            )
+        self.assertEqual(st_rem, 200)
+        self.assertIn("Payment reminder texted to the customer.", rem_html)
+        self.assertEqual(len(sms_calls), 2)
+
+    def test_finish_job_never_fails_when_twilio_is_offline(self) -> None:
+        sid = "AC" + "b2c3d4e5" * 4
+        tid, _ = desk.create_ticket(
+            {
+                "customer": "Pat NoEmail",
+                "phone": "(231) 555-0190",
+                "machine": "2016 GMC Sierra",
+                "problem": "Battery replacement",
+            },
+            "manual:offline-sms-test",
+        )
+        office_settings.save({
+            "EL_GRANDE_AUTO_INVOICE_ENABLED": "1",
+            "TWILIO_ACCOUNT_SID": sid,
+            "TWILIO_AUTH_TOKEN": "tok_offline",
+            "TWILIO_FROM_NUMBER": "+12315550100",
+        })
+        with mock.patch.object(
+            customer_comms, "_twilio_http", side_effect=OSError("Twilio unreachable")
+        ):
+            desk.finish_job(
+                tid,
+                {
+                    "work_performed": "Replaced battery.",
+                    "started_at": "",
+                    "finished_at": "",
+                    "actual_hours": "0.5",
+                    "actual_labor_cost": "15",
+                    "actual_parts_cost": "140",
+                    "actual_other_cost": "0",
+                    "actual_invoice": "195.00",
+                },
+            )
+        with desk.db() as con:
+            row = con.execute("SELECT status FROM tickets WHERE id=?", (tid,)).fetchone()
+        self.assertEqual(row["status"], "completed")
+
+
 if __name__ == "__main__":
     unittest.main()

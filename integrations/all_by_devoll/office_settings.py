@@ -546,7 +546,7 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
         '<section id="automation-settings"><h2>Automatic Invoicing &amp; Stock Reordering</h2>'
         '<p class="muted">Let El Grande automatically email PDF invoices when jobs finish and automatically create vendor purchase orders when inventory drops below minimum stock levels.</p>'
         '<form method="post" action="/settings/save-automation">'
-        '<label>Auto-email PDF invoice when a job is finished<select name="EL_GRANDE_AUTO_INVOICE_ENABLED">'
+        '<label>Auto-send invoice when a job is finished (emails PDF, or texts SMS if no email)<select name="EL_GRANDE_AUTO_INVOICE_ENABLED">'
         '<option value="0"'+("" if auto_inv_on else " selected")+'>Manual (email on button click or per-job checkbox)</option>'
         '<option value="1"'+(" selected" if auto_inv_on else "")+'>Automatic (email PDF invoice immediately when customer email is on the ticket)</option>'
         '</select></label>'

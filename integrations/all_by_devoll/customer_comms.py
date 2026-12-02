@@ -5,8 +5,13 @@ from email.utils import formataddr
 import os
 from pathlib import Path
 import re
+import base64
+import json
 import smtplib
 import ssl
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
 
 import office_settings
 import trade_config
@@ -210,3 +215,138 @@ def send_customer_email(to_email, subject, body, attachment_path=None, settings=
             server.ehlo()
             server.login(info["user"], info["password"])
             server.send_message(msg)
+
+
+_TWILIO_SID_RE = re.compile(r"^AC[0-9a-fA-F]{32}$")
+_TWILIO_HOST = "api.twilio.com"
+
+
+def normalize_phone_e164(raw):
+    """Validate and normalize a customer or business phone number to E.164."""
+    text = str(raw or "").strip()
+    if not text or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("Enter a valid customer phone number (for example, (231) 555-0100 or +12315550100)")
+    digits = re.sub(r"\D", "", text)
+    if text.startswith("+"):
+        if len(digits) < 10 or len(digits) > 15:
+            raise ValueError("Enter a valid international phone number with 10 to 15 digits")
+        return "+" + digits
+    if len(digits) == 10:
+        return "+1" + digits
+    if len(digits) == 11 and digits.startswith("1"):
+        return "+" + digits
+    raise ValueError("Enter a valid 10-digit US phone number or E.164 number starting with +")
+
+
+def _twilio_config(settings=None):
+    cfg = office_settings.existing() if settings is None else dict(settings)
+    sid = str(cfg.get("TWILIO_ACCOUNT_SID") or os.environ.get("TWILIO_ACCOUNT_SID") or "").strip()
+    token = str(cfg.get("TWILIO_AUTH_TOKEN") or os.environ.get("TWILIO_AUTH_TOKEN") or "").strip()
+    from_num = str(cfg.get("TWILIO_FROM_NUMBER") or os.environ.get("TWILIO_FROM_NUMBER") or "").strip()
+    return {"sid": sid, "token": token, "from_number": from_num}
+
+
+def sms_ready(settings=None):
+    """Return True when Twilio SMS settings are configured and valid."""
+    tw = _twilio_config(settings)
+    if not (_TWILIO_SID_RE.fullmatch(tw["sid"]) and tw["token"] and tw["from_number"]):
+        return False
+    try:
+        normalize_phone_e164(tw["from_number"])
+    except ValueError:
+        return False
+    return True
+
+
+def compose_invoice_sms(ticket, balance, settings=None, checkout_url=None):
+    """Build a concise customer invoice text message with balance and optional pay link."""
+    info = _sender_info(settings)
+    num = f"ABD-{int(ticket['id']):06d}"
+    customer = str(ticket["customer"] or "Customer").strip()
+    due_dec = Decimal(str(balance["due"]))
+    if due_dec > 0 and checkout_url:
+        pay_url = str(checkout_url).strip()
+    else:
+        pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
+        pay_url = pay["url"] if pay else ""
+    parts = [f"{info['business']} — Invoice {num} for {customer}."]
+    if due_dec <= 0:
+        parts.append(f"Total: {_money(balance['invoice'])} — Paid in full. Thank you!")
+    else:
+        parts.append(f"Total: {_money(balance['invoice'])}, Balance due: {_money(balance['due'])}.")
+        if pay_url:
+            parts.append(f"Pay online: {pay_url}")
+    if info["phone"]:
+        parts.append(f"Questions? Call {info['phone']}.")
+    return " ".join(parts)
+
+
+def compose_reminder_sms(ticket, balance, settings=None, checkout_url=None):
+    """Build a concise polite payment reminder SMS with balance due and optional pay link."""
+    info = _sender_info(settings)
+    num = f"ABD-{int(ticket['id']):06d}"
+    customer = str(ticket["customer"] or "Customer").strip()
+    due_dec = Decimal(str(balance["due"]))
+    if due_dec > 0 and checkout_url:
+        pay_url = str(checkout_url).strip()
+    else:
+        pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
+        pay_url = pay["url"] if pay else ""
+    parts = [
+        f"Friendly reminder from {info['business']}: Invoice {num} for {customer} "
+        f"has a remaining balance of {_money(balance['due'])}."
+    ]
+    if pay_url:
+        parts.append(f"Pay online: {pay_url}")
+    if info["phone"]:
+        parts.append(f"Questions? Call {info['phone']}.")
+    return " ".join(parts)
+
+
+def _twilio_http(url, headers, body_bytes, timeout=15):
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != _TWILIO_HOST:
+        raise ValueError("Outbound SMS host is not permitted.")
+    req = Request(url, data=body_bytes, headers=headers, method="POST")
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, json.loads(raw) if raw.strip() else {}
+    except HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        try:
+            detail = json.loads(raw).get("message") or raw[:200]
+        except Exception:
+            detail = raw[:200]
+        raise ValueError(f"Twilio SMS error ({err.code}): {detail}") from None
+    except URLError as err:
+        raise OSError(f"Could not reach Twilio SMS service: {err.reason}") from None
+
+
+def send_customer_sms(to_phone, body, settings=None, http_fn=None):
+    """Send an SMS to a customer using the shop's configured Twilio business number."""
+    to_e164 = normalize_phone_e164(to_phone)
+    tw = _twilio_config(settings)
+    if not tw["sid"] or not tw["token"] or not tw["from_number"]:
+        raise ValueError("Configure your Twilio Account SID, Auth Token, and business phone number in Settings before texting customers")
+    if not _TWILIO_SID_RE.fullmatch(tw["sid"]):
+        raise ValueError("Configured Twilio Account SID is invalid")
+    from_e164 = normalize_phone_e164(tw["from_number"])
+    msg_text = str(body or "").strip()
+    if not msg_text:
+        raise ValueError("SMS message body cannot be empty")
+    if len(msg_text) > 1500:
+        msg_text = msg_text[:1497] + "..."
+    url = f"https://{_TWILIO_HOST}/2010-04-01/Accounts/{tw['sid']}/Messages.json"
+    auth = base64.b64encode(f"{tw['sid']}:{tw['token']}".encode("utf-8")).decode("ascii")
+    headers = {
+        "Authorization": f"Basic {auth}",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+    }
+    form_bytes = urlencode({"To": to_e164, "From": from_e164, "Body": msg_text}).encode("utf-8")
+    caller = http_fn or _twilio_http
+    status, payload = caller(url, headers, form_bytes)
+    if status < 200 or status >= 300:
+        raise ValueError(f"Twilio SMS request failed with status {status}")
+    return str((payload or {}).get("sid") or "sent")

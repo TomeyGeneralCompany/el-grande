@@ -147,7 +147,7 @@ def init():
         payment_gateways.init(con)
         auto_reorder.init(con)
         existing_cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
-        for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at"):
+        for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at", "invoice_sms_sent_at"):
             if col not in existing_cols:
                 con.execute(f"ALTER TABLE tickets ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
@@ -372,15 +372,21 @@ def finish_job(ticket_id,data):
                     payment_gateways.create_ticket_checkout(con, ticket_id, settings=cfg_now)
     except Exception as exc:
         log.warning("Auto payment-link generation skipped for ticket #%s: %s", ticket_id, exc)
-    should_auto_email = (
+    should_auto_send = (
         str(data.get("auto_email_invoice", "")).strip() == "1"
         or str(cfg_now.get("EL_GRANDE_AUTO_INVOICE_ENABLED", "0")).strip() == "1"
     )
-    if should_auto_email and str(finished["customer_email"] or "").strip():
-        try:
-            email_invoice(ticket_id, finished["customer_email"])
-        except Exception as exc:
-            log.warning("Auto invoice email skipped for ticket #%s: %s", ticket_id, exc)
+    if should_auto_send:
+        if str(finished["customer_email"] or "").strip():
+            try:
+                email_invoice(ticket_id, finished["customer_email"])
+            except Exception as exc:
+                log.warning("Auto invoice email skipped for ticket #%s: %s", ticket_id, exc)
+        elif str(finished["phone"] or "").strip() and customer_comms.sms_ready(cfg_now):
+            try:
+                text_invoice(ticket_id, finished["phone"])
+            except Exception as exc:
+                log.warning("Auto invoice SMS skipped for ticket #%s: %s", ticket_id, exc)
 
 def bank_poller():
     while True:
@@ -513,6 +519,85 @@ def email_reminder(ticket_id, customer_email=None, send_fn=None):
         con.execute(
             "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
             (ticket_id, now, "reminder_emailed", recipient),
+        )
+    return recipient
+
+
+def text_invoice(ticket_id, customer_phone=None, send_fn=None):
+    """Text the finalized invoice summary and live payment link to the customer's phone."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+        if not ticket:
+            raise LookupError("Ticket not found")
+        if not ticket["finalized_at"]:
+            raise ValueError("Finish the job before texting an invoice")
+        balance = customer_payments.balance(con, ticket_id)
+    recipient = customer_comms.normalize_phone_e164(
+        customer_phone if str(customer_phone or "").strip() else ticket["phone"]
+    )
+    gw_url = None
+    try:
+        with closing(db()) as con, con:
+            existing_co = payment_gateways.latest_checkout(con, "ticket", ticket_id)
+            if (not existing_co or existing_co["status"] != "pending") and balance["due"] > 0 and payment_gateways.configured_providers()["any_ready"]:
+                existing_co = payment_gateways.create_ticket_checkout(con, ticket_id)
+            if existing_co and existing_co["status"] == "pending":
+                gw_url = existing_co["checkout_url"]
+    except Exception as exc:
+        log.warning("Gateway checkout lookup skipped for invoice SMS #%s: %s", ticket_id, exc)
+    body = customer_comms.compose_invoice_sms(ticket, balance, checkout_url=gw_url)
+    sender = send_fn or customer_comms.send_customer_sms
+    sender(recipient, body)
+    now = utc()
+    with closing(db()) as con, con:
+        next_status = "invoiced" if ticket["status"] == "completed" and balance["due"] > 0 else ticket["status"]
+        con.execute(
+            "UPDATE tickets SET phone=?, invoice_sms_sent_at=?, status=?, updated_at=? WHERE id=?",
+            (recipient, now, next_status, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "invoice_texted", recipient),
+        )
+    return recipient
+
+
+def text_reminder(ticket_id, customer_phone=None, send_fn=None):
+    """Text a polite unpaid-invoice reminder and live payment link to the customer's phone."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+        if not ticket:
+            raise LookupError("Ticket not found")
+        if not ticket["finalized_at"]:
+            raise ValueError("Finish the job before sending a payment reminder")
+        balance = customer_payments.balance(con, ticket_id)
+        if balance["due"] <= 0:
+            raise ValueError("This invoice is already paid in full")
+    recipient = customer_comms.normalize_phone_e164(
+        customer_phone if str(customer_phone or "").strip() else ticket["phone"]
+    )
+    gw_url = None
+    try:
+        with closing(db()) as con, con:
+            existing_co = payment_gateways.latest_checkout(con, "ticket", ticket_id)
+            if (not existing_co or existing_co["status"] != "pending") and balance["due"] > 0 and payment_gateways.configured_providers()["any_ready"]:
+                existing_co = payment_gateways.create_ticket_checkout(con, ticket_id)
+            if existing_co and existing_co["status"] == "pending":
+                gw_url = existing_co["checkout_url"]
+    except Exception as exc:
+        log.warning("Gateway checkout lookup skipped for reminder SMS #%s: %s", ticket_id, exc)
+    body = customer_comms.compose_reminder_sms(ticket, balance, checkout_url=gw_url)
+    sender = send_fn or customer_comms.send_customer_sms
+    sender(recipient, body)
+    now = utc()
+    with closing(db()) as con, con:
+        con.execute(
+            "UPDATE tickets SET phone=?, reminder_sent_at=?, updated_at=? WHERE id=?",
+            (recipient, now, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "reminder_texted", recipient),
         )
     return recipient
 
@@ -844,6 +929,8 @@ class Handler(BaseHTTPRequestHandler):
                 "reminder-sent":"Payment reminder emailed to the customer.",
                 "paylink-created":"Live online payment link created.",
                 "payment-synced":"Checked payment gateway for completed payments.",
+                "invoice-texted":"Invoice summary and payment link texted to the customer.",
+                "reminder-texted":"Payment reminder texted to the customer.",
             }
             page=render_ticket(int(ticket_match.group(1)),notice=notice_map.get(notice_key,""))
             if page is not None:
@@ -1493,7 +1580,7 @@ class Handler(BaseHTTPRequestHandler):
                 ident="manual:"+secrets.token_hex(16)
                 ident_id,_=create_ticket(data,ident)
             else:
-                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part|email-quote|email-invoice|email-reminder|payment-link|sync-payment)",path)
+                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part|email-quote|email-invoice|email-reminder|text-invoice|text-reminder|payment-link|sync-payment)",path)
                 if not found:return self.response_text("Not found",404,"text/plain")
                 ident_id=int(found.group(1))
                 action=found.group(2)
@@ -1519,6 +1606,14 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("next")=="/":
                         return self.redirect("/")
                     return self.redirect(f"/ticket/{ident_id}?notice=reminder-sent")
+                if action=="text-invoice":
+                    text_invoice(ident_id,data.get("customer_phone"))
+                    return self.redirect(f"/ticket/{ident_id}?notice=invoice-texted")
+                if action=="text-reminder":
+                    text_reminder(ident_id,data.get("customer_phone"))
+                    if data.get("next")=="/":
+                        return self.redirect("/")
+                    return self.redirect(f"/ticket/{ident_id}?notice=reminder-texted")
                 if action=="payment-link":
                     with closing(db()) as con, con:
                         con.execute("BEGIN IMMEDIATE")

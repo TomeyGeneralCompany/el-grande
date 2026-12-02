@@ -186,16 +186,18 @@ def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
             _auto_inv_default = _oset.existing().get("EL_GRANDE_AUTO_INVOICE_ENABLED", "0") == "1"
         except Exception:
             _auto_inv_default = False
-        _checked_attr = ' checked' if (_auto_inv_default and cust_email) else ''
+        import customer_comms as _ccomms
+        _has_sms_target = bool(str(ticket["phone"] or "").strip()) and _ccomms.sms_ready()
+        _checked_attr = ' checked' if (_auto_inv_default and (cust_email or _has_sms_target)) else ''
         completedform=('<section class="worksection" id="finish-'+str(n)+'"><h3>Finish this job</h3>'
           '<p class="muted">Enter the completed work and the final price. El Grande will prepare the PDF invoice.</p>'
           '<form method="post" action="/ticket/'+str(n)+'/complete">'
           '<label>Work performed<textarea name="work_performed" required placeholder="Repair completed, parts installed, work performed">'+esc(ticket["notes"])+'</textarea></label>'
           +field("actual_invoice","Final customer bill ($)",format(a["total"],".2f"),"number",required=True,step=".01")
-          +field("customer_email","Customer email for invoice (optional)",cust_email,"email",placeholder="customer@example.com")
+          +field("customer_email","Customer email for invoice (optional — if blank, texts ticket phone via Twilio)",cust_email,"email",placeholder="customer@example.com")
           +'<label style="display:flex;align-items:center;gap:8px;font-weight:600;margin-top:8px">'
           +'<input type="checkbox" name="auto_email_invoice" value="1" style="width:auto"'+_checked_attr+'>'
-          +'Automatically email PDF invoice to customer on completion</label>'
+          +'Automatically send invoice on completion (emails PDF, or texts SMS if no email)</label>'
           +'<details class="inner"><summary>Optional: hours and actual job expenses</summary><div class="fields">'
           +field("started_at","Started",kind="datetime-local")
           +field("finished_at","Finished",kind="datetime-local")
@@ -220,9 +222,13 @@ def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
             inner.append('<section class="worksection"><h3>Finalized job</h3><p>Invoice: $'+esc(ticket["bill_total"])+'</p></section>')
         method_labels={"cash":"Cash","check":"Check","card":"Card",
                        "bank_transfer":"Bank transfer","other":"Other"}
+        import customer_comms as _ccomms
+        cust_phone=str(ticket["phone"] or "").strip()
+        invoice_sms_sent=str(ticket["invoice_sms_sent_at"] or "").strip() if "invoice_sms_sent_at" in ticket.keys() else ""
         inv_email_notes=[]
         if invoice_sent:inv_email_notes.append("Invoice emailed: "+esc(invoice_sent))
-        if reminder_sent:inv_email_notes.append("Reminder emailed: "+esc(reminder_sent))
+        if invoice_sms_sent:inv_email_notes.append("Invoice texted: "+esc(invoice_sms_sent))
+        if reminder_sent:inv_email_notes.append("Reminder sent: "+esc(reminder_sent))
         inv_email_meta=('<p class="small muted">'+" · ".join(inv_email_notes)+'</p>' if inv_email_notes else '')
         email_invoice_form=(
             '<div class="minisection"><h3>Email PDF invoice to customer</h3>'
@@ -230,12 +236,24 @@ def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
             +field("customer_email","Customer email",cust_email,"email",required=True,placeholder="customer@example.com")
             +button("Email invoice PDF to customer","action secondary")+'</form>'+inv_email_meta+'</div>'
         )
+        sms_hint=('' if _ccomms.sms_ready() else '<p class="small muted"><a href="/settings">Connect Twilio in Settings</a> to text invoices from your business phone number.</p>')
+        sms_invoice_form=(
+            '<div class="minisection"><h3>Text invoice via SMS</h3>'
+            '<form method="post" action="/ticket/'+str(n)+'/text-invoice">'
+            +field("customer_phone","Customer mobile number",cust_phone,"tel",required=True,placeholder="(231) 555-0100")
+            +button("Text invoice &amp; pay link","action secondary")+'</form>'
+            +('<form method="post" action="/ticket/'+str(n)+'/text-reminder" style="margin-top:8px">'
+              '<input type="hidden" name="customer_phone" value="'+esc(cust_phone)+'">'
+              +button("Text payment reminder","action secondary")+'</form>'
+              if paid_state["due"]>0 and cust_phone else '')
+            +sms_hint+'</div>'
+        )
         reminder_form=(
             '<form method="post" action="/ticket/'+str(n)+'/email-reminder" style="margin-top:8px">'
             '<input type="hidden" name="customer_email" value="'+esc(cust_email)+'">'
             +button("Send payment reminder","action secondary")+'</form>'
             if paid_state["due"]>0 and cust_email else ''
-        )
+        ) + sms_invoice_form
         import payment_gateways
         gw_state=payment_gateways.configured_providers()
         gw_latest=payment_gateways.latest_checkout(con,"ticket",n)
