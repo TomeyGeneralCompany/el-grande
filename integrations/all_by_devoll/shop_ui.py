@@ -181,11 +181,21 @@ def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
         right+=('<div class="minisection"><h3>AI assistance</h3>'+estimate_controls+
                 ('<pre class="ai">'+esc(ticket["ai_notes"])+'</pre>' if ticket["ai_notes"] else '')+'</div></section>')
         inner.append('<div class="working">'+left+right+'</div>')
+        try:
+            import office_settings as _oset
+            _auto_inv_default = _oset.existing().get("EL_GRANDE_AUTO_INVOICE_ENABLED", "0") == "1"
+        except Exception:
+            _auto_inv_default = False
+        _checked_attr = ' checked' if (_auto_inv_default and cust_email) else ''
         completedform=('<section class="worksection" id="finish-'+str(n)+'"><h3>Finish this job</h3>'
           '<p class="muted">Enter the completed work and the final price. El Grande will prepare the PDF invoice.</p>'
           '<form method="post" action="/ticket/'+str(n)+'/complete">'
           '<label>Work performed<textarea name="work_performed" required placeholder="Repair completed, parts installed, work performed">'+esc(ticket["notes"])+'</textarea></label>'
           +field("actual_invoice","Final customer bill ($)",format(a["total"],".2f"),"number",required=True,step=".01")
+          +field("customer_email","Customer email for invoice (optional)",cust_email,"email",placeholder="customer@example.com")
+          +'<label style="display:flex;align-items:center;gap:8px;font-weight:600;margin-top:8px">'
+          +'<input type="checkbox" name="auto_email_invoice" value="1" style="width:auto"'+_checked_attr+'>'
+          +'Automatically email PDF invoice to customer on completion</label>'
           +'<details class="inner"><summary>Optional: hours and actual job expenses</summary><div class="fields">'
           +field("started_at","Started",kind="datetime-local")
           +field("finished_at","Finished",kind="datetime-local")
@@ -226,8 +236,33 @@ def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
             +button("Send payment reminder","action secondary")+'</form>'
             if paid_state["due"]>0 and cust_email else ''
         )
+        import payment_gateways
+        gw_state=payment_gateways.configured_providers()
+        gw_latest=payment_gateways.latest_checkout(con,"ticket",n)
+        gw_box=""
+        if gw_latest and gw_latest.get("checkout_url"):
+            gw_prov=payment_gateways.PROVIDER_LABELS.get(gw_latest["provider"],gw_latest["provider"])
+            gw_status=gw_latest["status"]
+            gw_box=(
+                '<div class="minisection"><h3>Online payment checkout ('+esc(gw_prov)+')</h3>'
+                '<p class="small">Status: <strong>'+esc(gw_status.upper())+'</strong> &middot; '
+                '<a href="'+esc(gw_latest["checkout_url"])+'" target="_blank" rel="noopener noreferrer">Open customer checkout link</a></p>'
+                +('<form method="post" action="/ticket/'+str(n)+'/sync-payment" style="display:inline-block;margin-right:8px">'
+                  +button("Check Paid Status","action secondary")+'</form>' if gw_status=="pending" else '')
+                +'</div>'
+            )
+        if paid_state["due"]>0 and gw_state["any_ready"]:
+            gw_btns="".join(
+                '<form method="post" action="/ticket/'+str(n)+'/payment-link" style="display:inline-block;margin-right:8px;margin-top:6px">'
+                '<input type="hidden" name="provider" value="'+esc(prov)+'">'
+                +button("Create "+payment_gateways.PROVIDER_LABELS[prov]+" Pay Link","action secondary")+'</form>'
+                for prov in gw_state["enabled"]
+            )
+            gw_box+='<div class="minisection"><h3>Generate live checkout link</h3>'+gw_btns+'</div>'
+        elif paid_state["due"]>0:
+            gw_box+='<p class="small muted"><a href="/settings#payment-gateways">Connect Stripe, Square, or PayPal</a> to generate live per-invoice checkout links.</p>'
         pay_link=trade_config.payment_link(n,paid_state["due"]) if paid_state["due"]>0 else None
-        pay_now_box=(
+        pay_now_box=gw_box+(
             '<p class="small"><strong>'+esc(pay_link["label"])+':</strong> '
             '<a href="'+esc(pay_link["url"])+'" target="_blank" rel="noopener noreferrer">'+esc(pay_link["url"])+'</a></p>'
             if pay_link else ''

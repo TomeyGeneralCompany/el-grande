@@ -36,7 +36,11 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "EL_GRANDE_TRADE_PRESET","EL_GRANDE_ITEM_LABEL",
           "EL_GRANDE_SUPPLIER_LINKS","EL_GRANDE_BACKUP_DIR","EL_GRANDE_PAYMENT_URL","EL_GRANDE_PAYMENT_LABEL",
           "POS_TAX_RATE_PCT","POS_REGISTER_NAME","POS_RECEIPT_FOOTER",
-          "POS_PRINTER_MODE","POS_PRINTER_TARGET","POS_DRAWER_KICK")
+          "POS_PRINTER_MODE","POS_PRINTER_TARGET","POS_DRAWER_KICK",
+          "PAYMENT_GATEWAY_DEFAULT","PAYMENT_RETURN_URL",
+          "STRIPE_SECRET_KEY","SQUARE_ACCESS_TOKEN","SQUARE_LOCATION_ID","SQUARE_ENV",
+          "PAYPAL_CLIENT_ID","PAYPAL_CLIENT_SECRET","PAYPAL_ENV",
+          "EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED")
 TEMPLATE_TEXT_KEYS=frozenset({
     "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
     "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
@@ -195,8 +199,20 @@ def save(payload):
             v=v.replace(" ","") if v else old.get(key,"")
         elif key=="GOOGLE_PLACES_API_KEY":
             v=v if v else old.get(key,"")
-        elif key=="TWILIO_AUTH_TOKEN":
+        elif key in ("TWILIO_AUTH_TOKEN","STRIPE_SECRET_KEY","SQUARE_ACCESS_TOKEN","PAYPAL_CLIENT_SECRET"):
             v=v if v else old.get(key,"")
+        elif key=="PAYMENT_GATEWAY_DEFAULT":
+            if v and v not in ("stripe","square","paypal"):
+                raise ValueError("Choose Stripe, Square, or PayPal as the default payment gateway")
+        elif key in ("SQUARE_ENV","PAYPAL_ENV"):
+            if v and v not in ("production","sandbox"):
+                raise ValueError("Environment must be production or sandbox")
+        elif key in ("EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED"):
+            if v and v not in ("0","1"):
+                raise ValueError("Automation toggle must be enabled or disabled")
+        elif key=="PAYMENT_RETURN_URL":
+            if v and not v.startswith("https://"):
+                raise ValueError("Payment return URL must start with https://")
         elif key=="TWILIO_ACCOUNT_SID":
             if v and not re.fullmatch(r"AC[0-9a-fA-F]{32}",v):
                 raise ValueError("Twilio Account SID must start with AC followed by 32 hex characters")
@@ -346,6 +362,10 @@ def page(settings,status):
         "trade-saved":"Trade preset, supplier links, revenue split, and backup folder saved.",
         "pos-saved":"Point of Sale tax, receipt, and printer settings saved.",
         "pos-failed":"Could not save Point of Sale settings. Check tax rate (0-25%) and printer mode.",
+        "gateways-saved":"Online payment gateway settings saved.",
+        "gateways-failed":"Could not save payment gateway settings. Check return URL (must be https://) and fields.",
+        "automation-saved":"Auto-invoicing and low-stock auto-ordering settings saved.",
+        "automation-failed":"Could not save automation settings.",
         "trade-failed":"Could not save trade or split settings. Check that split percentage is between 0 and 100.",
         "backup-saved":"Local backup created successfully.",
         "backup-failed":"Could not create local backup. Check backup folder permissions.",
@@ -485,5 +505,58 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
         '<p style="margin-top:10px"><a href="/pos">Open Point of Sale register</a></p>'
         '</section>'
     )
-    page_html=page_html.replace("</main>",trade_and_backup_html+pos_settings_html+outreach_settings.section(settings)+"</main>")
+    import payment_gateways
+    gw_info=payment_gateways.configured_providers(settings)
+    gw_default=settings.get("PAYMENT_GATEWAY_DEFAULT","")
+    gw_def_opts="".join(
+        f'<option value="{escape(k)}"'+(" selected" if k==gw_default else "")+f'>{escape(lbl)}</option>'
+        for k,lbl in (("","Auto (first connected gateway)"),("stripe","Stripe"),("square","Square"),("paypal","PayPal"))
+    )
+    sq_env=settings.get("SQUARE_ENV","production")
+    pp_env=settings.get("PAYPAL_ENV","production")
+    env_opts=lambda cur: (
+        '<option value="production"'+(" selected" if cur!="sandbox" else "")+'>Production (live charges)</option>'
+        '<option value="sandbox"'+(" selected" if cur=="sandbox" else "")+'>Sandbox (testing)</option>'
+    )
+    gw_status_bits=[
+        f'{payment_gateways.PROVIDER_LABELS[k]}: {"Connected" if gw_info["ready"][k] else "Not set"}'
+        for k in payment_gateways.PROVIDERS
+    ]
+    gateways_html=(
+        '<section id="payment-gateways"><h2>Online Payment Gateways (Stripe, Square &amp; PayPal)</h2>'
+        '<p class="muted">Connect Stripe, Square, or PayPal to generate live per-invoice and POS checkout links and automatically mark invoices Paid when customers complete checkout.</p>'
+        '<p><strong>Status:</strong> '+escape(" · ".join(gw_status_bits))+'</p>'
+        '<form method="post" action="/settings/save-gateways">'
+        '<label>Default gateway<select name="PAYMENT_GATEWAY_DEFAULT">'+gw_def_opts+'</select></label>'
+        '<label>Return URL after payment (optional, https://)<input name="PAYMENT_RETURN_URL" type="url" placeholder="https://your-business-site.com/thank-you" value="'+escape(settings.get("PAYMENT_RETURN_URL",""))+'"></label>'
+        '<label>Stripe Secret Key (sk_live_... or sk_test_...)<input name="STRIPE_SECRET_KEY" type="password" autocomplete="new-password" placeholder="'+("Saved — leave blank to keep" if settings.get("STRIPE_SECRET_KEY") else "Paste Stripe secret key")+'"></label>'
+        '<label>Square Access Token<input name="SQUARE_ACCESS_TOKEN" type="password" autocomplete="new-password" placeholder="'+("Saved — leave blank to keep" if settings.get("SQUARE_ACCESS_TOKEN") else "Paste Square access token")+'"></label>'
+        '<label>Square Location ID<input name="SQUARE_LOCATION_ID" type="text" placeholder="L..." value="'+escape(settings.get("SQUARE_LOCATION_ID",""))+'"></label>'
+        '<label>Square Environment<select name="SQUARE_ENV">'+env_opts(sq_env)+'</select></label>'
+        '<label>PayPal Client ID<input name="PAYPAL_CLIENT_ID" type="text" placeholder="PayPal REST app Client ID" value="'+escape(settings.get("PAYPAL_CLIENT_ID",""))+'"></label>'
+        '<label>PayPal Client Secret<input name="PAYPAL_CLIENT_SECRET" type="password" autocomplete="new-password" placeholder="'+("Saved — leave blank to keep" if settings.get("PAYPAL_CLIENT_SECRET") else "Paste PayPal client secret")+'"></label>'
+        '<label>PayPal Environment<select name="PAYPAL_ENV">'+env_opts(pp_env)+'</select></label>'
+        '<button type="submit">Save payment gateway settings</button></form>'
+        '<form method="post" action="/payments/sync" style="margin-top:10px"><button type="submit">Sync pending online payments now</button></form>'
+        '</section>'
+    )
+    auto_inv_on=settings.get("EL_GRANDE_AUTO_INVOICE_ENABLED","0")=="1"
+    auto_ord_on=settings.get("EL_GRANDE_AUTO_ORDER_ENABLED","0")=="1"
+    automation_html=(
+        '<section id="automation-settings"><h2>Automatic Invoicing &amp; Stock Reordering</h2>'
+        '<p class="muted">Let El Grande automatically email PDF invoices when jobs finish and automatically create vendor purchase orders when inventory drops below minimum stock levels.</p>'
+        '<form method="post" action="/settings/save-automation">'
+        '<label>Auto-email PDF invoice when a job is finished<select name="EL_GRANDE_AUTO_INVOICE_ENABLED">'
+        '<option value="0"'+("" if auto_inv_on else " selected")+'>Manual (email on button click or per-job checkbox)</option>'
+        '<option value="1"'+(" selected" if auto_inv_on else "")+'>Automatic (email PDF invoice immediately when customer email is on the ticket)</option>'
+        '</select></label>'
+        '<label>Auto-order low stock when POS sales or adjustments drop inventory<select name="EL_GRANDE_AUTO_ORDER_ENABLED">'
+        '<option value="0"'+("" if auto_ord_on else " selected")+'>Manual / Alerts only</option>'
+        '<option value="1"'+(" selected" if auto_ord_on else "")+'>Automatic (create vendor Purchase Orders &amp; optionally email vendors)</option>'
+        '</select></label>'
+        '<button type="submit">Save automation settings</button></form>'
+        '<p style="margin-top:10px"><a href="/inventory/reorder">Manage item reorder levels &amp; vendor order emails</a></p>'
+        '</section>'
+    )
+    page_html=page_html.replace("</main>",trade_and_backup_html+gateways_html+automation_html+pos_settings_html+outreach_settings.section(settings)+"</main>")
     return page_html.replace("</style>","</style><style>"+mavis_theme.CSS+"</style>")

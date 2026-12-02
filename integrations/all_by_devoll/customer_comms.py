@@ -112,7 +112,7 @@ def compose_quote(ticket, settlement, settings=None):
     return subject, "\n".join(lines)
 
 
-def compose_invoice(ticket, completed, balance, settings=None):
+def compose_invoice(ticket, completed, balance, settings=None, checkout_url=None, checkout_label=None):
     """Build a customer invoice email to accompany the PDF attachment."""
     info = _sender_info(settings)
     num = f"ABD-{int(ticket['id']):06d}"
@@ -120,7 +120,10 @@ def compose_invoice(ticket, completed, balance, settings=None):
     work = (completed["work_performed"] if completed is not None else ticket["notes"] or ticket["service"] or "Completed service")
     subject = f"Invoice {num} from {info['business']}"
     due_dec = Decimal(str(balance["due"]))
-    pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
+    if due_dec > 0 and checkout_url:
+        pay = {"label": checkout_label or "Pay invoice online", "url": str(checkout_url)}
+    else:
+        pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
     lines = [
         f"Hello {customer},",
         "",
@@ -143,14 +146,17 @@ def compose_invoice(ticket, completed, balance, settings=None):
     return subject, "\n".join(lines)
 
 
-def compose_reminder(ticket, balance, settings=None):
+def compose_reminder(ticket, balance, settings=None, checkout_url=None, checkout_label=None):
     """Build a polite unpaid-invoice reminder email."""
     info = _sender_info(settings)
     num = f"ABD-{int(ticket['id']):06d}"
     customer = str(ticket["customer"] or "there").strip()
     subject = f"Friendly reminder: Invoice {num} ({_money(balance['due'])} balance due) — {info['business']}"
     due_dec = Decimal(str(balance["due"]))
-    pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
+    if due_dec > 0 and checkout_url:
+        pay = {"label": checkout_label or "Pay invoice online", "url": str(checkout_url)}
+    else:
+        pay = trade_config.payment_link(ticket["id"], due_dec, settings=settings) if due_dec > 0 else None
     lines = [
         f"Hello {customer},",
         "",

@@ -949,6 +949,14 @@ def complete_sale(con, payload: dict, *, settings: dict | None = None) -> dict:
                 source_key=f"pos-sale-{sale_id}-bank",
             )
 
+    if any(ln["stock_sku"] and ln["stock_bin"] for ln in calc["lines"]):
+        try:
+            import auto_reorder
+            if auto_reorder.auto_order_enabled(settings):
+                auto_reorder.run_auto_reorder(con, settings=settings)
+        except Exception:
+            pass
+
     return get_sale(con, sale_id)
 
 
