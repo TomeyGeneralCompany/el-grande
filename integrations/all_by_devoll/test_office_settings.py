@@ -89,4 +89,27 @@ class OfficeSettingsTests(unittest.TestCase):
         self.assertTrue(hasattr(desk.Handler,"do_GET"))
         self.assertTrue(hasattr(desk.Handler,"do_POST"))
 
+    def test_daily_cap_and_autodraft_batch_validation_and_ui(self):
+        from outreach_settings import section
+        import readiness
+        saved = office_settings.save({
+            "OUTREACH_DAILY_SEND_CAP": "25",
+            "OUTREACH_AUTODRAFT_BATCH": "6",
+            "OUTREACH_AUTOSEND_ENABLED": "1",
+        })
+        self.assertEqual(saved["OUTREACH_DAILY_SEND_CAP"], "25")
+        self.assertEqual(saved["OUTREACH_AUTODRAFT_BATCH"], "6")
+        rendered = section(saved)
+        self.assertIn('name="OUTREACH_DAILY_SEND_CAP"', rendered)
+        self.assertIn('name="OUTREACH_AUTODRAFT_BATCH"', rendered)
+        self.assertIn('value="25"', rendered)
+        items = {item["key"]: item for item in readiness.check(saved, live=False)}
+        self.assertIn("25/day", items["autosend"]["detail"])
+        with self.assertRaises(ValueError):
+            office_settings.save({"OUTREACH_DAILY_SEND_CAP": "0"})
+        with self.assertRaises(ValueError):
+            office_settings.save({"OUTREACH_DAILY_SEND_CAP": "999"})
+        with self.assertRaises(ValueError):
+            office_settings.save({"OUTREACH_AUTODRAFT_BATCH": "100"})
+
 if __name__=="__main__":unittest.main()

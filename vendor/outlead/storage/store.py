@@ -525,6 +525,81 @@ def leads_missing_emails_copy(conn) -> list:
     return [dict(zip(cols, row)) for row in cur.fetchall()]
 
 
+def leads_needing_autoprepare(conn, *, limit: int = 5,
+                              retry_cutoff_iso: str = "") -> list[dict]:
+    """Prospects with a website that still need verification, qualification,
+    or a controller-approved Qwen draft before automatic outreach can send.
+
+    Fresh leads (never attempted) always run ahead of earlier draft failures,
+    and failed drafts wait until `retry_cutoff_iso` so one broken site never
+    blocks the queue.
+    """
+    sql = """
+        SELECT l.* FROM leads l
+        LEFT JOIN outreach_sequences s ON s.place_key = l.place_key
+        LEFT JOIN suppressions sup
+               ON l.email IS NOT NULL AND l.email != ''
+              AND sup.email = LOWER(l.email)
+        WHERE l.website IS NOT NULL AND l.website != ''
+          AND COALESCE(l.email_gate_status, 'blocked') != 'passed'
+          AND COALESCE(l.status, 'extracted') NOT IN ('site_dead', 'no_email')
+          AND COALESCE(l.email_status, '') != 'invalid'
+          AND COALESCE(l.qualify_status, '') != 'skip'
+          AND COALESCE(l.location_verified, 1) = 1
+          AND s.place_key IS NULL
+          AND sup.email IS NULL
+          AND (
+              COALESCE(l.email_gate_status, '') != 'draft_failed'
+              OR l.business_research_at IS NULL
+              OR l.business_research_at <= ?
+          )
+        ORDER BY
+            CASE WHEN l.business_research_at IS NULL THEN 0 ELSE 1 END ASC,
+            COALESCE(l.business_research_at, '') ASC,
+            COALESCE(l.reviews, 0) DESC,
+            COALESCE(l.first_seen, '') ASC
+        LIMIT ?
+    """
+    cur = conn.execute(sql, (retry_cutoff_iso, max(1, int(limit))))
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def save_site_contacts(conn, place_key: str, socials: dict | None,
+                       phones: list[str] | None, now: str) -> None:
+    """Fill in discovered socials/phones without overwriting an existing email."""
+    socials = socials or {}
+    phone_text = ", ".join(phones) if phones else None
+    conn.execute(
+        """UPDATE leads SET
+               facebook = COALESCE(NULLIF(facebook, ''), ?),
+               instagram = COALESCE(NULLIF(instagram, ''), ?),
+               linkedin = COALESCE(NULLIF(linkedin, ''), ?),
+               youtube = COALESCE(NULLIF(youtube, ''), ?),
+               tiktok = COALESCE(NULLIF(tiktok, ''), ?),
+               twitter = COALESCE(NULLIF(twitter, ''), ?),
+               website_phones = COALESCE(NULLIF(website_phones, ''), ?),
+               last_seen = ?
+           WHERE place_key = ?""",
+        (socials.get("facebook"), socials.get("instagram"),
+         socials.get("linkedin"), socials.get("youtube"),
+         socials.get("tiktok"), socials.get("twitter"),
+         phone_text, now, place_key),
+    )
+    conn.commit()
+
+
+def mark_draft_failed(conn, place_key: str, now: str) -> None:
+    """Record a draft failure timestamp so the autopilot rotates to fresh leads."""
+    conn.execute(
+        """UPDATE leads SET email_gate_status = 'draft_failed',
+               business_research_at = ?, last_seen = ?
+           WHERE place_key = ?""",
+        (now, now, place_key),
+    )
+    conn.commit()
+
+
 # ------------------------------------------------------ lead qualifier ----
 
 def leads_for_qualification(conn, query=None, force=False, limit=None,

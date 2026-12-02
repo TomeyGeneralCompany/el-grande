@@ -77,6 +77,7 @@ def check(settings, live=True):
         and settings.get("SMTP_APP_PASSWORD", "").strip()
     )
     autosend = settings.get("OUTREACH_AUTOSEND_ENABLED", "0") == "1"
+    daily_cap = (settings.get("OUTREACH_DAILY_SEND_CAP") or "20").strip()
 
     return [
         {
@@ -102,7 +103,7 @@ def check(settings, live=True):
             "key": "autosend",
             "label": "Automatic sending",
             "ok": True,
-            "detail": "Enabled (sending due drafts within daily cap)" if autosend else "Paused (safe default until you enable it)",
+            "detail": f"Enabled (auto-research, drafting, and sending up to {daily_cap}/day)" if autosend else "Paused (safe default until you enable it)",
         },
     ]
 

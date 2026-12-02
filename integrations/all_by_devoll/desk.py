@@ -1125,12 +1125,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect("/settings?status=backup-saved")
             if path=="/settings/save-outreach":
                 try:
-                    office_settings.save(data)
+                    saved=office_settings.save(data)
                     restarted=subprocess.run(
                         ["systemctl","--user","restart","el-grande-outreach.service"],
                         capture_output=True,text=True,timeout=15)
                     if restarted.returncode:
                         return self.redirect("/settings?status=outreach-failed")
+                    if saved.get("OUTREACH_AUTOSEND_ENABLED")=="1":
+                        subprocess.run(
+                            ["systemctl","--user","enable","--now","el-grande-outreach-send.timer"],
+                            capture_output=True,text=True,timeout=15)
                 except (ValueError,OSError,subprocess.SubprocessError):
                     return self.redirect("/settings?status=outreach-failed")
                 return self.redirect("/settings?status=outreach-saved")

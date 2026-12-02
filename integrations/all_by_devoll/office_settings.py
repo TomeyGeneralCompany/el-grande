@@ -20,6 +20,7 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_PHONE","OUTREACH_CONTACT_EMAIL",
           "OUTREACH_WEBSITE","OUTREACH_BOOKING_URL","OUTREACH_REPLY_NOTE",
           "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED",
+          "OUTREACH_DAILY_SEND_CAP","OUTREACH_AUTODRAFT_BATCH",
           "EL_GRANDE_SETUP_COMPLETE","OUTREACH_SERVICES",
           "OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
           "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
@@ -194,6 +195,12 @@ def save(payload):
                 raise ValueError("Mail server ports must be between 1 and 65535")
         elif key=="OUTREACH_AUTOSEND_ENABLED" and v not in ("0","1"):
             raise ValueError("Automatic email sending must be enabled or disabled")
+        elif key=="OUTREACH_DAILY_SEND_CAP":
+            if v and (not v.isdecimal() or not 1<=int(v)<=500):
+                raise ValueError("Daily send limit must be between 1 and 500")
+        elif key=="OUTREACH_AUTODRAFT_BATCH":
+            if v and (not v.isdecimal() or not 1<=int(v)<=50):
+                raise ValueError("Auto-draft batch size must be between 1 and 50")
         elif key=="EL_GRANDE_SETUP_COMPLETE" and v not in ("0","1"):
             raise ValueError("Setup completion flag must be 0 or 1")
         elif key=="EL_GRANDE_PARENT_SPLIT_PCT":
