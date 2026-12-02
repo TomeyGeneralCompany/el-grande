@@ -36,6 +36,35 @@ class ControllerClientRecoveryTests(unittest.TestCase):
     def tearDown(self):
         self.env.stop()
 
+    def test_automatic_task_id_tracks_the_complete_request(self):
+        with patch.object(controller_client, "_advance_once", return_value={
+                "stage": "COMPLETE", "result": {"text": "paragraph"}}) as advance:
+            common = {
+                "service": "outlead",
+                "operation": "write_outreach_tailored_benefit",
+                "system_prompt": "Write one paragraph",
+                "source_text": "verified facts A",
+                "output_schema": {"type": "object", "properties": {"text": {"type": "string"}}},
+                "max_output_tokens": 1024,
+                "paragraph_plan": {"/text": {"count": 1}},
+                "prefilled_facts": [{"quote": "verified facts A", "fact": "A"}],
+            }
+            controller_client.complete_json(**common)
+            controller_client.complete_json(**common)
+            controller_client.complete_json(**{**common, "source_text": "verified facts B"})
+
+        payloads = [call.args[1] for call in advance.call_args_list]
+        self.assertEqual(len(payloads), 3)
+        self.assertEqual(payloads[0]["task_id"], payloads[1]["task_id"])
+        self.assertNotEqual(payloads[0]["task_id"], payloads[2]["task_id"])
+        self.assertEqual(
+            payloads[0]["task_id"],
+            "outlead:" + __import__("hashlib").sha256(
+                json.dumps({key: value for key, value in payloads[0].items()
+                            if key != "task_id"}, ensure_ascii=False, sort_keys=True,
+                           separators=(",", ":")).encode()).hexdigest(),
+        )
+
     def test_transient_connection_failure_retries_same_idempotent_task(self):
         class Response(io.BytesIO):
             def __enter__(self):

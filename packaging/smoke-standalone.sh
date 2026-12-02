@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
-package="${1:-artifacts/el-grande_0.18.13_all.deb}"
+package="${1:-artifacts/el-grande_0.18.14_all.deb}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 dpkg-deb -x "$package" "$work/package"

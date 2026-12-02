@@ -126,6 +126,27 @@ class WriterStageGateTests(unittest.TestCase):
             self.assertIn("https://allbydevoll.test", invitation)
             self.assertTrue(llm_writer.validate_saved_draft(LEAD, draft, SOURCE))
 
+    def test_writer_leaves_checkpoint_identity_to_request_aware_client(self):
+        task_ids = []
+
+        def fake_complete_json(**kwargs):
+            task_ids.append(kwargs.get("task_id"))
+            return qwen_result(kwargs["operation"], kwargs["source_text"])
+
+        changed_site = SOURCE.replace(
+            "provides residential roof repair",
+            "provides commercial roof repair", 1)
+        with patch.object(llm_writer, "complete_json", side_effect=fake_complete_json):
+            first = llm_writer.compose_emails(LEAD, SOURCE)
+            repeated = llm_writer.compose_emails(LEAD, SOURCE)
+            revised = llm_writer.compose_emails(LEAD, changed_site)
+
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(repeated)
+        self.assertIsNotNone(revised)
+        self.assertEqual(len(task_ids), 9)
+        self.assertTrue(all(task_id is None for task_id in task_ids))
+
     def test_invalid_benefit_retries_with_exact_gate_feedback(self):
         calls = []
         prompts = []

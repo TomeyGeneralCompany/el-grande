@@ -567,7 +567,7 @@ def _gate_section(section: str, text: str, *, lead: dict, research: dict,
 
 def _write_section(section: str, step_name: str, index: int, lead: dict,
                    research: dict, prior: list[str], service: list[dict],
-                   task_key: str, diagnostics: dict | None = None) -> str | None:
+                   diagnostics: dict | None = None) -> str | None:
     catalog = _service_catalog()
     selected = [{"service_id": item["service_id"],
                  "description": str(catalog[item["service_id"]]),
@@ -621,7 +621,6 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "required": ["text"], "additionalProperties": False}
     last_errors = []
     for attempt in range(3):
-        retry_key = "" if attempt == 0 else f":retry:{attempt}"
         retry_note = ""
         if last_errors:
             retry_note = (
@@ -629,17 +628,21 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 "controller checks: " + "; ".join(last_errors) + ". "
                 "Correct every listed issue while following the original request."
             )
+        operation = f"write_outreach_{section}"
+        system_prompt = system + retry_note
+        source_text = json.dumps(writer_packet, ensure_ascii=False)
+        paragraph_plan = {"/text": {"count": 1}}
+        prefilled_facts = [
+            {"quote": item["quote"][:280],
+             "fact": item.get("claim") or item.get("fact", "")}
+            for item in research["facts"]
+        ]
         try:
             result = complete_json(
-                service="outlead", operation=f"write_outreach_{section}",
-                system_prompt=system + retry_note,
-                source_text=json.dumps(writer_packet, ensure_ascii=False),
+                service="outlead", operation=operation,
+                system_prompt=system_prompt, source_text=source_text,
                 output_schema=schema, max_output_tokens=1024,
-                paragraph_plan={"/text": {"count": 1}},
-                prefilled_facts=[{"quote": item["quote"][:280],
-                                  "fact": item.get("claim") or item.get("fact", "")}
-                                 for item in research["facts"]],
-                task_id=f"outlead:{task_key}:research-v3:email:{index + 1}:{section}{retry_key}",
+                paragraph_plan=paragraph_plan, prefilled_facts=prefilled_facts,
             )
         except Exception as exc:
             if isinstance(exc, ControllerUnavailable):
@@ -750,9 +753,6 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
                     lead.get("name"), reason)
         return None
 
-    lead_key = str(lead.get("place_key") or lead.get("id") or lead.get("name") or "lead")
-    task_key = hashlib.sha256(lead_key.encode("utf-8")).hexdigest()[:24]
-
     names = ("initial", "follow-up", "final follow-up")
     catalog = _service_catalog()
     matches = research["service_matches"]
@@ -780,7 +780,7 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
             if section == "tailored_benefit":
                 paragraph = _write_section(
                     section, step_name, index, lead, research, parts, services,
-                    task_key, diagnostics=diagnostics)
+                    diagnostics=diagnostics)
             else:
                 paragraph = _template_section(section, lead, services[0])
                 errors = _section_gate_errors(
