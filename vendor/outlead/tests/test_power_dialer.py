@@ -173,7 +173,7 @@ class PowerDialerUnitTests(unittest.TestCase):
                 self.assertIn("daily call cap", str(cap_ctx.exception).lower())
 
                 # Marking Do Not Call suppresses phone AND email AND stops sequence
-                store.start_sequence(conn, "lead:1", "default", "2026-12-02T10:00:00")
+                store.enqueue_sequence(conn, "lead:1", "default", "2026-12-02T10:00:00")
                 disp = store.record_call_disposition(
                     conn, place_key="lead:1", disposition="do_not_call",
                     notes="Owner asked not to call again",
