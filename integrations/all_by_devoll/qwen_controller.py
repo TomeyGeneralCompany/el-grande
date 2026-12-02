@@ -556,6 +556,18 @@ def _read_fact_ids(notes: list[Any]) -> set[str]:
     return {fact["id"] for fact in notes if isinstance(fact, dict) and isinstance(fact.get("id"), str)}
 
 
+def _text_values(value: Any):
+    """Yield string values from a decoded packet without losing JSON escapes."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _text_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _text_values(item)
+
+
 class QwenController:
     def create(self, request: TaskRequest) -> None:
         now = time.time()
@@ -567,15 +579,31 @@ class QwenController:
         digest = hashlib.sha256(request.source_text.encode()).hexdigest()
         notes: list[dict] = []
         if request.prefilled_facts is not None:
+            try:
+                source_packet = json.loads(request.source_text)
+            except json.JSONDecodeError:
+                source_packet = request.source_text
+            source_values = list(_text_values(source_packet))
             per_chunk: dict[int, int] = {}
             for item in request.prefilled_facts:
                 quote, fact_text = item["quote"].strip(), item["fact"].strip()
-                matching_chunks = [index for index, chunk in enumerate(chunks)
-                                   if quote in chunk]
-                if not matching_chunks:
+                if not any(quote in source_value for source_value in source_values):
                     raise ControllerError(
                         "Preloaded evidence quote failed exact-source validation")
-                chunk_index = matching_chunks[0]
+                # A preloaded fact may be JSON-escaped in source_text, so its
+                # literal form need not occur in the serialized chunk. Use the
+                # decoded exact value for validation and the serialized value
+                # only to retain its source-chunk checkpoint.
+                encoded_quote = json.dumps(quote, ensure_ascii=False)[1:-1]
+                encoded_position = request.source_text.find(encoded_quote)
+                byte_position = len(request.source_text[:max(0, encoded_position)].encode("utf-8"))
+                chunk_index = 0
+                offset = 0
+                for index, chunk in enumerate(chunks):
+                    if byte_position < offset + len(chunk.encode("utf-8")):
+                        chunk_index = index
+                        break
+                    offset += len(chunk.encode("utf-8"))
                 per_chunk[chunk_index] = per_chunk.get(chunk_index, 0) + 1
                 notes.append({"id": f"c{chunk_index + 1}f{per_chunk[chunk_index]}",
                               "chunk": chunk_index, "quote": quote, "fact": fact_text})
