@@ -68,7 +68,7 @@ def _dismiss_consent(page) -> bool:
 
 
 @contextmanager
-def maps_session(warm: bool = True, locale: str | None = None):
+def maps_session(warm: bool = True, locale: str | None = None, headless: bool | None = None):
     """
     Yields a Playwright page backed by our persistent Chrome profile, so a
     one-time manual login (see login.py) carries into every run.
@@ -81,15 +81,16 @@ def maps_session(warm: bool = True, locale: str | None = None):
         with maps_session() as page:
             ...scrape...
     """
+    run_headless = BROWSER["headless"] if headless is None else bool(headless)
     with sync_playwright() as pw:
-        PROFILE_DIR.mkdir(exist_ok=True)
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         log.debug("launching Chromium, persistent profile=%s (headless=%s)",
-                  PROFILE_DIR, BROWSER["headless"])
+                  PROFILE_DIR, run_headless)
         # Persistent context = one object, no separate browser handle; cookies
         # and storage live in PROFILE_DIR between runs.
         context = pw.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE_DIR),
-            headless=BROWSER["headless"],
+            headless=run_headless,
             args=["--disable-blink-features=AutomationControlled"],
             viewport=BROWSER["viewport"],
             locale=locale or BROWSER["locale"],

@@ -180,70 +180,95 @@ def _cursor_set(conn, offset):
     conn.commit()
 
 
+def discover_chamber_listings(conn, *, profile_limit: int = PROFILE_LIMIT,
+                              now: str | None = None) -> dict:
+    """Compile & deduplicate Manistee Chamber businesses and websites without LLM drafting."""
+    now = now or datetime.now().astimezone().isoformat(timespec="seconds")
+    start = _cursor_get(conn)
+    urls = []
+    with httpx.Client(timeout=20.0, follow_redirects=True,
+                      headers={"User-Agent": USER_AGENT}) as client:
+        for letter in string.ascii_lowercase:
+            url = f"{DIRECTORY_ROOT}/list/searchalpha/{letter}"
+            try:
+                page_urls = _member_urls(_fetch(client, url))
+                urls.extend(sorted(page_urls))
+                log.info("Directory letter %s: %d member profiles", letter.upper(),
+                         len(page_urls))
+            except Exception as exc:
+                log.warning("Could not read Chamber index %s (%s)",
+                            letter.upper(), type(exc).__name__)
+            time.sleep(REQUEST_GAP_S)
+
+        urls = list(dict.fromkeys(urls))
+        if not urls:
+            log.error("The Chamber directory returned no member pages.")
+            return {
+                "ok": False, "found": 0, "new": 0, "merged": 0,
+                "with_website": 0, "unverified_location": 0,
+                "failed": 0, "total_directory": 0, "next_offset": start,
+            }
+        if start >= len(urls):
+            start = 0
+        cap = max(1, int(profile_limit))
+        batch = urls[start:start + cap]
+        inserted = updated = unverified_location = with_website = failed = 0
+        log.info("Scanning profiles %d-%d of %d (batch cap %d).",
+                 start + 1, start + len(batch), len(urls), cap)
+        for index, url in enumerate(batch, start=start + 1):
+            try:
+                item = _profile(_fetch(client, url), url)
+                if not item:
+                    failed += 1
+                    continue
+                verified = _county_match(item["address"])
+                _, is_new = store.record_directory_lead(
+                    conn, item, SOURCE, now, verified)
+                inserted += int(is_new)
+                updated += int(not is_new)
+                unverified_location += int(not verified)
+                with_website += int(bool(item["website"]))
+                log.info("[%d/%d] %s | website=%s | county=%s",
+                         index, len(urls), item["name"],
+                         "yes" if item["website"] else "no",
+                         "verified" if verified else "review")
+            except Exception as exc:
+                failed += 1
+                log.warning("Could not read member profile (%s)",
+                            type(exc).__name__)
+            finally:
+                _cursor_set(conn, index)
+                time.sleep(REQUEST_GAP_S)
+
+        next_offset = start + len(batch)
+        if next_offset >= len(urls):
+            _cursor_set(conn, 0)
+            next_offset = 0
+            log.info("Reached the end of the Chamber directory; next scan starts over.")
+        log.info("Directory scan: %d new, %d refreshed, %d with websites, "
+                 "%d location-review, %d failed; next offset %d/%d.",
+                 inserted, updated, with_website, unverified_location, failed,
+                 next_offset, len(urls))
+        return {
+            "ok": True,
+            "found": inserted + updated,
+            "new": inserted,
+            "merged": updated,
+            "with_website": with_website,
+            "unverified_location": unverified_location,
+            "failed": failed,
+            "total_directory": len(urls),
+            "next_offset": next_offset,
+        }
+
+
 def main() -> int:
     setup_logging("manistee-directory-discovery")
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     with store.connect() as conn:
-        start = _cursor_get(conn)
-        urls = []
-        with httpx.Client(timeout=20.0, follow_redirects=True,
-                          headers={"User-Agent": USER_AGENT}) as client:
-            for letter in string.ascii_lowercase:
-                url = f"{DIRECTORY_ROOT}/list/searchalpha/{letter}"
-                try:
-                    page_urls = _member_urls(_fetch(client, url))
-                    urls.extend(sorted(page_urls))
-                    log.info("Directory letter %s: %d member profiles", letter.upper(),
-                             len(page_urls))
-                except Exception as exc:
-                    log.warning("Could not read Chamber index %s (%s)",
-                                letter.upper(), type(exc).__name__)
-                time.sleep(REQUEST_GAP_S)
-
-            urls = list(dict.fromkeys(urls))
-            if not urls:
-                log.error("The Chamber directory returned no member pages.")
-                return 2
-            if start >= len(urls):
-                start = 0
-            batch = urls[start:start + PROFILE_LIMIT]
-            inserted = updated = unverified_location = no_website = failed = 0
-            log.info("Scanning profiles %d-%d of %d (batch cap %d).",
-                     start + 1, start + len(batch), len(urls), PROFILE_LIMIT)
-            for index, url in enumerate(batch, start=start + 1):
-                try:
-                    item = _profile(_fetch(client, url), url)
-                    if not item:
-                        failed += 1
-                        continue
-                    verified = _county_match(item["address"])
-                    _, is_new = store.record_directory_lead(
-                        conn, item, SOURCE, now, verified)
-                    inserted += int(is_new)
-                    updated += int(not is_new)
-                    unverified_location += int(not verified)
-                    no_website += int(not item["website"])
-                    log.info("[%d/%d] %s | website=%s | county=%s",
-                             index, len(urls), item["name"],
-                             "yes" if item["website"] else "no",
-                             "verified" if verified else "review")
-                except Exception as exc:
-                    failed += 1
-                    log.warning("Could not read member profile (%s)",
-                                type(exc).__name__)
-                finally:
-                    _cursor_set(conn, index)
-                    time.sleep(REQUEST_GAP_S)
-
-            next_offset = start + len(batch)
-            if next_offset >= len(urls):
-                _cursor_set(conn, 0)
-                log.info("Reached the end of the Chamber directory; next scan starts over.")
-            log.info("Directory scan: %d new, %d refreshed, %d location-review, "
-                     "%d without websites, %d failed; next offset %d/%d.",
-                     inserted, updated, unverified_location, no_website, failed,
-                     0 if next_offset >= len(urls) else next_offset, len(urls))
-
+        result = discover_chamber_listings(conn, profile_limit=PROFILE_LIMIT, now=now)
+        if not result.get("ok"):
+            return 2
         log.info("Finding public website emails and drafting with local Qwen…")
         enrich_counts = run_enrichment(conn, discovery_source=SOURCE, workers=2)
         qualify_counts = run_qualifier(conn, discovery_source=SOURCE)

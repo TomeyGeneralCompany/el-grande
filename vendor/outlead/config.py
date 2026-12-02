@@ -26,7 +26,7 @@ LOGS_DIR = OUTLEAD_HOME / "logs"
 # (defeats Google's logged-out "sign in to see more" feed truncation).
 # Never commit this folder — it holds live session cookies. Use a BURNER
 # Google account here, never a personal or business one.
-PROFILE_DIR = BASE_DIR / "profile"
+PROFILE_DIR = OUTLEAD_HOME / "profile"
 DB_PATH = OUTLEAD_HOME / "leads.db"      # SQLite store (dedupe + accumulation)
 EXPORTS_DIR = OUTLEAD_HOME / "exports"   # CSV spreadsheets, one per run
 
@@ -397,16 +397,50 @@ LLM = {
 TEST_SEND_ADDRESS = (os.environ.get("TEST_SEND_ADDRESS")
                      or os.environ.get("SMTP_EMAIL", ""))
 
+def _env_int(name: str, default: int, *, minimum: int = 1, maximum: int = 500) -> int:
+    raw = str(os.environ.get(name, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, value))
+
+
 SEQUENCE = {
     # Day offsets from the first send; first entry must be 0.
     "step_delay_days": [0, 3, 7],
-    # Raised from 20 at the user's explicit request. WARNING: 100/day cold
-    # email from a fresh Gmail with one day of sending history is far above
-    # the recommended ramp (start 5-20/day, grow over 4-6 weeks). Watch for
-    # bounces/spam placement and drop this back down if replies go quiet.
-    "daily_send_cap": 100,
+    # Configurable in Settings (OUTREACH_DAILY_SEND_CAP). Defaults to 20/day
+    # for safe deliverability on a fresh inbox; raise gradually as warm-up builds.
+    "daily_send_cap": _env_int("OUTREACH_DAILY_SEND_CAP", 20, minimum=1, maximum=500),
+    # Max un-prepared prospects researched, verified, qualified, and drafted by
+    # Qwen per 15-minute background autopilot pass before sending due emails.
+    "autodraft_batch": _env_int("OUTREACH_AUTODRAFT_BATCH", 3, minimum=1, maximum=50),
+    # Wait this many hours before retrying a prospect whose draft failed a gate.
+    "draft_retry_cooldown_hours": _env_int("OUTREACH_DRAFT_RETRY_HOURS", 6, minimum=1, maximum=168),
     "between_sends_s": (8.0, 20.0),   # human-like pacing between sends
     "reply_check_window_days": 30,    # how far back IMAP looks for replies
     "dry_run": False,                 # real sending armed — see the --live /
                                       # "send for real" checkbox as the second key
+}
+
+# ---------------------------------------------------- autonomous discovery ----
+# Compiles business + website lists from the Chamber of Commerce and Google
+# listings once a day (or whenever the pending queue runs dry), keeping a
+# deduplicated running log in SQLite so the 15-minute loop scans websites for
+# public emails without re-researching businesses every pass.
+DISCOVERY = {
+    "enabled": os.environ.get("OUTREACH_DISCOVERY_ENABLED", "1").strip() != "0",
+    "interval_hours": _env_int("OUTREACH_DISCOVERY_INTERVAL_HOURS", 24, minimum=1, maximum=168),
+    "empty_cooldown_hours": _env_int("OUTREACH_DISCOVERY_EMPTY_COOLDOWN_HOURS", 2, minimum=1, maximum=48),
+    "chamber_enabled": os.environ.get("OUTREACH_CHAMBER_ENABLED", "1").strip() != "0",
+    "chamber_batch_limit": _env_int("OUTREACH_CHAMBER_BATCH_LIMIT", 100, minimum=10, maximum=500),
+    "google_queries_per_cycle": _env_int("OUTREACH_GOOGLE_QUERIES_PER_CYCLE", 2, minimum=1, maximum=10),
+    "google_limit_per_query": _env_int("OUTREACH_GOOGLE_LIMIT_PER_QUERY", 30, minimum=5, maximum=100),
+    "custom_queries": [
+        part.strip()
+        for part in re.split(r"[;\n]+", os.environ.get("OUTREACH_DISCOVERY_QUERIES", ""))
+        if part.strip()
+    ],
 }

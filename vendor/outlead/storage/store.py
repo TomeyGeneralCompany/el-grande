@@ -70,6 +70,19 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT          -- JSON-encoded; reads fall back to config defaults
 );
+CREATE TABLE IF NOT EXISTS discovery_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    query TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    found_count INTEGER DEFAULT 0,
+    new_count INTEGER DEFAULT 0,
+    merged_count INTEGER DEFAULT 0,
+    with_website_count INTEGER DEFAULT 0,
+    outcome TEXT NOT NULL DEFAULT 'ok',
+    detail TEXT DEFAULT ''
+);
 """
 
 _SOCIAL_COLS = ["facebook", "instagram", "linkedin", "youtube", "tiktok", "twitter"]
@@ -248,64 +261,150 @@ def initial_contacts(conn) -> list[dict]:
     return [dict(zip(cols, row)) for row in cur.fetchall()]
 
 
-def record_directory_lead(conn, item: dict, source: str, now: str,
-                          location_verified: bool) -> tuple[str, bool]:
-    """Persist one public directory listing and merge exact existing contacts."""
-    import hashlib
-    import unicodedata
+_GENERIC_WEBSITE_HOSTS = frozenset({
+    "facebook.com", "m.facebook.com", "instagram.com", "linkedin.com",
+    "yelp.com", "google.com", "maps.google.com", "linktr.ee", "twitter.com",
+    "x.com", "tiktok.com", "youtube.com", "yellowpages.com", "bbb.org",
+})
 
-    def norm(value):
-        folded = unicodedata.normalize("NFKD", str(value or "")).encode(
-            "ascii", "ignore").decode().lower()
-        return re.sub(r"[^a-z0-9]+", "", folded)
+
+def _norm_business_name(value: str | None) -> str:
+    import unicodedata
+    folded = unicodedata.normalize("NFKD", str(value or "")).encode(
+        "ascii", "ignore"
+    ).decode().lower()
+    return re.sub(r"[^a-z0-9]+", "", folded)
+
+
+def _norm_website_host(url: str | None) -> str:
+    from urllib.parse import urlsplit
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    if not raw.lower().startswith(("http://", "https://")):
+        raw = "https://" + raw
+    try:
+        host = (urlsplit(raw).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+    if not host or host in _GENERIC_WEBSITE_HOSTS or any(
+        host.endswith("." + generic) for generic in _GENERIC_WEBSITE_HOSTS
+    ):
+        return ""
+    return host
+
+
+def _norm_phone(value: str | None) -> str:
+    digits = re.sub(r"\D", "", str(value or ""))
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return digits if len(digits) >= 10 else ""
+
+
+def find_existing_lead(conn, *, place_key: str = "", name: str = "",
+                       phone: str = "", website: str = "") -> str | None:
+    """Cross-source deduplication across Chamber, Google listings, and CSVs.
+
+    Matches an existing lead by exact place_key, normalized company website
+    domain, normalized business name, or 10-digit phone number so a business
+    is never duplicated or contacted twice across sources.
+    """
+    if place_key:
+        exact = conn.execute(
+            "SELECT place_key FROM leads WHERE place_key = ?", (place_key,)
+        ).fetchone()
+        if exact:
+            return exact[0]
+
+    target_host = _norm_website_host(website)
+    target_name = _norm_business_name(name)
+    target_phone = _norm_phone(phone)
+    if not (target_host or target_name or target_phone):
+        return None
+
+    rows = conn.execute(
+        "SELECT place_key, name, phone, website FROM leads"
+    ).fetchall()
+    if target_host:
+        for row_pk, _rname, _rphone, rweb in rows:
+            if rweb and _norm_website_host(rweb) == target_host:
+                return row_pk
+    if target_name:
+        for row_pk, rname, _rphone, _rweb in rows:
+            if rname and _norm_business_name(rname) == target_name:
+                return row_pk
+    if target_phone:
+        for row_pk, _rname, rphone, _rweb in rows:
+            if rphone and _norm_phone(rphone) == target_phone:
+                return row_pk
+    return None
+
+
+def record_directory_lead(conn, item: dict, source: str, now: str,
+                          location_verified: bool,
+                          *, query_label: str = "Manistee public directory",
+                          place_key_prefix: str = "manistee-directory") -> tuple[str, bool]:
+    """Persist one discovered business (Chamber or Google) and merge duplicates."""
+    import hashlib
 
     name = (item.get("name") or "").strip()
     if not name:
         return "", False
-    phone = re.sub(r"\D", "", item.get("phone") or "")
-    name_key = norm(name)
-    rows = conn.execute(
-        """SELECT place_key,name,phone FROM leads
-           WHERE place_key LIKE 'manistee-initial:%' OR discovery_source IS NOT NULL"""
-    ).fetchall()
-    match = next((row for row in rows if norm(row[1]) == name_key), None)
-    if match is None and len(phone) >= 10:
-        match = next((row for row in rows
-                      if re.sub(r"\D", "", row[2] or "") == phone), None)
+    website = (item.get("website") or "").strip()
+    if website and not website.lower().startswith(("http://", "https://")):
+        website = "https://" + website
+    phone = (item.get("phone") or "").strip()
+    explicit_key = (item.get("place_key") or "").strip()
 
-    if match:
-        place_key = match[0]
-        trusted_location = location_verified or place_key.startswith("manistee-initial:")
+    existing_key = find_existing_lead(
+        conn, place_key=explicit_key, name=name, phone=phone, website=website
+    )
+    if existing_key:
+        trusted_location = location_verified or existing_key.startswith("manistee-initial:")
         conn.execute(
             """UPDATE leads SET
                  category=COALESCE(NULLIF(category,''), ?),
                  address=COALESCE(NULLIF(address,''), ?),
                  phone=COALESCE(NULLIF(phone,''), ?),
                  website=COALESCE(NULLIF(website,''), ?),
-                 discovery_source=?, discovery_url=?, discovered_at=?,
-                 location_verified=MAX(COALESCE(location_verified,0),?), last_seen=?
+                 rating=COALESCE(rating, ?),
+                 reviews=COALESCE(reviews, ?),
+                 maps_url=COALESCE(NULLIF(maps_url,''), ?),
+                 discovery_source=COALESCE(NULLIF(discovery_source,''), ?),
+                 discovery_url=COALESCE(NULLIF(discovery_url,''), ?),
+                 discovered_at=COALESCE(NULLIF(discovered_at,''), ?),
+                 location_verified=MAX(COALESCE(location_verified,0),?),
+                 last_seen=?
                WHERE place_key=?""",
-            (item.get("category"), item.get("address"), item.get("phone"),
-             item.get("website"), source, item.get("source_url"), now,
-             int(trusted_location), now,
-             place_key),
+            (item.get("category"), item.get("address"), phone or None,
+             website or None, item.get("rating"), item.get("reviews"),
+             item.get("maps_url") or "", source, item.get("source_url") or "",
+             now, int(trusted_location), now, existing_key),
         )
         conn.commit()
-        return place_key, False
+        return existing_key, False
 
-    signature = "|".join((name_key, norm(item.get("address")), phone))
-    suffix = hashlib.sha256(signature.encode()).hexdigest()[:20]
-    place_key = f"manistee-directory:{suffix}"
+    if explicit_key:
+        place_key = explicit_key
+    else:
+        name_key = _norm_business_name(name)
+        addr_key = _norm_business_name(item.get("address"))
+        phone_key = _norm_phone(phone)
+        signature = "|".join((name_key, addr_key, phone_key))
+        suffix = hashlib.sha256(signature.encode()).hexdigest()[:20]
+        place_key = f"{place_key_prefix}:{suffix}"
+
     conn.execute(
         """INSERT OR IGNORE INTO leads
-           (place_key,name,category,address,phone,website,maps_url,query,vertical,
-            status,first_seen,last_seen,discovery_source,discovery_url,discovered_at,
-            location_verified)
-           VALUES (?,?,?,?,?,?, '', 'Manistee public directory', 'local',
+           (place_key,name,category,address,phone,website,rating,reviews,maps_url,
+            query,vertical,status,first_seen,last_seen,discovery_source,
+            discovery_url,discovered_at,location_verified)
+           VALUES (?,?,?,?,?,?,?,?,?,?, 'local',
                    'extracted',?,?,?,?,?,?)""",
         (place_key, name, item.get("category"), item.get("address"),
-         item.get("phone"), item.get("website"), now, now, source,
-         item.get("source_url"), now, int(location_verified)),
+         phone or None, website or None, item.get("rating"), item.get("reviews"),
+         item.get("maps_url") or "", query_label, now, now, source,
+         item.get("source_url") or "", now, int(location_verified)),
     )
     conn.commit()
     return place_key, conn.execute(
@@ -354,8 +453,10 @@ def import_prospects_csv(conn, csv_text: str, source_label: str = "CSV import",
         notes = pick(raw_row, "notes", "fit_reason", "work_to_pitch", "description")[:500]
         sig = "|".join((name.lower(), website.lower(), email.lower()))
         place_key = "csv-import:" + hashlib.sha256(sig.encode("utf-8")).hexdigest()[:20]
-        existing = conn.execute("SELECT 1 FROM leads WHERE place_key=?", (place_key,)).fetchone()
-        if existing:
+        matched_key = find_existing_lead(
+            conn, place_key=place_key, name=name, phone=phone, website=website
+        )
+        if matched_key:
             conn.execute(
                 """UPDATE leads SET
                      category=COALESCE(NULLIF(?,''), category),
@@ -364,9 +465,10 @@ def import_prospects_csv(conn, csv_text: str, source_label: str = "CSV import",
                      website=COALESCE(NULLIF(?,''), website),
                      email=COALESCE(NULLIF(?,''), email),
                      fit_reason=COALESCE(NULLIF(?,''), fit_reason),
-                     discovery_source=?, location_verified=1, last_seen=?
+                     discovery_source=COALESCE(NULLIF(discovery_source,''), ?),
+                     location_verified=1, last_seen=?
                    WHERE place_key=?""",
-                (category, address, phone, website, email, notes, source_label, now, place_key),
+                (category, address, phone, website, email, notes, source_label, now, matched_key),
             )
             updated += 1
         else:
@@ -410,38 +512,53 @@ def save_lead(conn, lead, now: str, vertical=None) -> bool:
     d = asdict(lead)
     # reviews_text is a list of dicts on the dataclass; SQLite takes JSON.
     reviews_json = json.dumps(d.get("reviews_text")) if d.get("reviews_text") else None
-    exists = conn.execute(
-        "SELECT 1 FROM leads WHERE place_key = ?", (lead.place_key,)
-    ).fetchone() is not None
+    existing_key = find_existing_lead(
+        conn,
+        place_key=lead.place_key,
+        name=d.get("name") or "",
+        phone=d.get("phone") or "",
+        website=d.get("website") or "",
+    )
+    exists = existing_key is not None
     if exists:
-        if vertical:
-            # Only fills a blank — never steals a lead from the vertical that
-            # found it first.
-            conn.execute(
-                "UPDATE leads SET last_seen = ?, "
-                "vertical = COALESCE(NULLIF(vertical, ''), ?) "
-                "WHERE place_key = ?", (now, vertical, lead.place_key))
-        else:
-            conn.execute("UPDATE leads SET last_seen = ? WHERE place_key = ?",
-                         (now, lead.place_key))
+        target_key = existing_key
+        conn.execute(
+            """UPDATE leads SET
+                 last_seen = ?,
+                 vertical = COALESCE(NULLIF(vertical, ''), ?),
+                 category = COALESCE(NULLIF(category, ''), ?),
+                 address = COALESCE(NULLIF(address, ''), ?),
+                 phone = COALESCE(NULLIF(phone, ''), ?),
+                 website = COALESCE(NULLIF(website, ''), ?),
+                 rating = COALESCE(rating, ?),
+                 reviews = COALESCE(reviews, ?),
+                 maps_url = COALESCE(NULLIF(maps_url, ''), ?),
+                 discovery_source = COALESCE(NULLIF(discovery_source, ''), 'Google Maps'),
+                 discovered_at = COALESCE(NULLIF(discovered_at, ''), ?)
+               WHERE place_key = ?""",
+            (now, vertical or "", d.get("category"), d.get("address"),
+             d.get("phone"), d.get("website"), d.get("rating"), d.get("reviews"),
+             d.get("maps_url"), now, target_key),
+        )
         # Re-scrapes can newly carry reviews (the group may have been off the
         # first time). Only overwrite when we actually captured some.
         if reviews_json:
             conn.execute("UPDATE leads SET reviews_text = ? WHERE place_key = ?",
-                         (reviews_json, lead.place_key))
-        log.debug("dedupe: %r already stored, refreshed last_seen", lead.name)
+                         (reviews_json, target_key))
+        log.debug("dedupe: %r already stored as %s, refreshed last_seen", lead.name, target_key)
     else:
         conn.execute(
             """INSERT INTO leads (place_key, name, category, address, phone,
                    website, rating, reviews, maps_url, query, vertical,
                    open_state, hours, price_level, plus_code, reviews_text,
-                   status, first_seen, last_seen)
+                   status, first_seen, last_seen, discovery_source,
+                   discovery_url, discovered_at, location_verified)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                       'extracted', ?, ?)""",
+                       'extracted', ?, ?, 'Google Maps', ?, ?, 1)""",
             (d["place_key"], d["name"], d["category"], d["address"], d["phone"],
              d["website"], d["rating"], d["reviews"], d["maps_url"], d["query"],
              vertical, d["open_state"], d["hours"], d["price_level"],
-             d["plus_code"], reviews_json, now, now),
+             d["plus_code"], reviews_json, now, now, d.get("maps_url") or "", now),
         )
     conn.commit()
     return not exists
@@ -523,6 +640,167 @@ def leads_missing_emails_copy(conn) -> list:
              AND website IS NOT NULL AND website != ''""")
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def leads_needing_autoprepare(conn, *, limit: int = 3,
+                              retry_cutoff_iso: str = "") -> list[dict]:
+    """Prospects with a website that still need verification, qualification,
+    or a controller-approved Qwen draft before automatic outreach can send.
+
+    Fresh leads (never attempted) always run ahead of earlier draft failures,
+    and failed drafts wait until `retry_cutoff_iso` so one broken site never
+    blocks the queue.
+    """
+    sql = """
+        SELECT l.* FROM leads l
+        LEFT JOIN outreach_sequences s ON s.place_key = l.place_key
+        LEFT JOIN suppressions sup
+               ON l.email IS NOT NULL AND l.email != ''
+              AND sup.email = LOWER(l.email)
+        WHERE l.website IS NOT NULL AND l.website != ''
+          AND COALESCE(l.email_gate_status, 'blocked') != 'passed'
+          AND COALESCE(l.status, 'extracted') NOT IN ('site_dead', 'no_email')
+          AND COALESCE(l.email_status, '') != 'invalid'
+          AND COALESCE(l.qualify_status, '') != 'skip'
+          AND COALESCE(l.location_verified, 1) = 1
+          AND s.place_key IS NULL
+          AND sup.email IS NULL
+          AND (
+              COALESCE(l.email_gate_status, '') != 'draft_failed'
+              OR l.business_research_at IS NULL
+              OR l.business_research_at <= ?
+          )
+        ORDER BY
+            CASE WHEN l.business_research_at IS NULL THEN 0 ELSE 1 END ASC,
+            COALESCE(l.business_research_at, '') ASC,
+            COALESCE(l.reviews, 0) DESC,
+            COALESCE(l.first_seen, '') ASC
+        LIMIT ?
+    """
+    cur = conn.execute(sql, (retry_cutoff_iso, max(1, int(limit))))
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def save_site_contacts(conn, place_key: str, socials: dict | None,
+                       phones: list[str] | None, now: str) -> None:
+    """Fill in discovered socials/phones without overwriting an existing email."""
+    socials = socials or {}
+    phone_text = ", ".join(phones) if phones else None
+    conn.execute(
+        """UPDATE leads SET
+               facebook = COALESCE(NULLIF(facebook, ''), ?),
+               instagram = COALESCE(NULLIF(instagram, ''), ?),
+               linkedin = COALESCE(NULLIF(linkedin, ''), ?),
+               youtube = COALESCE(NULLIF(youtube, ''), ?),
+               tiktok = COALESCE(NULLIF(tiktok, ''), ?),
+               twitter = COALESCE(NULLIF(twitter, ''), ?),
+               website_phones = COALESCE(NULLIF(website_phones, ''), ?),
+               last_seen = ?
+           WHERE place_key = ?""",
+        (socials.get("facebook"), socials.get("instagram"),
+         socials.get("linkedin"), socials.get("youtube"),
+         socials.get("tiktok"), socials.get("twitter"),
+         phone_text, now, place_key),
+    )
+    conn.commit()
+
+
+def mark_draft_failed(conn, place_key: str, now: str) -> None:
+    """Record a draft failure timestamp so the autopilot rotates to fresh leads."""
+    conn.execute(
+        """UPDATE leads SET email_gate_status = 'draft_failed',
+               business_research_at = ?, last_seen = ?
+           WHERE place_key = ?""",
+        (now, now, place_key),
+    )
+    conn.commit()
+
+
+def count_pending_autoprepare(conn, *, retry_cutoff_iso: str = "") -> int:
+    """Count compiled prospects with websites still waiting to be scanned/drafted."""
+    row = conn.execute(
+        """SELECT COUNT(*) FROM leads l
+           LEFT JOIN outreach_sequences s ON s.place_key = l.place_key
+           LEFT JOIN suppressions sup
+                  ON l.email IS NOT NULL AND l.email != ''
+                 AND sup.email = LOWER(l.email)
+           WHERE l.website IS NOT NULL AND l.website != ''
+             AND COALESCE(l.email_gate_status, 'blocked') != 'passed'
+             AND COALESCE(l.status, 'extracted') NOT IN ('site_dead', 'no_email')
+             AND COALESCE(l.email_status, '') != 'invalid'
+             AND COALESCE(l.qualify_status, '') != 'skip'
+             AND COALESCE(l.location_verified, 1) = 1
+             AND s.place_key IS NULL
+             AND sup.email IS NULL
+             AND (
+                 COALESCE(l.email_gate_status, '') != 'draft_failed'
+                 OR l.business_research_at IS NULL
+                 OR l.business_research_at <= ?
+             )""",
+        (retry_cutoff_iso,),
+    ).fetchone()
+    return int(row[0] or 0)
+
+
+def record_discovery_run(conn, *, source: str, query: str, started_at: str,
+                         ended_at: str, found_count: int = 0, new_count: int = 0,
+                         merged_count: int = 0, with_website_count: int = 0,
+                         outcome: str = "ok", detail: str = "") -> None:
+    """Append one discovery scan record to the running audit log."""
+    conn.execute(
+        """INSERT INTO discovery_runs
+               (source, query, started_at, ended_at, found_count, new_count,
+                merged_count, with_website_count, outcome, detail)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (source, query, started_at, ended_at, int(found_count), int(new_count),
+         int(merged_count), int(with_website_count), outcome, detail[:500]),
+    )
+    conn.commit()
+
+
+def last_discovery_run(conn) -> dict | None:
+    """Return the most recent completed discovery run record, if any."""
+    cur = conn.execute(
+        """SELECT id, source, query, started_at, ended_at, found_count, new_count,
+                  merged_count, with_website_count, outcome, detail
+           FROM discovery_runs
+           ORDER BY ended_at DESC, id DESC LIMIT 1"""
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    cols = [d[0] for d in cur.description]
+    return dict(zip(cols, row))
+
+
+def recent_discovery_runs(conn, limit: int = 12) -> list[dict]:
+    """Return recent discovery log entries newest-first."""
+    cur = conn.execute(
+        """SELECT id, source, query, started_at, ended_at, found_count, new_count,
+                  merged_count, with_website_count, outcome, detail
+           FROM discovery_runs
+           ORDER BY ended_at DESC, id DESC LIMIT ?""",
+        (max(1, int(limit)),),
+    )
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def prospect_pipeline_summary(conn) -> dict:
+    """High-level running log totals for the Prospects page."""
+    count = lambda sql: int(conn.execute(sql).fetchone()[0] or 0)
+    last = last_discovery_run(conn)
+    return {
+        "total_businesses": count("SELECT COUNT(*) FROM leads"),
+        "with_website": count("SELECT COUNT(*) FROM leads WHERE website IS NOT NULL AND website != ''"),
+        "valid_emails": count("SELECT COUNT(*) FROM leads WHERE email_status = 'valid'"),
+        "drafted": count("SELECT COUNT(*) FROM leads WHERE email_gate_status = 'passed'"),
+        "contacted": count("SELECT COUNT(*) FROM outreach_sequences"),
+        "pending_scan": count_pending_autoprepare(conn),
+        "last_discovery_at": last["ended_at"] if last else "",
+        "last_discovery_source": last["source"] if last else "",
+    }
 
 
 # ------------------------------------------------------ lead qualifier ----
