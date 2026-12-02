@@ -39,6 +39,7 @@ PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "outlead"}
 _OLLAMA_INFERENCE_LOCK = threading.Lock()
+_PROCESS_INSTANCE_ID = uuid.uuid4().hex
 
 
 class ControllerError(RuntimeError):
@@ -568,6 +569,20 @@ def _text_values(value: Any):
             yield from _text_values(item)
 
 
+def _lease_owner_is_active(owner: str) -> bool:
+    """Check whether a persisted lease still belongs to a live local worker thread."""
+    try:
+        pid_text, thread_text, process_instance, _token = owner.split(":", 3)
+        pid, thread_id = int(pid_text), int(thread_text)
+    except (AttributeError, TypeError, ValueError):
+        # Older releases stored opaque UUIDs and cannot prove a worker is alive.
+        return False
+    if pid != os.getpid() or process_instance != _PROCESS_INSTANCE_ID:
+        return False
+    return any(thread.ident == thread_id and thread.is_alive()
+               for thread in threading.enumerate())
+
+
 class QwenController:
     def create(self, request: TaskRequest) -> None:
         now = time.time()
@@ -647,14 +662,16 @@ class QwenController:
             raise ControllerError("Task ID already belongs to a different request")
 
     def _claim(self, task_id: str) -> str:
-        owner = uuid.uuid4().hex
+        owner = (f"{os.getpid()}:{threading.get_ident()}:{_PROCESS_INSTANCE_ID}:"
+                 f"{uuid.uuid4().hex}")
         now = time.time()
         with _connect() as con:
             con.execute("BEGIN IMMEDIATE")
             row = con.execute("SELECT lease_owner,lease_until FROM qwen_controller_tasks WHERE task_id=?", (task_id,)).fetchone()
             if not row:
                 con.rollback(); raise ControllerError("Task was not found")
-            if row["lease_owner"] and row["lease_until"] > now:
+            if (row["lease_owner"] and row["lease_until"] > now
+                    and _lease_owner_is_active(row["lease_owner"])):
                 con.rollback(); raise ControllerError("Task is already being advanced")
             con.execute("UPDATE qwen_controller_tasks SET lease_owner=?,lease_until=?,updated_at=? WHERE task_id=?", (owner,now+900,now,task_id))
             con.commit()
