@@ -60,10 +60,12 @@ class WriterStageGateTests(unittest.TestCase):
     def test_sections_run_sequentially_and_save_only_after_all_pass(self):
         calls = []
         packets = []
+        prompts = []
 
         def fake_complete_json(**kwargs):
             calls.append(kwargs["operation"])
             packets.append(kwargs["source_text"])
+            prompts.append(kwargs["system_prompt"])
             self.assertTrue(kwargs["prefilled_facts"])
             self.assertTrue(all(set(item) == {"quote", "fact"}
                                 for item in kwargs["prefilled_facts"]))
@@ -81,6 +83,12 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)  # Qwen supplies only the personalized slot
         self.assertEqual(calls, ["write_outreach_tailored_benefit"] * 3)
         self.assertNotIn("imaginary fleet of 19 trucks", packets[0])
+        source_quotes = [item["quote"] for item in
+                         __import__("json").loads(packets[0])["verified_website_quotes"]]
+        self.assertTrue(source_quotes)
+        self.assertTrue(all(quote not in prompts[0] for quote in source_quotes))
+        self.assertIn("CONTROLLER-SELECTED SERVICE PLAN", prompts[0])
+        self.assertLess(len(prompts[0].encode("utf-8")), 4096)
         draft = __import__("json").loads(output)
         self.assertTrue(llm_writer.validate_saved_draft(LEAD, draft, SOURCE))
         self.assertEqual(len(draft["steps"]), 3)

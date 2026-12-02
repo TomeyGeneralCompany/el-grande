@@ -848,22 +848,41 @@ class QwenController:
                 prior_value = _pointer_get(partial,path) if "paragraph" in unit else None
                 if isinstance(prior_value,str):
                     prior_value = prior_value[-1200:]
-                base_user = f"Operation: {row['operation']}\nCurrent field task: {task}\nPrior text for this field: {prior_value or ''}\nAccepted evidence records:"
                 output_tokens = min(row["max_output_tokens"], MAX_OUTPUT_TOKENS)
-                fact_budget = max(0, NUM_CTX - len(system.encode("utf-8")) - len(base_user.encode("utf-8")) - output_tokens - PROMPT_OVERHEAD_BYTES - 128)
-                selected_facts = _select_facts(notes, f"{row['operation']} {pointer} {task} {row['system_prompt']}", fact_budget)
+                feedback = row["review_feedback"]
+                base_user = (f"Operation: {row['operation']}\nCurrent field task: {task}\n"
+                             f"Prior text for this field: {prior_value or ''}\n")
+                if feedback:
+                    base_user += "Controller review feedback for this retry: " + feedback + "\n"
+                base_user += "Accepted evidence records:"
+                selected_facts = _select_facts(
+                    notes, f"{row['operation']} {pointer} {task} {row['system_prompt']}", NUM_CTX)
+
+                # Fit evidence against the actual serialized prompt and the
+                # schema that will be sent to Ollama. The old byte-only
+                # estimate omitted schema/feedback costs and could reject every
+                # fact even when the compact WRITE packet fit the model context.
+                while True:
+                    fact_ids = [fact["id"] for fact in selected_facts]
+                    user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
+                    wrapper_schema = {"type":"object","properties":{
+                        "value":value_schema,
+                        "evidence":{"type":"array","items":{"type":"string",**({"enum":fact_ids} if fact_ids else {})},
+                                    "minItems":1 if selected_facts else 0,"maxItems":len(fact_ids)}},
+                        "required":["value","evidence"],"additionalProperties":False}
+                    prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8"))
+                                    + len(json.dumps(_ollama_schema(wrapper_schema), ensure_ascii=False).encode("utf-8")))
+                    if prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens <= NUM_CTX:
+                        break
+                    if not selected_facts:
+                        con.rollback()
+                        if row["source_text"]:
+                            raise ControllerError(
+                                "WRITE blocked: source evidence and the active paragraph request exceed the configured Qwen context")
+                        break
+                    selected_facts.pop()
                 if row["source_text"] and not selected_facts:
                     con.rollback(); raise ControllerError("WRITE blocked: no source evidence fits the configured Qwen context")
-                fact_ids = [fact["id"] for fact in selected_facts]
-                feedback = row["review_feedback"]
-                if feedback:
-                    base_user += "\nController review feedback for this retry: " + feedback
-                user = base_user + "\n" + json.dumps(selected_facts,ensure_ascii=False)
-                wrapper_schema = {"type":"object","properties":{
-                    "value":value_schema,
-                    "evidence":{"type":"array","items":{"type":"string",**({"enum":fact_ids} if fact_ids else {})},
-                                "minItems":1 if selected_facts else 0,"maxItems":len(fact_ids)}},
-                    "required":["value","evidence"],"additionalProperties":False}
                 result = _infer(system,user,wrapper_schema,output_tokens)
                 value = result["value"]
                 used_evidence = result["evidence"]
