@@ -73,6 +73,7 @@ def master_page(con, path, query):
         data.append(cells)
     links = ('<div class="footactions"><a href="/inventory">Items</a> '
              '<a href="/inventory/vendors">Vendors</a> <a href="/inventory/bins">Bins</a> '
+             '<a href="/inventory/reorder">Auto-Reorder</a> '
              '<a href="/purchases">Purchase orders</a></div>')
     search = (f'<form method="get" action="{path}" class="inlineform">' +
               field("q", "Filter by code", prefix) + shop_ui.button("Filter") + "</form>")
@@ -180,4 +181,30 @@ def order_detail(con, order_id):
             entries.append((str(receipt["id"]), str(receipt["line_no"]), esc(receipt["bin"]),
                             stock.quantity_label(receipt["quantity"]), esc(receipt["reference"]), correction))
         content += section("Receipt history", list_table(("Receipt", "Line", "Bin", "Quantity", "Packing slip", "Correction"), entries))
+    if lines:
+        vcontact = con.execute(
+            "SELECT email FROM stock_vendor_contacts WHERE vendor_code = ?",
+            (order["vendor"],),
+        ).fetchone() if con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_vendor_contacts'"
+        ).fetchone() else None
+        saved_vemail = vcontact["email"] if vcontact else ""
+        sent_logs = con.execute(
+            "SELECT vendor_email, sent_at FROM purchase_order_emails WHERE order_id = ? ORDER BY id DESC LIMIT 5",
+            (order_id,),
+        ).fetchall() if con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='purchase_order_emails'"
+        ).fetchone() else []
+        sent_note = (
+            '<p class="small muted">Last emailed to: '
+            + ", ".join(f'{esc(r["vendor_email"])} ({esc(r["sent_at"])})' for r in sent_logs)
+            + "</p>"
+        ) if sent_logs else ""
+        email_form = (
+            f'<form method="post" action="{esc(url)}/email-vendor" class="inlineform">'
+            + shop_ui.field("vendor_email", "Vendor order email", saved_vemail, kind="email", required=True, placeholder="orders@supplier.com")
+            + shop_ui.button("Email PO to vendor", "action secondary")
+            + "</form>" + sent_note
+        )
+        content += section("Send purchase order to vendor", email_form)
     return shop_ui.page_shell(content)

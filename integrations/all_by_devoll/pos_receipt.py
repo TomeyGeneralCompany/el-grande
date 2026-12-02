@@ -190,9 +190,18 @@ def render_receipt_html(sale: dict, lines: list[dict], settings: dict | None = N
     esc = html.escape
     printer_ready = cfg["printer_mode"] not in ("", "none") and bool(cfg["printer_target"])
     script_attr = f' nonce="{esc(nonce)}"' if nonce else ""
+    try:
+        import payment_gateways
+        gw_ready = payment_gateways.configured_providers(settings)["any_ready"]
+    except Exception:
+        gw_ready = False
     thermal_btn = (
         f'<button type="button" id="btn-thermal" data-sale="{int(sale["id"])}">Send to Thermal Printer</button>'
         if printer_ready
+        else ""
+    ) + (
+        f' <button type="button" id="btn-paylink" data-sale="{int(sale["id"])}">Create Online Pay Link</button>'
+        if gw_ready and sale.get("status") != "refunded"
         else ""
     )
     return f"""<!doctype html>
@@ -245,6 +254,30 @@ def render_receipt_html(sale: dict, lines: list[dict], settings: dict | None = N
         .then(function (r) {{ return r.json().then(function (d) {{ return {{ok: r.ok, data: d}}; }}); }})
         .then(function (res) {{ st.textContent = res.ok ? (res.data.message || "Printed.") : (res.data.error || "Print failed."); }})
         .catch(function (e) {{ st.textContent = "Print error: " + e; }});
+      }});
+    }}
+    var pb = document.getElementById("btn-paylink");
+    if (pb) {{
+      pb.addEventListener("click", function () {{
+        var st = document.getElementById("print-status");
+        st.textContent = "Creating online checkout link...";
+        fetch("/pos/api/payment-link", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{sale_id: Number(pb.dataset.sale)}})
+        }})
+        .then(function (r) {{ return r.json().then(function (d) {{ return {{ok: r.ok, data: d}}; }}); }})
+        .then(function (res) {{
+          st.textContent = "";
+          if (!res.ok) {{ st.textContent = res.data.error || "Could not create checkout link."; return; }}
+          var a = document.createElement("a");
+          a.href = res.data.checkout_url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = "Open " + res.data.provider.toUpperCase() + " Checkout Link";
+          st.appendChild(a);
+        }})
+        .catch(function (e) {{ st.textContent = "Gateway error: " + e; }});
       }});
     }}
   </script>

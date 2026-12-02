@@ -46,6 +46,8 @@ import trade_config
 import pos_store
 import pos_receipt
 import pos_ui
+import payment_gateways
+import auto_reorder
 import customer_payments
 import bank_ledger
 import bank_ui
@@ -142,8 +144,10 @@ def init():
                           work_orders.DDL + customer_payments.DDL)
         bank_ledger.init(con)
         pos_store.init(con)
+        payment_gateways.init(con)
+        auto_reorder.init(con)
         existing_cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
-        for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at"):
+        for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at", "invoice_sms_sent_at"):
             if col not in existing_cols:
                 con.execute(f"ALTER TABLE tickets ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
@@ -351,9 +355,38 @@ def finish_job(ticket_id,data):
         # same transaction. A rejected payment never finalizes the job.
         if str(data.get("amount_received","")).strip():
             customer_payments.record(con,ticket_id,data)
+        submitted_email=str(data.get("customer_email","")).strip()
+        if submitted_email:
+            valid_em=customer_comms.validate_email(submitted_email)
+            con.execute("UPDATE tickets SET customer_email=?, updated_at=? WHERE id=?",(valid_em,now,ticket_id))
         finished=con.execute("SELECT * FROM tickets WHERE id=?",(ticket_id,)).fetchone()
         completion=con.execute("SELECT * FROM job_completions WHERE ticket_id=?",(ticket_id,)).fetchone()
         invoice_pdf.create(finished,completion)
+    # Best-effort post-completion automation: never roll back a completed job if network/SMTP is offline.
+    cfg_now = office_settings.existing()
+    try:
+        if payment_gateways.configured_providers(cfg_now)["any_ready"]:
+            with closing(db()) as con, con:
+                bal_now = customer_payments.balance(con, ticket_id)
+                if bal_now["due"] > 0:
+                    payment_gateways.create_ticket_checkout(con, ticket_id, settings=cfg_now)
+    except Exception as exc:
+        log.warning("Auto payment-link generation skipped for ticket #%s: %s", ticket_id, exc)
+    should_auto_send = (
+        str(data.get("auto_email_invoice", "")).strip() == "1"
+        or str(cfg_now.get("EL_GRANDE_AUTO_INVOICE_ENABLED", "0")).strip() == "1"
+    )
+    if should_auto_send:
+        if str(finished["customer_email"] or "").strip():
+            try:
+                email_invoice(ticket_id, finished["customer_email"])
+            except Exception as exc:
+                log.warning("Auto invoice email skipped for ticket #%s: %s", ticket_id, exc)
+        elif str(finished["phone"] or "").strip() and customer_comms.sms_ready(cfg_now):
+            try:
+                text_invoice(ticket_id, finished["phone"])
+            except Exception as exc:
+                log.warning("Auto invoice SMS skipped for ticket #%s: %s", ticket_id, exc)
 
 def bank_poller():
     while True:
@@ -363,6 +396,18 @@ def bank_poller():
         except Exception as exc:
             log.warning("Bank refresh unavailable; local cashbook continues working: %s",exc)
         time.sleep(3600)
+
+def payment_poller():
+    while True:
+        try:
+            if payment_gateways.configured_providers()["any_ready"]:
+                with closing(db()) as con, con:
+                    res = payment_gateways.sync_pending_checkouts(con)
+                    if res["paid"]:
+                        log.info("Synced %d completed online payment(s) from payment gateways", res["paid"])
+        except Exception as exc:
+            log.warning("Payment gateway sync skipped: %s", exc)
+        time.sleep(300)
 
 
 def email_quote(ticket_id, customer_email=None, send_fn=None):
@@ -408,7 +453,18 @@ def email_invoice(ticket_id, customer_email=None, send_fn=None):
         customer_email if str(customer_email or "").strip() else ticket["customer_email"]
     )
     pdf_path = invoice_pdf.create(ticket, completed)
-    subject, body = customer_comms.compose_invoice(ticket, completed, balance)
+    gw_url, gw_label = None, None
+    try:
+        with closing(db()) as con, con:
+            existing_co = payment_gateways.latest_checkout(con, "ticket", ticket_id)
+            if (not existing_co or existing_co["status"] != "pending") and balance["due"] > 0 and payment_gateways.configured_providers()["any_ready"]:
+                existing_co = payment_gateways.create_ticket_checkout(con, ticket_id)
+            if existing_co and existing_co["status"] == "pending":
+                gw_url = existing_co["checkout_url"]
+                gw_label = f"Pay online via {payment_gateways.PROVIDER_LABELS.get(existing_co['provider'], existing_co['provider'])}"
+    except Exception as exc:
+        log.warning("Gateway checkout lookup skipped for invoice email #%s: %s", ticket_id, exc)
+    subject, body = customer_comms.compose_invoice(ticket, completed, balance, checkout_url=gw_url, checkout_label=gw_label)
     sender = send_fn or customer_comms.send_customer_email
     sender(recipient, subject, body, attachment_path=pdf_path)
     now = utc()
@@ -440,7 +496,18 @@ def email_reminder(ticket_id, customer_email=None, send_fn=None):
         customer_email if str(customer_email or "").strip() else ticket["customer_email"]
     )
     pdf_path = invoice_pdf.create(ticket, completed)
-    subject, body = customer_comms.compose_reminder(ticket, balance)
+    gw_url, gw_label = None, None
+    try:
+        with closing(db()) as con, con:
+            existing_co = payment_gateways.latest_checkout(con, "ticket", ticket_id)
+            if (not existing_co or existing_co["status"] != "pending") and balance["due"] > 0 and payment_gateways.configured_providers()["any_ready"]:
+                existing_co = payment_gateways.create_ticket_checkout(con, ticket_id)
+            if existing_co and existing_co["status"] == "pending":
+                gw_url = existing_co["checkout_url"]
+                gw_label = f"Pay online via {payment_gateways.PROVIDER_LABELS.get(existing_co['provider'], existing_co['provider'])}"
+    except Exception as exc:
+        log.warning("Gateway checkout lookup skipped for reminder email #%s: %s", ticket_id, exc)
+    subject, body = customer_comms.compose_reminder(ticket, balance, checkout_url=gw_url, checkout_label=gw_label)
     sender = send_fn or customer_comms.send_customer_email
     sender(recipient, subject, body, attachment_path=pdf_path)
     now = utc()
@@ -452,6 +519,85 @@ def email_reminder(ticket_id, customer_email=None, send_fn=None):
         con.execute(
             "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
             (ticket_id, now, "reminder_emailed", recipient),
+        )
+    return recipient
+
+
+def text_invoice(ticket_id, customer_phone=None, send_fn=None):
+    """Text the finalized invoice summary and live payment link to the customer's phone."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+        if not ticket:
+            raise LookupError("Ticket not found")
+        if not ticket["finalized_at"]:
+            raise ValueError("Finish the job before texting an invoice")
+        balance = customer_payments.balance(con, ticket_id)
+    recipient = customer_comms.normalize_phone_e164(
+        customer_phone if str(customer_phone or "").strip() else ticket["phone"]
+    )
+    gw_url = None
+    try:
+        with closing(db()) as con, con:
+            existing_co = payment_gateways.latest_checkout(con, "ticket", ticket_id)
+            if (not existing_co or existing_co["status"] != "pending") and balance["due"] > 0 and payment_gateways.configured_providers()["any_ready"]:
+                existing_co = payment_gateways.create_ticket_checkout(con, ticket_id)
+            if existing_co and existing_co["status"] == "pending":
+                gw_url = existing_co["checkout_url"]
+    except Exception as exc:
+        log.warning("Gateway checkout lookup skipped for invoice SMS #%s: %s", ticket_id, exc)
+    body = customer_comms.compose_invoice_sms(ticket, balance, checkout_url=gw_url)
+    sender = send_fn or customer_comms.send_customer_sms
+    sender(recipient, body)
+    now = utc()
+    with closing(db()) as con, con:
+        next_status = "invoiced" if ticket["status"] == "completed" and balance["due"] > 0 else ticket["status"]
+        con.execute(
+            "UPDATE tickets SET phone=?, invoice_sms_sent_at=?, status=?, updated_at=? WHERE id=?",
+            (recipient, now, next_status, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "invoice_texted", recipient),
+        )
+    return recipient
+
+
+def text_reminder(ticket_id, customer_phone=None, send_fn=None):
+    """Text a polite unpaid-invoice reminder and live payment link to the customer's phone."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+        if not ticket:
+            raise LookupError("Ticket not found")
+        if not ticket["finalized_at"]:
+            raise ValueError("Finish the job before sending a payment reminder")
+        balance = customer_payments.balance(con, ticket_id)
+        if balance["due"] <= 0:
+            raise ValueError("This invoice is already paid in full")
+    recipient = customer_comms.normalize_phone_e164(
+        customer_phone if str(customer_phone or "").strip() else ticket["phone"]
+    )
+    gw_url = None
+    try:
+        with closing(db()) as con, con:
+            existing_co = payment_gateways.latest_checkout(con, "ticket", ticket_id)
+            if (not existing_co or existing_co["status"] != "pending") and balance["due"] > 0 and payment_gateways.configured_providers()["any_ready"]:
+                existing_co = payment_gateways.create_ticket_checkout(con, ticket_id)
+            if existing_co and existing_co["status"] == "pending":
+                gw_url = existing_co["checkout_url"]
+    except Exception as exc:
+        log.warning("Gateway checkout lookup skipped for reminder SMS #%s: %s", ticket_id, exc)
+    body = customer_comms.compose_reminder_sms(ticket, balance, checkout_url=gw_url)
+    sender = send_fn or customer_comms.send_customer_sms
+    sender(recipient, body)
+    now = utc()
+    with closing(db()) as con, con:
+        con.execute(
+            "UPDATE tickets SET phone=?, reminder_sent_at=?, updated_at=? WHERE id=?",
+            (recipient, now, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "reminder_texted", recipient),
         )
     return recipient
 
@@ -781,6 +927,10 @@ class Handler(BaseHTTPRequestHandler):
                 "quote-sent":"Quote emailed to the customer.",
                 "invoice-sent":"Invoice PDF emailed to the customer.",
                 "reminder-sent":"Payment reminder emailed to the customer.",
+                "paylink-created":"Live online payment link created.",
+                "payment-synced":"Checked payment gateway for completed payments.",
+                "invoice-texted":"Invoice summary and payment link texted to the customer.",
+                "reminder-texted":"Payment reminder texted to the customer.",
             }
             page=render_ticket(int(ticket_match.group(1)),notice=notice_map.get(notice_key,""))
             if page is not None:
@@ -897,6 +1047,12 @@ class Handler(BaseHTTPRequestHandler):
                         sheet_text(row["reversal_reason"])))
                     self.wfile.write(output.getvalue().encode())
             return
+        if path == "/inventory/reorder":
+            with closing(db()) as con:
+                auto_reorder.init(con)
+                st_msg = parse_qs(urlsplit(self.path).query).get("status", [""])[0]
+                page = auto_reorder.render_reorder_page(con, status=st_msg, settings=office_settings.existing())
+            return self.response_text(page)
         if path in stock_ui.MASTERS or path in ("/inventory/item", "/purchases") or re.fullmatch(r"/purchases/[0-9]+", path):
             query = parse_qs(urlsplit(self.path).query)
             try:
@@ -1047,7 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.auth():return
         origin=self.headers.get("Origin")
-        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/")) and not origin:
+        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/")) and not origin:
             return self.response_text("Same-origin action required",403,"text/plain")
         if origin:
             expected=f"http://{self.headers.get('Host')}"
@@ -1138,6 +1294,21 @@ class Handler(BaseHTTPRequestHandler):
                 if req_path == "/pos/api/open-drawer":
                     msg = pos_receipt.kick_cash_drawer(settings=office_settings.existing())
                     return self._json_response({"ok": True, "message": msg})
+                if req_path == "/pos/api/payment-link":
+                    sale_id = int(jdata.get("sale_id") or 0)
+                    prov = jdata.get("provider")
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        pos_store.init(con)
+                        co = payment_gateways.create_pos_checkout(
+                            con, sale_id, provider=prov, settings=office_settings.existing()
+                        )
+                    return self._json_response({
+                        "ok": True,
+                        "provider": co["provider"],
+                        "checkout_url": co["checkout_url"],
+                        "checkout_id": co["id"],
+                    })
                 return self._json_response({"ok": False, "error": "Unknown POS endpoint."}, 404)
             except (ValueError, LookupError, KeyError, OSError) as exc:
                 return self._json_response({"ok": False, "error": str(exc)}, 400)
@@ -1200,6 +1371,47 @@ class Handler(BaseHTTPRequestHandler):
                     pos_store.init(con)
                     pos_store.refund_sale(con, int(data.get("sale_id") or 0), reason=data.get("reason", "Customer return"))
                 return self.redirect("/pos?tab=reports&status=refund-done")
+            if path == "/inventory/reorder/save":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    auto_reorder.save_reorder_rule(con, data)
+                return self.redirect("/inventory/reorder?status=rule-saved")
+            if path == "/inventory/vendors/contact":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    auto_reorder.save_vendor_contact(con, data)
+                return self.redirect("/inventory/reorder?status=vendor-saved")
+            if path == "/inventory/reorder/run":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    res = auto_reorder.run_auto_reorder(con, settings=office_settings.existing())
+                tag = "ran-created" if res["orders_created"] else "ran-none"
+                return self.redirect("/inventory/reorder?status=" + tag)
+            po_email_match = re.fullmatch(r"/purchases/([0-9]+)/email-vendor", path)
+            if po_email_match:
+                order_id = stock.identifier(po_email_match[1])
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    auto_reorder.email_purchase_order(
+                        con, order_id, vendor_email=data.get("vendor_email"), settings=office_settings.existing()
+                    )
+                return self.redirect(f"/purchases/{order_id}")
+            if path == "/payments/sync":
+                with closing(db()) as con, con:
+                    payment_gateways.sync_pending_checkouts(con, settings=office_settings.existing())
+                return self.redirect("/settings?status=gateways-saved#payment-gateways")
+            if path == "/settings/save-gateways":
+                try:
+                    office_settings.save(data)
+                except (ValueError, OSError):
+                    return self.redirect("/settings?status=gateways-failed#payment-gateways")
+                return self.redirect("/settings?status=gateways-saved#payment-gateways")
+            if path == "/settings/save-automation":
+                try:
+                    office_settings.save(data)
+                except (ValueError, OSError):
+                    return self.redirect("/settings?status=automation-failed#automation-settings")
+                return self.redirect("/settings?status=automation-saved#automation-settings")
             if path == "/settings/save-pos":
                 try:
                     office_settings.save(data)
@@ -1238,6 +1450,11 @@ class Handler(BaseHTTPRequestHandler):
                         if path == "/purchases/new":
                             target = f"/purchases/{result}"
                         elif path == "/inventory/adjust":
+                            if auto_reorder.auto_order_enabled():
+                                try:
+                                    auto_reorder.run_auto_reorder(con, settings=office_settings.existing())
+                                except Exception:
+                                    pass
                             target = "/inventory/item?" + urlencode({"sku": data["sku"].strip()})
                         else:
                             target = path.removesuffix("/save")
@@ -1363,7 +1580,7 @@ class Handler(BaseHTTPRequestHandler):
                 ident="manual:"+secrets.token_hex(16)
                 ident_id,_=create_ticket(data,ident)
             else:
-                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part|email-quote|email-invoice|email-reminder)",path)
+                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part|email-quote|email-invoice|email-reminder|text-invoice|text-reminder|payment-link|sync-payment)",path)
                 if not found:return self.response_text("Not found",404,"text/plain")
                 ident_id=int(found.group(1))
                 action=found.group(2)
@@ -1389,6 +1606,28 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("next")=="/":
                         return self.redirect("/")
                     return self.redirect(f"/ticket/{ident_id}?notice=reminder-sent")
+                if action=="text-invoice":
+                    text_invoice(ident_id,data.get("customer_phone"))
+                    return self.redirect(f"/ticket/{ident_id}?notice=invoice-texted")
+                if action=="text-reminder":
+                    text_reminder(ident_id,data.get("customer_phone"))
+                    if data.get("next")=="/":
+                        return self.redirect("/")
+                    return self.redirect(f"/ticket/{ident_id}?notice=reminder-texted")
+                if action=="payment-link":
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        payment_gateways.create_ticket_checkout(
+                            con, ident_id, provider=data.get("provider"), settings=office_settings.existing()
+                        )
+                    return self.redirect(f"/ticket/{ident_id}?notice=paylink-created")
+                if action=="sync-payment":
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        payment_gateways.sync_pending_checkouts(
+                            con, ticket_id=ident_id, settings=office_settings.existing()
+                        )
+                    return self.redirect(f"/ticket/{ident_id}?notice=payment-synced")
             return self.redirect(f"/ticket/{ident_id}")
         except (ValueError,LookupError,KeyError) as ex:
             self.response_text("Cannot complete operation: "+html.escape(str(ex)),400)
@@ -1416,6 +1655,7 @@ def main():
     threading.Thread(target=report_poller,daemon=True).start()
     threading.Thread(target=bank_poller,daemon=True).start()
     threading.Thread(target=backup_poller,daemon=True).start()
+    threading.Thread(target=payment_poller,daemon=True).start()
     if any(os.getenv(p+"_URL") for p in ("ABD_DETROIT_AXLE","ABD_AUTOZONE","ABD_PARTS_FEED")):
         threading.Thread(target=parts_poller,daemon=True).start()
     else:log.warning("Mailbox importer disabled; configure ABD_IMAP_USER and ABD_IMAP_APP_PASSWORD")
