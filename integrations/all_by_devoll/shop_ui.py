@@ -305,6 +305,7 @@ def page_shell(content):
 <a href="/#dashboard">⌂ &nbsp;Dashboard</a>
 <a href="/#jobs">⚒ &nbsp;Jobs</a>
 <a href="/#calendar">▦ &nbsp;Calendar</a>
+<a href="/pos">▦ &nbsp;Point of Sale</a>
 <a href="/inventory">Inventory</a>
 <a href="/purchases">Purchase orders</a>
 <a href="/work-orders">Work orders</a>
