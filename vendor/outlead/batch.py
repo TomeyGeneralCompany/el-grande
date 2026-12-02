@@ -99,16 +99,6 @@ def main() -> int:
         return 2
 
     queries = build_queries(niches, cities) + terms
-    # A vertical carries its own search terms and cities. Picking one should
-    # mean "search all of them" — a single term against a single city returns
-    # whatever Google has for that phrase (36 for private dentists in
-    # Manchester), which is nowhere near the limit the operator asked for.
-    if not queries and args.vertical:
-        from qualifier import profiles
-        queries = profiles.queries(args.vertical)
-        if queries:
-            log.info("  Vertical %r -> %d searches from its profile",
-                     args.vertical, len(queries))
     if not queries:
         print("  Give me something to search. Examples:\n"
               '    python batch.py --niches "dentists,plumbers" --cities "Austin TX"\n'
