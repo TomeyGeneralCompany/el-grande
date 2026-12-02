@@ -55,9 +55,16 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
                   deadline: float) -> dict:
     """Perform one persisted controller transition with one shared step budget."""
     step_deadline = min(deadline, time.monotonic() + _STEP_TIMEOUT_SECONDS)
-    for attempt in range(len(_TRANSIENT_RETRY_DELAYS) + 1):
-        remaining = step_deadline - time.monotonic()
+    attempt = 0
+    busy_attempt = 0
+    waiting_for_same_task = False
+    while True:
+        request_deadline = deadline if waiting_for_same_task else step_deadline
+        remaining = request_deadline - time.monotonic()
         if remaining <= 0:
+            if waiting_for_same_task:
+                raise ControllerUnavailable(
+                    "Timed out waiting for the existing Qwen checkpoint transition; checkpoint retained")
             raise ControllerUnavailable(
                 "Qwen advance time budget expired; controller checkpoint retained")
         request_headers = dict(headers)
@@ -76,6 +83,18 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
             message = f"Qwen controller returned HTTP {exc.code}"
             if detail:
                 message += f": {detail}"
+            if exc.code == 422 and "task is already being advanced" in detail.casefold():
+                # Identical concurrent calls share the durable task. Wait for
+                # its current transition to commit, then continue from that
+                # checkpoint instead of presenting a lease collision as failure.
+                waiting_for_same_task = True
+                delay = min(5.0, 0.5 * (2 ** min(busy_attempt, 4)))
+                busy_attempt += 1
+                if time.monotonic() + delay >= deadline:
+                    raise ControllerUnavailable(
+                        "Timed out waiting for the existing Qwen checkpoint transition; checkpoint retained") from exc
+                time.sleep(delay)
+                continue
             if exc.code == 422:
                 terminal_422 = any(marker in detail.casefold() for marker in
                     ("after one constrained recovery",
@@ -83,6 +102,7 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
                 if terminal_422 or attempt >= 2:
                     raise ControllerUnavailable(message) from exc
                 delay = 0.5 * (2 ** attempt)
+                attempt += 1
             else:
                 inference_timeout = any(marker in detail.casefold() for marker in
                                         ("timed out", "inference budget expired"))
@@ -90,9 +110,10 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
                         and not (exc.code == 503 and inference_timeout)
                         and attempt < len(_TRANSIENT_RETRY_DELAYS)):
                     delay = _TRANSIENT_RETRY_DELAYS[attempt]
+                    attempt += 1
                 else:
                     raise ControllerUnavailable(message) from exc
-            if time.monotonic() + delay >= step_deadline:
+            if time.monotonic() + delay >= request_deadline:
                 raise ControllerUnavailable(
                     message + "; advance budget exhausted, checkpoint retained") from exc
             time.sleep(delay)
@@ -102,7 +123,8 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
                 raise ControllerUnavailable(
                     f"Qwen controller advance failed: {detail}; checkpoint retained") from exc
             delay = _TRANSIENT_RETRY_DELAYS[attempt]
-            if time.monotonic() + delay >= step_deadline:
+            attempt += 1
+            if time.monotonic() + delay >= request_deadline:
                 detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
                 raise ControllerUnavailable(
                     f"Qwen controller advance failed: {detail}; checkpoint retained") from exc
