@@ -43,6 +43,9 @@ import backup_manager
 import customer_comms
 import setup_wizard
 import trade_config
+import pos_store
+import pos_receipt
+import pos_ui
 import customer_payments
 import bank_ledger
 import bank_ui
@@ -138,6 +141,7 @@ def init():
         con.executescript(SCHEMA + stock.DDL + parts.DDL + job_reports.DDL + job_calendar.DDL +
                           work_orders.DDL + customer_payments.DDL)
         bank_ledger.init(con)
+        pos_store.init(con)
         existing_cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
         for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at"):
             if col not in existing_cols:
@@ -729,6 +733,14 @@ class Handler(BaseHTTPRequestHandler):
              "script-src 'nonce-"+nonce+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.response_headers(code,"text/html; charset=utf-8",csp=csp)
         self.wfile.write(page.encode("utf-8"))
+    def _render_pos_html(self,page_html,nonce,code=200):
+        csp=("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
+             "script-src 'nonce-"+nonce+"'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.response_headers(code,"text/html; charset=utf-8",csp=csp)
+        self.wfile.write(page_html.encode("utf-8"))
+    def _json_response(self,payload,code=200):
+        self.response_headers(code,"application/json; charset=utf-8")
+        self.wfile.write(json.dumps(payload).encode("utf-8"))
     def do_GET(self):
         if not self.auth():return
         path=urlsplit(self.path).path
@@ -785,6 +797,73 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if path == "/pos":
+            qs = parse_qs(urlsplit(self.path).query)
+            tab = qs.get("tab", ["register"])[0]
+            status_msg = qs.get("status", [""])[0]
+            edit_raw = qs.get("edit", ["0"])[0]
+            edit_id = int(edit_raw) if edit_raw.isdecimal() else 0
+            start_d = qs.get("start", [""])[0]
+            end_d = qs.get("end", [""])[0]
+            nonce = secrets.token_urlsafe(16)
+            with db() as con:
+                pos_store.init(con)
+                body = pos_ui.render_page(
+                    con, tab=tab, status=status_msg, edit_id=edit_id,
+                    start_date=start_d, end_date=end_d, nonce=nonce,
+                    settings=office_settings.existing(),
+                )
+            return self._render_pos_html(body, nonce)
+        if re.fullmatch(r"/pos/receipt/[0-9]+", path):
+            sale_id = int(path.rsplit("/", 1)[-1])
+            nonce = secrets.token_urlsafe(16)
+            with db() as con:
+                pos_store.init(con)
+                bundle = pos_store.get_sale(con, sale_id)
+            if not bundle:
+                return self.response_text("Receipt not found", 404, "text/plain")
+            body = pos_receipt.render_receipt_html(
+                bundle["sale"], bundle["lines"], settings=office_settings.existing(), nonce=nonce
+            )
+            return self._render_pos_html(body, nonce)
+        if path == "/pos/reports.csv":
+            qs = parse_qs(urlsplit(self.path).query)
+            start_d = qs.get("start", [""])[0]
+            end_d = qs.get("end", [""])[0]
+            buf = io.StringIO()
+            wr = csv.writer(buf)
+            wr.writerow(["receipt_no","created_at","cashier","customer_name","payment_method",
+                         "subtotal","discount","tax","deposit","total","status","refund_reason"])
+            with db() as con:
+                pos_store.init(con)
+                for row in pos_store.recent_sales(con, limit=5000, start_date=start_d, end_date=end_d):
+                    def _safe_csv(v):
+                        s = str(v or "")
+                        return "'" + s if s.lstrip().startswith(("=", "+", "-", "@")) else s
+                    wr.writerow([
+                        _safe_csv(row["receipt_no"]), row["created_at"], _safe_csv(row["cashier"]),
+                        _safe_csv(row["customer_name"]), row["payment_method"],
+                        f'{int(row["subtotal_cents"])/100:.2f}', f'{int(row["discount_cents"])/100:.2f}',
+                        f'{int(row["tax_cents"])/100:.2f}', f'{int(row["deposit_cents"])/100:.2f}',
+                        f'{int(row["total_cents"])/100:.2f}', row["status"], _safe_csv(row["refund_reason"]),
+                    ])
+            return self.response_text(buf.getvalue(), typ="text/csv; charset=utf-8")
+        if path == "/pos/api/lookup":
+            code_q = parse_qs(urlsplit(self.path).query).get("code", [""])[0]
+            with db() as con:
+                pos_store.init(con)
+                found = pos_store.lookup_barcode(con, code_q)
+            return self._json_response({"ok": bool(found), "item": found})
+        if path == "/pos/api/catalog":
+            qs = parse_qs(urlsplit(self.path).query)
+            with db() as con:
+                pos_store.init(con)
+                items = pos_store.list_catalog(
+                    con, active_only=True,
+                    category=qs.get("category", [""])[0],
+                    search=qs.get("q", [""])[0],
+                )
+            return self._json_response({"ok": True, "items": items})
         if path == "/work-orders":
             try:
                 with closing(db()) as con:
@@ -968,7 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.auth():return
         origin=self.headers.get("Origin")
-        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/")) and not origin:
+        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/")) and not origin:
             return self.response_text("Same-origin action required",403,"text/plain")
         if origin:
             expected=f"http://{self.headers.get('Host')}"
@@ -997,12 +1076,136 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,OSError):
                 return self.redirect(next_target+"?status=logo-failed")
             return self.redirect(next_target+"?status=logo-saved")
+        if req_path.startswith("/pos/api/"):
+            if size > 100000:
+                return self._json_response({"ok": False, "error": "Request too large"}, 413)
+            raw_json = self.rfile.read(size).decode("utf-8", errors="replace") if size else "{}"
+            try:
+                jdata = json.loads(raw_json) if raw_json.strip() else {}
+                if not isinstance(jdata, dict):
+                    raise ValueError("JSON object expected.")
+            except ValueError:
+                return self._json_response({"ok": False, "error": "Invalid JSON body."}, 400)
+            try:
+                if req_path == "/pos/api/checkout":
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        pos_store.init(con)
+                        bundle = pos_store.complete_sale(con, jdata, settings=office_settings.existing())
+                    return self._json_response({"ok": True, "sale": bundle["sale"], "lines": bundle["lines"]})
+                if req_path == "/pos/api/hold":
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        pos_store.init(con)
+                        hold_id = pos_store.hold_cart(con, jdata)
+                        held = pos_store.list_held_carts(con)
+                    return self._json_response({
+                        "ok": True,
+                        "hold_id": hold_id,
+                        "held": [
+                            {"id": int(h["id"]), "label": h["label"], "customer_name": h["customer_name"],
+                             "item_count": sum(int(x.get("qty", 1)) for x in h["items"]), "created_at": h["created_at"]}
+                            for h in held
+                        ],
+                    })
+                if req_path == "/pos/api/recall":
+                    hold_id = int(jdata.get("hold_id") or 0)
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        pos_store.init(con)
+                        ticket = pos_store.pop_held_cart(con, hold_id)
+                        if not ticket:
+                            return self._json_response({"ok": False, "error": "Held ticket not found."}, 404)
+                        held = pos_store.list_held_carts(con)
+                    return self._json_response({
+                        "ok": True,
+                        "ticket": ticket,
+                        "held": [
+                            {"id": int(h["id"]), "label": h["label"], "customer_name": h["customer_name"],
+                             "item_count": sum(int(x.get("qty", 1)) for x in h["items"]), "created_at": h["created_at"]}
+                            for h in held
+                        ],
+                    })
+                if req_path == "/pos/api/print-receipt":
+                    sale_id = int(jdata.get("sale_id") or 0)
+                    with db() as con:
+                        pos_store.init(con)
+                        bundle = pos_store.get_sale(con, sale_id)
+                    if not bundle:
+                        return self._json_response({"ok": False, "error": "Sale not found."}, 404)
+                    msg = pos_receipt.print_escpos(bundle["sale"], bundle["lines"], settings=office_settings.existing())
+                    return self._json_response({"ok": True, "message": msg})
+                if req_path == "/pos/api/open-drawer":
+                    msg = pos_receipt.kick_cash_drawer(settings=office_settings.existing())
+                    return self._json_response({"ok": True, "message": msg})
+                return self._json_response({"ok": False, "error": "Unknown POS endpoint."}, 404)
+            except (ValueError, LookupError, KeyError, OSError) as exc:
+                return self._json_response({"ok": False, "error": str(exc)}, 400)
         if size>25000:return self.response_text("Request too large",413,"text/plain")
         if self.headers.get("Content-Type","").split(";")[0]!="application/x-www-form-urlencoded":
             return self.response_text("Unsupported content type",415,"text/plain")
         data={k:v[0] for k,v in parse_qs(self.rfile.read(size).decode("utf-8",errors="replace"),keep_blank_values=True).items()}
         path=urlsplit(self.path).path
         try:
+            if path == "/pos/shift/open":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pos_store.init(con)
+                    pos_store.open_shift(
+                        con,
+                        cashier=data.get("cashier", ""),
+                        opening_cash=data.get("opening_cash", "0"),
+                        register_name=data.get("register_name", "Main Register"),
+                        notes=data.get("notes", ""),
+                    )
+                return self.redirect("/pos?status=shift-opened")
+            if path == "/pos/shift/close":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pos_store.init(con)
+                    pos_store.close_shift(
+                        con,
+                        int(data.get("shift_id") or 0),
+                        counted_cash=data.get("counted_cash", "0"),
+                        notes=data.get("notes", ""),
+                    )
+                return self.redirect("/pos?tab=shifts&status=shift-closed")
+            if path == "/pos/shift/payout":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pos_store.init(con)
+                    pos_store.record_cash_payout(con, data)
+                return self.redirect("/pos?tab=shifts&status=payout-saved")
+            if path == "/pos/catalog/save":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pos_store.init(con)
+                    pos_store.save_catalog_item(con, data)
+                return self.redirect("/pos?tab=catalog&status=item-saved")
+            if path == "/pos/catalog/sync-stock":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pos_store.init(con)
+                    pos_store.sync_from_stock(con)
+                return self.redirect("/pos?tab=catalog&status=stock-synced")
+            if path == "/pos/catalog/toggle":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pos_store.init(con)
+                    pos_store.toggle_catalog_item(con, int(data.get("id") or 0), data.get("active") == "1")
+                return self.redirect("/pos?tab=catalog&status=item-toggled")
+            if path == "/pos/sale/refund":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pos_store.init(con)
+                    pos_store.refund_sale(con, int(data.get("sale_id") or 0), reason=data.get("reason", "Customer return"))
+                return self.redirect("/pos?tab=reports&status=refund-done")
+            if path == "/settings/save-pos":
+                try:
+                    office_settings.save(data)
+                except (ValueError, OSError):
+                    return self.redirect("/settings?status=pos-failed")
+                return self.redirect("/settings?status=pos-saved")
             if path == "/work-orders/save":
                 with closing(db()) as con, con:
                     con.execute("BEGIN IMMEDIATE")

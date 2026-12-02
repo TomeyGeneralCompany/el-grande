@@ -34,7 +34,9 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_LOCATION","OUTREACH_LOGO_PATH",
           "EL_GRANDE_PARENT_NAME","EL_GRANDE_PARENT_SPLIT_PCT",
           "EL_GRANDE_TRADE_PRESET","EL_GRANDE_ITEM_LABEL",
-          "EL_GRANDE_SUPPLIER_LINKS","EL_GRANDE_BACKUP_DIR","EL_GRANDE_PAYMENT_URL","EL_GRANDE_PAYMENT_LABEL")
+          "EL_GRANDE_SUPPLIER_LINKS","EL_GRANDE_BACKUP_DIR","EL_GRANDE_PAYMENT_URL","EL_GRANDE_PAYMENT_LABEL",
+          "POS_TAX_RATE_PCT","POS_REGISTER_NAME","POS_RECEIPT_FOOTER",
+          "POS_PRINTER_MODE","POS_PRINTER_TARGET","POS_DRAWER_KICK")
 TEMPLATE_TEXT_KEYS=frozenset({
     "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
     "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
@@ -245,6 +247,16 @@ def save(payload):
         elif key=="EL_GRANDE_PAYMENT_URL":
             import trade_config
             v=trade_config.validate_payment_url(v)
+        elif key=="POS_TAX_RATE_PCT":
+            if v:
+                import pos_store
+                pos_store.parse_tax_rate_bps(v)
+        elif key=="POS_PRINTER_MODE":
+            if v and v not in ("none","network","usb_device","usb_escpos"):
+                raise ValueError("Choose none, network, usb_device, or usb_escpos for POS printer mode")
+        elif key=="POS_DRAWER_KICK":
+            if v and v not in ("0","1"):
+                raise ValueError("POS cash drawer kick must be enabled or disabled")
         if key in TEMPLATE_TEXT_KEYS:
             sep="; " if key in ("EL_GRANDE_SUPPLIER_LINKS","OUTREACH_DISCOVERY_QUERIES") else (" || " if key=="OUTREACH_TEMPLATE_INVITATION" else " ")
             v=re.sub(r"\s*[\r\n]+\s*",sep,v).strip()
@@ -332,6 +344,8 @@ def page(settings,status):
         "logo-removed":"Custom logo removed.",
         "logo-failed":"Logo upload failed. Choose a PNG image 512 KB or smaller.",
         "trade-saved":"Trade preset, supplier links, revenue split, and backup folder saved.",
+        "pos-saved":"Point of Sale tax, receipt, and printer settings saved.",
+        "pos-failed":"Could not save Point of Sale settings. Check tax rate (0-25%) and printer mode.",
         "trade-failed":"Could not save trade or split settings. Check that split percentage is between 0 and 100.",
         "backup-saved":"Local backup created successfully.",
         "backup-failed":"Could not create local backup. Check backup folder permissions.",
@@ -442,5 +456,34 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
         '</section>'
     )
     page_html=page_html.replace("<section><h2>Business Gmail</h2>",readiness.render_html(settings)+"<section><h2>Business Gmail</h2>",1)
-    page_html=page_html.replace("</main>",trade_and_backup_html+outreach_settings.section(settings)+"</main>")
+    import pos_store
+    pos_cfg=pos_store.current_pos_settings(settings)
+    printer_opts="".join(
+        f'<option value="{escape(k)}"'+(" selected" if k==pos_cfg["printer_mode"] else "")+f'>{escape(lbl)}</option>'
+        for k,lbl in (
+            ("none","Browser print only (standard / 80mm thermal via OS print)"),
+            ("network","Network ESC/POS thermal printer (TCP IP:9100)"),
+            ("usb_device","Direct Linux USB thermal printer (/dev/usb/lp0)"),
+            ("usb_escpos","USB ESC/POS via python-escpos (VendorID:ProductID)"),
+        )
+    )
+    drawer_opts=(
+        '<option value="0"'+("" if pos_cfg["drawer_kick"] else " selected")+'>Do not auto-open drawer</option>'
+        '<option value="1"'+(" selected" if pos_cfg["drawer_kick"] else "")+'>Kick cash drawer on thermal receipt print</option>'
+    )
+    pos_settings_html=(
+        '<section id="pos-settings"><h2>Point of Sale &amp; Thermal Printer</h2>'
+        '<p class="muted">Configure local sales tax, register name, receipt footer, and optional ESC/POS thermal receipt printer / cash drawer.</p>'
+        '<form method="post" action="/settings/save-pos">'
+        '<label>Register name<input name="POS_REGISTER_NAME" type="text" maxlength="60" value="'+escape(pos_cfg["register_name"])+'"></label>'
+        '<label>Sales tax rate (%)<input name="POS_TAX_RATE_PCT" type="number" min="0" max="25" step="0.01" value="'+escape(pos_cfg["tax_rate_pct"])+'"></label>'
+        '<label>Receipt footer message<input name="POS_RECEIPT_FOOTER" type="text" maxlength="200" value="'+escape(pos_cfg["receipt_footer"])+'"></label>'
+        '<label>Thermal receipt printer mode<select name="POS_PRINTER_MODE">'+printer_opts+'</select></label>'
+        '<label>Printer address / device (optional)<input name="POS_PRINTER_TARGET" type="text" maxlength="120" placeholder="192.168.1.200:9100 or /dev/usb/lp0 or 0x04b8:0x0202" value="'+escape(pos_cfg["printer_target"])+'"></label>'
+        '<label>Cash drawer kick<select name="POS_DRAWER_KICK">'+drawer_opts+'</select></label>'
+        '<button type="submit">Save Point of Sale settings</button></form>'
+        '<p style="margin-top:10px"><a href="/pos">Open Point of Sale register</a></p>'
+        '</section>'
+    )
+    page_html=page_html.replace("</main>",trade_and_backup_html+pos_settings_html+outreach_settings.section(settings)+"</main>")
     return page_html.replace("</style>","</style><style>"+mavis_theme.CSS+"</style>")
