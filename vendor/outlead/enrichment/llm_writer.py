@@ -118,7 +118,7 @@ def _render_multiline(template: str, mapping: dict[str, str]) -> str:
 def _template_section(section: str, lead: dict, service: dict | None = None) -> str:
     """Controller-owned copy for fixed portions of the outreach template."""
     custom = _custom_template(section)
-    lead_name = _clean(lead.get("name") or "there")
+    lead_name = _clean(lead.get("name") or "")
     lead_name = " ".join(lead_name.split()[:8])
     company = str(OUTREACH_IDENTITY.get("business_name") or "").strip()
     sender = str(OUTREACH_IDENTITY.get("from_name") or "").strip()
@@ -127,13 +127,13 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
     if section == "greeting":
         if custom:
             return _render_placeholders(custom, {
-                "business_name": lead_name,
-                "prospect_name": lead_name,
+                "business_name": lead_name or "there",
+                "prospect_name": lead_name or "there",
                 "sender": sender,
                 "title": title,
                 "company": company,
             })
-        return f"Hello {lead_name} team,"
+        return f"Hello {lead_name} team," if lead_name else "Hello,"
 
     if section == "business_intro":
         configured_names = {
@@ -517,6 +517,16 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         if not custom_tpl and ("reviewing your website" not in lower or "benefit" not in lower):
             errors.append("must introduce the website-based researched service fit")
     elif section == "tailored_benefit":
+        third_person = re.search(
+            r"\b(?:their|they|them|the business|the company)\b", lower)
+        if third_person:
+            errors.append(
+                "address the reader directly as you/your instead of referring to them in the third person")
+        if not re.search(r"\byour\b", lower):
+            errors.append("speak directly to the reader using 'your'")
+        if "as noted in" in lower:
+            errors.append(
+                "describe the website observation naturally, such as 'which I picked up on when reading your website'")
         selected = service if isinstance(service, list) else ([service] if service else [])
         if not selected:
             errors.append("no controller-selected services were supplied")
@@ -595,6 +605,11 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "Explain one practical way "
         "EACH selected service could help this specific business operation. "
         "Cover every selected service in the same paragraph. Use "
+        "direct second-person language such as 'your business' and 'your website'; "
+        "never refer to the reader as 'the business', 'the company', 'they', or 'their'. "
+        "When mentioning a website observation, phrase it naturally, for example "
+        "'which I picked up on when reading your website', rather than clinical wording "
+        "like 'as noted in their website'. "
         "conditional language such as 'could' or 'if useful'; do not say that "
         "the business has a current problem or need. Do not add prices, savings "
         "amounts, locations, schedules, quantities, URLs, email addresses, or "

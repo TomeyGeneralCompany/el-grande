@@ -164,12 +164,15 @@ def preview_proposal():
     except ValueError:
         pass
 
-    name = str(data.get("name") or parsed.hostname.removeprefix("www.")).strip()[:160]
+    requested_name = str(data.get("name") or "").strip()[:160]
     requested_recipient = str(data.get("recipient") or "").strip()[:254]
     try:
         harvested = harvest_site("qwen-proposal-preview", website)
         if not harvested.page_text:
             return jsonify({"error": "Could not read usable text from that website."}), 422
+        # A URL is an address, not a business name. Prefer the page-declared
+        # identity; use a neutral greeting if the site exposes no name.
+        name = (requested_name or str(getattr(harvested, "business_name", "") or "").strip())[:160]
         # The supplied URL is the prospect's website. Search it (including
         # contact pages) for the prospect's public email unless the user gave
         # an explicit preview-only recipient override.
@@ -348,7 +351,7 @@ textarea.csv-box{box-sizing:border-box;width:100%;min-height:90px;padding:10px;b
 <p class="hint">Enter your own website or another business website. El Grande reads the public site, runs the same controller and local Qwen stages used for outreach, then displays all three finished emails, selected services, research evidence, and gate results. The preview does not send email, create a prospect, or add anything to a campaign queue. It does not use SMTP.</p>
 <div class="preview-grid">
 <label>Business website<input id="preview-website" type="url" placeholder="https://example.com" required></label>
-<label>Business name<input id="preview-name" type="text" placeholder="Defaults to the website domain"></label>
+<label>Business name<input id="preview-name" type="text" placeholder="Uses the business name published on the website"></label>
 <label>Business type or category<input id="preview-category" type="text" placeholder="Jewelry store, welder, construction company"></label>
 <label>Recipient email (display only)<input id="preview-recipient" type="email" placeholder="Optional; never sent"></label>
 </div>

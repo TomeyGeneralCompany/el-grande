@@ -26,12 +26,12 @@ LEAD = {
 }
 SECTIONS = {
     "tailored_benefit": {
-        "cleanouts": "For roofing contractors, cleanouts could help clear outdated materials or fixtures from a shop and free room for supplies between seasonal projects.",
-        "routine_trash": "For roofing contractors, scheduled business trash pickup could simplify disposal of packaging and ordinary waste between roof replacement projects.",
-        "scrap_metal": "For roofing contractors, scrap metal collection could keep cut metal flashing and other recyclable offcuts separate from ordinary job-site debris.",
-        "construction_debris": "For roofing contractors, construction debris removal could help keep job sites clear while crews replace shingles and repair roofs.",
-        "vehicle_maintenance": "For roofing contractors, vehicle maintenance could help keep work trucks ready to carry crews and materials between job sites.",
-        "snow_removal": "For roofing contractors, snow plowing could help keep a business parking area and work access clear during winter weather.",
+        "cleanouts": "Your roofing business could use cleanouts to help clear outdated materials or fixtures from a shop and free room for supplies between seasonal projects.",
+        "routine_trash": "Your roofing business could use scheduled business trash pickup to simplify disposal of packaging and ordinary waste between roof replacement projects.",
+        "scrap_metal": "Your roofing business could use scrap metal collection to keep cut metal flashing and other recyclable offcuts separate from ordinary job-site debris.",
+        "construction_debris": "Your roofing business could use construction debris removal to help keep job sites clear while crews replace shingles and repair roofs.",
+        "vehicle_maintenance": "Your roofing business could use vehicle maintenance to help keep work trucks ready to carry crews and materials between job sites.",
+        "snow_removal": "Your roofing business could use snow plowing to help keep a business parking area and work access clear during winter weather.",
     }
 }
 
@@ -176,7 +176,7 @@ class WriterStageGateTests(unittest.TestCase):
         service = [{"id": "routine_trash", "description": "scheduled business trash pickup"}]
         errors = llm_writer._section_gate_errors(
             "tailored_benefit",
-            "Roofing contractors could use scheduled business trash pickup.",
+            "Your roofing business could use scheduled business trash pickup.",
             lead={"name": "Baker Roofing", "category": "Roofing contractor"},
             research=research, service=service)
         self.assertEqual(errors, [])
@@ -309,9 +309,9 @@ class WriterStageGateTests(unittest.TestCase):
             self.assertEqual(packet["company_angle"], custom_offer["angle"])
             return {
                 "text": (
-                    "For a busy restaurant kitchen like Oak Street Bistro, commercial plumbing "
-                    "maintenance could keep fixtures running smoothly, emergency leak repair "
-                    "could help avoid kitchen downtime if a pipe issue arises, and drain "
+                    "Your restaurant could use commercial plumbing "
+                    "maintenance to keep fixtures running smoothly, emergency leak repair "
+                    "to help avoid kitchen downtime if a pipe issue arises, and drain "
                     "clearing could support high-volume drain lines if useful."
                 )
             }

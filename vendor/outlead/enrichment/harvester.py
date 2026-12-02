@@ -11,9 +11,11 @@ Returns an EnrichResult the caller streams straight to the DB + CSV. Never
 raises for a bad site — a dead/hanging site becomes status "site_dead".
 """
 
+import html
 import re
 import time
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 
 import httpx
 
@@ -34,11 +36,67 @@ class EnrichResult:
     socials: dict = field(default_factory=dict)   # platform -> profile URL
     phones: list = field(default_factory=list)    # phone numbers on the website
     page_text: str = ""             # homepage visible text (LLM personalization)
+    business_name: str | None = None  # visible site identity for preview greetings
 
 
 _TAG_STRIP_RE = re.compile(r"<(script|style|noscript)[^>]*>.*?</\1>",
                            re.IGNORECASE | re.DOTALL)
 _TAGS_RE = re.compile(r"<[^>]+>")
+
+
+class _BusinessNameParser(HTMLParser):
+    """Read a site's declared brand label rather than greeting it by its URL."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.site_name = ""
+        self.title = ""
+        self.heading = ""
+        self._in_title = False
+        self._in_h1 = False
+        self._title_parts: list[str] = []
+        self._heading_parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {key.casefold(): value or "" for key, value in attrs}
+        if tag.casefold() == "meta":
+            key = (attrs.get("property") or attrs.get("name") or "").casefold()
+            if key in {"og:site_name", "application-name"} and not self.site_name:
+                self.site_name = attrs.get("content", "").strip()
+        elif tag.casefold() == "title":
+            self._in_title = True
+        elif tag.casefold() == "h1" and not self.heading:
+            self._in_h1 = True
+
+    def handle_endtag(self, tag):
+        if tag.casefold() == "title":
+            self._in_title = False
+            if not self.title:
+                self.title = " ".join("".join(self._title_parts).split())
+        elif tag.casefold() == "h1":
+            self._in_h1 = False
+            if not self.heading:
+                self.heading = " ".join("".join(self._heading_parts).split())
+
+    def handle_data(self, data):
+        if self._in_title:
+            self._title_parts.append(data)
+        if self._in_h1:
+            self._heading_parts.append(data)
+
+
+def _business_name_of(html_text: str) -> str | None:
+    parser = _BusinessNameParser()
+    try:
+        parser.feed(html_text or "")
+    except Exception:
+        return None
+    for candidate in (parser.site_name, parser.title, parser.heading):
+        candidate = html.unescape(candidate).strip()
+        candidate = re.split(r"\s+(?:\||—|–|•)\s+|\s+-\s+", candidate, maxsplit=1)[0]
+        candidate = re.sub(r"\s+", " ", candidate).strip(" .|–—-")
+        if candidate and len(candidate) <= 120 and not re.search(r"https?://|www\.", candidate, re.I):
+            return candidate
+    return None
 
 
 def _text_of(html: str, cap: int) -> str:
@@ -94,6 +152,7 @@ def harvest_site(place_key: str, website: str) -> EnrichResult:
 
         final_url, home_html = first
         emails = ef.emails_from_html(home_html)
+        business_name = _business_name_of(home_html)
         _absorb(home_html, final_url)              # contacts usually in the footer
         source = "homepage" if emails else None
         page_text = _text_of(home_html, LLM["max_site_chars"])
@@ -122,8 +181,8 @@ def harvest_site(place_key: str, website: str) -> EnrichResult:
         log.debug("found %s for %s (via %s) | %d socials | %d phones",
                   best, website, source, len(socials), len(phone_list))
         return EnrichResult(place_key, best, ranked, source, "enriched",
-                            socials, phone_list, page_text)
+                            socials, phone_list, page_text, business_name)
     log.debug("no email for %s | %d socials | %d phones",
               website, len(socials), len(phone_list))
     return EnrichResult(place_key, None, [], None, "no_email", socials,
-                        phone_list, page_text)
+                        phone_list, page_text, business_name)
