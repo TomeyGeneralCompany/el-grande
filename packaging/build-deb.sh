@@ -19,7 +19,7 @@ cp -a packaging/el-grande-launcher.py "$PKG/opt/el-grande/packaging/"
 cp -a packaging/el-grande.desktop "$PKG/usr/share/applications/"
 cp -a packaging/el-grande-*.service "$PKG/usr/lib/systemd/user/"
 cp -a packaging/el-grande-*.timer "$PKG/usr/lib/systemd/user/"
-tar -C vendor/outlead --exclude='__pycache__' --exclude='*.pyc' \
+tar -C outreach --exclude='__pycache__' --exclude='*.pyc' \
     --exclude='.env' --exclude='leads.db' --exclude='logs' \
     --exclude='exports' --exclude='profile' --exclude='tests' -cf - . | \
     tar -C "$PKG/opt/el-grande/outreach" -xf -

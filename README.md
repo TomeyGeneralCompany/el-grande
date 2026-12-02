@@ -16,7 +16,7 @@ bash packaging/build-deb.sh
 bash packaging/smoke-standalone.sh
 ```
 
-The vendored lead generation, outreach, and CRM applications are listed with their licenses and pinned source revisions in [vendor/UPSTREAMS.md](vendor/UPSTREAMS.md). Hosted language model providers were removed from active text inference paths; text tasks use the same local Qwen controller. The automatic phone calling feature is not yet part of the installed desktop workflow.
+All shop operations, prospecting, email outreach, and live Power Dialer modules in this repository are proprietary source code owned by Tomey General Company, LLC (`integrations/all_by_devoll/` and `outreach/`). Hosted language model providers are not used in active text inference paths; text tasks run through the local Qwen controller. Outbound calling is available via the built-in Power Dialer live phone bridge when configured under **Settings → Power Dialer**.
 
 ## License
 
