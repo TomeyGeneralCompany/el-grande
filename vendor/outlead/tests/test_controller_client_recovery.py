@@ -93,6 +93,40 @@ class ControllerClientRecoveryTests(unittest.TestCase):
         self.assertIn("test:stable-id", request.call_args_list[0].args[0].data.decode())
         self.assertIn("test:stable-id", request.call_args_list[1].args[0].data.decode())
 
+    def test_active_identical_checkpoint_waits_and_resumes_instead_of_failing(self):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        def busy_response():
+            return HTTPError(
+                "http://127.0.0.1:8766/v1/tasks", 422, "Unprocessable Entity", {},
+                io.BytesIO(b'{"error":"Task is already being advanced"}'),
+            )
+
+        completed = Response(json.dumps({
+            "stage": "COMPLETE", "result": {"text": "paragraph"},
+        }).encode())
+        with patch.object(controller_client.urllib.request, "urlopen",
+                           side_effect=[busy_response(), busy_response(), busy_response(), completed]) as request:
+            with patch.object(controller_client.time, "sleep") as sleep:
+                result = controller_client.complete_json(
+                    service="outlead", operation="write_outreach_tailored_benefit",
+                    system_prompt="Write one paragraph", source_text="bounded facts",
+                    output_schema={"type": "object"}, task_id="test:concurrent-task",
+                )
+
+        self.assertEqual(result, {"text": "paragraph"})
+        self.assertEqual(request.call_count, 4)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.5, 1.0, 2.0])
+        self.assertEqual(
+            [json.loads(call.args[0].data)["task_id"] for call in request.call_args_list],
+            ["test:concurrent-task"] * 4,
+        )
+
     def test_controller_503_waits_for_local_ollama_restart_and_resumes_same_task(self):
         class Response(io.BytesIO):
             def __enter__(self):
