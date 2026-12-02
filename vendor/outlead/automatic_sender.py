@@ -203,7 +203,7 @@ def prepare_pending_leads(conn, *, batch_limit: int | None = None,
     now_iso = now or now_dt.isoformat(timespec="seconds")
     cooldown_hours = int(SEQUENCE.get("draft_retry_cooldown_hours", 6))
     cutoff_iso = (now_dt - timedelta(hours=cooldown_hours)).isoformat(timespec="seconds")
-    limit = int(batch_limit if batch_limit is not None else SEQUENCE.get("autodraft_batch", 5))
+    limit = int(batch_limit if batch_limit is not None else SEQUENCE.get("autodraft_batch", 3))
 
     candidates = store.leads_needing_autoprepare(
         conn, limit=max(1, limit), retry_cutoff_iso=cutoff_iso

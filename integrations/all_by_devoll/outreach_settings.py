@@ -5,7 +5,7 @@ import html
 def _field(settings, key, label, kind="text", hint="", secret=False):
     defaults = {"SMTP_HOST": "smtp.gmail.com", "SMTP_PORT": "587",
                 "IMAP_HOST": "imap.gmail.com", "IMAP_PORT": "993",
-                "OUTREACH_DAILY_SEND_CAP": "20", "OUTREACH_AUTODRAFT_BATCH": "5",
+                "OUTREACH_DAILY_SEND_CAP": "20", "OUTREACH_AUTODRAFT_BATCH": "3",
                 "OUTREACH_DISCOVERY_INTERVAL_HOURS": "24"}
     value = settings.get(key, defaults.get(key, ""))
     shown = "" if secret else html.escape(str(value), quote=True)

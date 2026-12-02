@@ -416,7 +416,7 @@ SEQUENCE = {
     "daily_send_cap": _env_int("OUTREACH_DAILY_SEND_CAP", 20, minimum=1, maximum=500),
     # Max un-prepared prospects researched, verified, qualified, and drafted by
     # Qwen per 15-minute background autopilot pass before sending due emails.
-    "autodraft_batch": _env_int("OUTREACH_AUTODRAFT_BATCH", 5, minimum=1, maximum=50),
+    "autodraft_batch": _env_int("OUTREACH_AUTODRAFT_BATCH", 3, minimum=1, maximum=50),
     # Wait this many hours before retrying a prospect whose draft failed a gate.
     "draft_retry_cooldown_hours": _env_int("OUTREACH_DRAFT_RETRY_HOURS", 6, minimum=1, maximum=168),
     "between_sends_s": (8.0, 20.0),   # human-like pacing between sends

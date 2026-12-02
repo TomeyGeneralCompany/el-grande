@@ -642,7 +642,7 @@ def leads_missing_emails_copy(conn) -> list:
     return [dict(zip(cols, row)) for row in cur.fetchall()]
 
 
-def leads_needing_autoprepare(conn, *, limit: int = 5,
+def leads_needing_autoprepare(conn, *, limit: int = 3,
                               retry_cutoff_iso: str = "") -> list[dict]:
     """Prospects with a website that still need verification, qualification,
     or a controller-approved Qwen draft before automatic outreach can send.

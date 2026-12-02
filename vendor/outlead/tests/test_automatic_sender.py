@@ -262,7 +262,7 @@ class AutomaticSenderTests(unittest.TestCase):
             self.assertEqual(config._env_int("OUTREACH_AUTODRAFT_BATCH", 5, minimum=1, maximum=50), 8)
         with patch.dict(os.environ, {"OUTREACH_DAILY_SEND_CAP": "9999", "OUTREACH_AUTODRAFT_BATCH": "bad"}):
             self.assertEqual(config._env_int("OUTREACH_DAILY_SEND_CAP", 20, minimum=1, maximum=500), 500)
-            self.assertEqual(config._env_int("OUTREACH_AUTODRAFT_BATCH", 5, minimum=1, maximum=50), 5)
+            self.assertEqual(config._env_int("OUTREACH_AUTODRAFT_BATCH", 3, minimum=1, maximum=50), 3)
 
 
 if __name__ == "__main__":
