@@ -137,4 +137,54 @@ class OfficeSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             office_settings.save({"OUTREACH_DISCOVERY_ENABLED": "maybe"})
 
+
+    def test_power_dialer_settings_validation_masking_and_backup_redaction(self):
+        from outreach_settings import section
+        import backup_manager
+        import readiness
+
+        sid = "AC" + ("12" * 16)
+        saved = office_settings.save({
+            "TWILIO_ACCOUNT_SID": sid,
+            "TWILIO_AUTH_TOKEN": "supersecret-twilio-token",
+            "TWILIO_FROM_NUMBER": "+12315550100",
+            "OUTREACH_DIALER_AGENT_PHONE": "(231) 555-0199",
+            "OUTREACH_DIALER_MODE": "agent_first",
+            "OUTREACH_DIALER_DAILY_CAP": "35",
+            "OUTREACH_DIALER_WHISPER": "1",
+        })
+        self.assertEqual(saved["TWILIO_ACCOUNT_SID"], sid)
+        self.assertEqual(saved["OUTREACH_DIALER_MODE"], "agent_first")
+        self.assertEqual(saved["OUTREACH_DIALER_DAILY_CAP"], "35")
+
+        # Blank auth token preserves existing secret
+        kept = office_settings.save({"TWILIO_AUTH_TOKEN": ""})
+        self.assertEqual(kept["TWILIO_AUTH_TOKEN"], "supersecret-twilio-token")
+
+        # Rendered settings HTML never exposes auth token
+        rendered = section(kept)
+        self.assertIn('name="TWILIO_ACCOUNT_SID"', rendered)
+        self.assertIn('name="OUTREACH_DIALER_AGENT_PHONE"', rendered)
+        self.assertIn("http://127.0.0.1:5050/dialer", rendered)
+        self.assertNotIn("supersecret-twilio-token", rendered)
+
+        # Readiness reports Power dialer bridge ready
+        items = {item["key"]: item for item in readiness.check(kept, live=False)}
+        self.assertTrue(items["dialer"]["ok"])
+        self.assertIn("+12315550100", items["dialer"]["detail"])
+
+        # Backups strip TWILIO_AUTH_TOKEN
+        redacted = backup_manager._safe_settings_snapshot(kept)
+        self.assertNotIn("TWILIO_AUTH_TOKEN", redacted)
+
+        # Invalid inputs rejected
+        with self.assertRaises(ValueError):
+            office_settings.save({"TWILIO_ACCOUNT_SID": "BAD_SID"})
+        with self.assertRaises(ValueError):
+            office_settings.save({"TWILIO_FROM_NUMBER": "911"})
+        with self.assertRaises(ValueError):
+            office_settings.save({"OUTREACH_DIALER_MODE": "robocall"})
+        with self.assertRaises(ValueError):
+            office_settings.save({"OUTREACH_DIALER_DAILY_CAP": "0"})
+
 if __name__=="__main__":unittest.main()

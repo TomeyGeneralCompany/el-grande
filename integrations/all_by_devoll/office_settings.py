@@ -23,6 +23,9 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_DAILY_SEND_CAP","OUTREACH_AUTODRAFT_BATCH",
           "OUTREACH_DISCOVERY_ENABLED","OUTREACH_DISCOVERY_INTERVAL_HOURS",
           "OUTREACH_DISCOVERY_QUERIES","GOOGLE_PLACES_API_KEY",
+          "TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_FROM_NUMBER",
+          "OUTREACH_DIALER_AGENT_PHONE","OUTREACH_DIALER_MODE",
+          "OUTREACH_DIALER_DAILY_CAP","OUTREACH_DIALER_WHISPER",
           "EL_GRANDE_SETUP_COMPLETE","OUTREACH_SERVICES",
           "OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
           "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
@@ -190,6 +193,25 @@ def save(payload):
             v=v.replace(" ","") if v else old.get(key,"")
         elif key=="GOOGLE_PLACES_API_KEY":
             v=v if v else old.get(key,"")
+        elif key=="TWILIO_AUTH_TOKEN":
+            v=v if v else old.get(key,"")
+        elif key=="TWILIO_ACCOUNT_SID":
+            if v and not re.fullmatch(r"AC[0-9a-fA-F]{32}",v):
+                raise ValueError("Twilio Account SID must start with AC followed by 32 hex characters")
+        elif key in ("TWILIO_FROM_NUMBER","OUTREACH_DIALER_AGENT_PHONE"):
+            if v:
+                digits=re.sub(r"\D","",v)
+                if len(digits)<10 or len(digits)>15:
+                    raise ValueError("Enter a valid 10-digit US phone number or E.164 (+1...) number")
+        elif key=="OUTREACH_DIALER_MODE":
+            if v and v not in ("prospect_first","agent_first"):
+                raise ValueError("Dialer bridge mode must be prospect_first or agent_first")
+        elif key=="OUTREACH_DIALER_DAILY_CAP":
+            if v and (not v.isdecimal() or not 1<=int(v)<=500):
+                raise ValueError("Daily call limit must be between 1 and 500")
+        elif key=="OUTREACH_DIALER_WHISPER":
+            if v and v not in ("0","1"):
+                raise ValueError("Dialer call whisper must be enabled or disabled")
         elif key=="ABD_BANK_LAST4":
             if v and not re.fullmatch(r"[0-9]{4}",v):
                 raise ValueError("Enter only the last four account digits")

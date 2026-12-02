@@ -105,6 +105,27 @@ def check(settings, live=True):
             "ok": True,
             "detail": f"Enabled (auto-research, drafting, and sending up to {daily_cap}/day)" if autosend else "Paused (safe default until you enable it)",
         },
+        {
+            "key": "dialer",
+            "label": "Power dialer bridge",
+            "ok": True if (
+                settings.get("TWILIO_ACCOUNT_SID", "").strip()
+                and settings.get("TWILIO_AUTH_TOKEN", "").strip()
+                and settings.get("TWILIO_FROM_NUMBER", "").strip()
+                and (settings.get("OUTREACH_DIALER_AGENT_PHONE", "").strip() or settings.get("OUTREACH_PHONE", "").strip())
+            ) else None,
+            "detail": (
+                f"Ready ({settings.get('TWILIO_FROM_NUMBER', '').strip()} -> "
+                f"{(settings.get('OUTREACH_DIALER_AGENT_PHONE') or settings.get('OUTREACH_PHONE', '')).strip()})"
+                if (
+                    settings.get("TWILIO_ACCOUNT_SID", "").strip()
+                    and settings.get("TWILIO_AUTH_TOKEN", "").strip()
+                    and settings.get("TWILIO_FROM_NUMBER", "").strip()
+                    and (settings.get("OUTREACH_DIALER_AGENT_PHONE", "").strip() or settings.get("OUTREACH_PHONE", "").strip())
+                )
+                else "Optional — add your Twilio account details and phone number in Settings for click-to-bridge calling."
+            ),
+        },
     ]
 
 

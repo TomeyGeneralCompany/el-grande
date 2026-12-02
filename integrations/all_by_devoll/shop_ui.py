@@ -313,6 +313,7 @@ def page_shell(content):
 <a href="/bank">$ &nbsp;Money &amp; Banks</a>
 <a href="/bank#cash-count">▣ &nbsp;Safe Count</a>
 <a href="http://127.0.0.1:5050/prospects">◎ &nbsp;Prospects &amp; Outreach</a>
+<a href="http://127.0.0.1:5050/dialer">☎ &nbsp;Power Dialer</a>
 <a href="/reports/accountant">▥ &nbsp;Reports &amp; Tax Export</a>
 <a href="/setup">✦ &nbsp;Setup Wizard</a>
 <a href="/settings">⚙ &nbsp;Settings</a>

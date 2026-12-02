@@ -83,6 +83,31 @@ CREATE TABLE IF NOT EXISTS discovery_runs (
     outcome TEXT NOT NULL DEFAULT 'ok',
     detail TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS call_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    place_key TEXT NOT NULL,
+    business_name TEXT DEFAULT '',
+    to_number TEXT NOT NULL,
+    from_number TEXT NOT NULL,
+    agent_number TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'prospect_first',
+    provider TEXT NOT NULL DEFAULT 'twilio',
+    call_sid TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    disposition TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    duration_s INTEGER DEFAULT 0,
+    callback_at TEXT DEFAULT '',
+    started_at TEXT NOT NULL,
+    ended_at TEXT DEFAULT '',
+    error TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS call_suppressions (
+    phone_norm TEXT PRIMARY KEY,
+    place_key TEXT DEFAULT '',
+    reason TEXT NOT NULL,
+    added_at TEXT NOT NULL
+);
 """
 
 _SOCIAL_COLS = ["facebook", "instagram", "linkedin", "youtube", "tiktok", "twitter"]
@@ -142,7 +167,10 @@ _MIGRATIONS = ([
      ("judge_verdict", "TEXT"),   # JSON: cached LLM verdict, so re-runs are free
      ("gated_at", "TEXT"),
      ("discovery_source", "TEXT"), ("discovery_url", "TEXT"),
-     ("discovered_at", "TEXT"), ("location_verified", "INTEGER")])
+     ("discovered_at", "TEXT"), ("location_verified", "INTEGER"),
+     ("last_called_at", "TEXT"), ("last_call_disposition", "TEXT"),
+     ("call_count", "INTEGER"), ("call_notes", "TEXT"),
+     ("callback_at", "TEXT"), ("do_not_call", "INTEGER")])
 
 
 # Field groups the operator can switch on/off per run. Maps-side groups are
@@ -1209,3 +1237,358 @@ def export_csv(leads, query: str) -> str:
             writer.writerow(asdict(lead))
     log.debug("wrote %d rows to %s", len(leads), path)
     return str(path)
+
+# ------------------------------------------------ power dialer & call log ----
+
+CALL_DISPOSITIONS = frozenset({
+    "interested",
+    "booked",
+    "callback",
+    "voicemail",
+    "no_answer",
+    "busy",
+    "wrong_number",
+    "not_interested",
+    "do_not_call",
+})
+
+TERMINAL_CALL_STATUSES = frozenset({
+    "completed", "busy", "no-answer", "failed", "canceled",
+})
+
+
+def pick_lead_phone(row: dict) -> str:
+    """Return the best phone string saved on a lead row."""
+    primary = str(row.get("phone") or "").strip()
+    if _norm_phone(primary):
+        return primary
+    raw_extra = str(row.get("website_phones") or "").strip()
+    if raw_extra:
+        for chunk in re.split(r"[,;\n|]+", raw_extra):
+            candidate = chunk.strip()
+            if _norm_phone(candidate):
+                return candidate
+    return ""
+
+
+def add_call_suppression(conn, phone: str, reason: str, now: str, *,
+                         place_key: str = "") -> None:
+    norm = _norm_phone(phone)
+    if not norm:
+        return
+    conn.execute(
+        """INSERT OR REPLACE INTO call_suppressions
+               (phone_norm, place_key, reason, added_at)
+           VALUES (?, ?, ?, ?)""",
+        (norm, str(place_key or ""), str(reason or "manual"), now),
+    )
+    conn.commit()
+
+
+def is_call_suppressed(conn, phone: str) -> bool:
+    norm = _norm_phone(phone)
+    if not norm:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM call_suppressions WHERE phone_norm = ?",
+        (norm,),
+    ).fetchone()
+    return row is not None
+
+
+def calls_today(conn, day: str) -> int:
+    """Count outbound dialer attempts placed today (excluding local test calls)."""
+    row = conn.execute(
+        """SELECT COUNT(*) FROM call_log
+           WHERE substr(started_at, 1, 10) = ?
+             AND place_key != '__test_call__'
+             AND status != 'failed'""",
+        (day,),
+    ).fetchone()
+    return int(row[0] or 0)
+
+
+def record_call_start(conn, *, place_key: str, business_name: str,
+                      to_number: str, from_number: str, agent_number: str,
+                      mode: str, call_sid: str, status: str, started_at: str,
+                      provider: str = "twilio", error: str = "") -> int:
+    cur = conn.execute(
+        """INSERT INTO call_log
+               (place_key, business_name, to_number, from_number, agent_number,
+                mode, provider, call_sid, status, started_at, error)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (place_key, business_name, to_number, from_number, agent_number,
+         mode, provider, call_sid, status, started_at, error),
+    )
+    call_id = int(cur.lastrowid)
+    if place_key and place_key != "__test_call__" and status != "failed":
+        conn.execute(
+            """UPDATE leads
+               SET last_called_at = ?,
+                   call_count = COALESCE(call_count, 0) + 1
+               WHERE place_key = ?""",
+            (started_at, place_key),
+        )
+    conn.commit()
+    return call_id
+
+
+def update_call_status(conn, call_sid: str, *, status: str,
+                       duration_s: int | None = None,
+                       ended_at: str | None = None,
+                       error: str | None = None) -> None:
+    if not call_sid:
+        return
+    sets = ["status = ?"]
+    params: list = [str(status or "unknown")]
+    if duration_s is not None:
+        sets.append("duration_s = ?")
+        params.append(max(0, int(duration_s)))
+    if ended_at is not None:
+        sets.append("ended_at = ?")
+        params.append(str(ended_at))
+    if error is not None:
+        sets.append("error = ?")
+        params.append(str(error)[:500])
+    params.append(call_sid)
+    conn.execute(
+        f"UPDATE call_log SET {', '.join(sets)} WHERE call_sid = ?",
+        tuple(params),
+    )
+    conn.commit()
+
+
+def record_call_disposition(conn, *, place_key: str, disposition: str,
+                            now: str, call_id: int | None = None,
+                            notes: str = "", callback_at: str = "") -> dict:
+    clean_disp = str(disposition or "").strip().lower()
+    if clean_disp not in CALL_DISPOSITIONS:
+        raise ValueError(f"Unsupported call outcome: {disposition}")
+    clean_notes = str(notes or "").strip()[:1000]
+    clean_callback = str(callback_at or "").strip()[:40]
+
+    lead_row = conn.execute(
+        "SELECT place_key, name, phone, website_phones, email FROM leads WHERE place_key = ?",
+        (place_key,),
+    ).fetchone()
+    if not lead_row:
+        raise ValueError("Prospect not found.")
+    lead_dict = {
+        "place_key": lead_row[0], "name": lead_row[1],
+        "phone": lead_row[2], "website_phones": lead_row[3],
+        "email": lead_row[4],
+    }
+
+    if call_id is not None:
+        conn.execute(
+            """UPDATE call_log
+               SET disposition = ?, notes = ?, callback_at = ?,
+                   ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END
+               WHERE id = ? AND place_key = ?""",
+            (clean_disp, clean_notes, clean_callback, now, int(call_id), place_key),
+        )
+    else:
+        latest = conn.execute(
+            "SELECT id FROM call_log WHERE place_key = ? ORDER BY id DESC LIMIT 1",
+            (place_key,),
+        ).fetchone()
+        if latest:
+            conn.execute(
+                """UPDATE call_log
+                   SET disposition = ?, notes = ?, callback_at = ?,
+                       ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END
+                   WHERE id = ?""",
+                (clean_disp, clean_notes, clean_callback, now, int(latest[0])),
+            )
+
+    dnc_flag = 1 if clean_disp == "do_not_call" else 0
+    conn.execute(
+        """UPDATE leads
+           SET last_called_at = COALESCE(last_called_at, ?),
+               last_call_disposition = ?,
+               call_notes = CASE WHEN ? != '' THEN ? ELSE call_notes END,
+               callback_at = ?,
+               do_not_call = CASE WHEN ? = 1 THEN 1 ELSE COALESCE(do_not_call, 0) END
+           WHERE place_key = ?""",
+        (now, clean_disp, clean_notes, clean_notes,
+         clean_callback if clean_disp == "callback" else "",
+         dnc_flag, place_key),
+    )
+
+    phone = pick_lead_phone(lead_dict)
+    if clean_disp in ("do_not_call", "wrong_number") and phone:
+        add_call_suppression(conn, phone, clean_disp, now, place_key=place_key)
+    if clean_disp in ("do_not_call", "not_interested"):
+        stop_sequence(conn, place_key, f"call_{clean_disp}", now)
+    if clean_disp == "do_not_call" and lead_dict.get("email"):
+        add_suppression(conn, lead_dict["email"], "call_do_not_call", now)
+
+    conn.commit()
+    return {
+        "place_key": place_key,
+        "disposition": clean_disp,
+        "notes": clean_notes,
+        "callback_at": clean_callback if clean_disp == "callback" else "",
+        "suppressed": clean_disp in ("do_not_call", "wrong_number"),
+    }
+
+
+def _extract_talking_points(row: dict) -> list[str]:
+    points: list[str] = []
+    fit = str(row.get("fit_reason") or "").strip()
+    if fit:
+        points.append(fit)
+    raw_research = row.get("business_research_json") or ""
+    if raw_research:
+        try:
+            research = json.loads(raw_research)
+            for item in research.get("facts") or []:
+                if isinstance(item, dict):
+                    claim = str(item.get("claim") or "").strip()
+                    if claim and claim not in points:
+                        points.append(claim)
+        except (TypeError, ValueError):
+            pass
+    raw_emails = row.get("llm_emails") or ""
+    if raw_emails and len(points) < 3:
+        try:
+            draft = json.loads(raw_emails)
+            for item in (draft.get("business_research") or {}).get("facts") or []:
+                if isinstance(item, dict):
+                    claim = str(item.get("claim") or "").strip()
+                    if claim and claim not in points:
+                        points.append(claim)
+        except (TypeError, ValueError):
+            pass
+    return points[:4]
+
+
+def get_lead_for_dialer(conn, place_key: str) -> dict | None:
+    cur = conn.execute(
+        """SELECT place_key, name, category, address, phone, website_phones,
+                  website, email, email_status, fit_reason, discovery_source,
+                  business_research_json, llm_emails,
+                  last_called_at, last_call_disposition,
+                  COALESCE(call_count, 0) AS call_count,
+                  call_notes, callback_at, COALESCE(do_not_call, 0) AS do_not_call
+           FROM leads
+           WHERE place_key = ?""",
+        (place_key,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    cols = [d[0] for d in cur.description]
+    item = dict(zip(cols, row))
+    item["dial_phone"] = pick_lead_phone(item)
+    item["talking_points"] = _extract_talking_points(item)
+    item["call_suppressed"] = bool(item["do_not_call"]) or is_call_suppressed(conn, item["dial_phone"])
+    item.pop("business_research_json", None)
+    item.pop("llm_emails", None)
+    return item
+
+
+def dialer_queue(conn, *, now: str, limit: int = 60,
+                 include_called: bool = False) -> list[dict]:
+    """Return callable prospects ordered: due callbacks first, then uncalled
+    leads with research/websites, then retryable no-answer/voicemail leads."""
+    cur = conn.execute(
+        """SELECT place_key, name, category, address, phone, website_phones,
+                  website, email, email_status, fit_reason, discovery_source,
+                  business_research_json, llm_emails,
+                  last_called_at, last_call_disposition,
+                  COALESCE(call_count, 0) AS call_count,
+                  call_notes, callback_at, COALESCE(do_not_call, 0) AS do_not_call
+           FROM leads
+           WHERE COALESCE(do_not_call, 0) = 0
+             AND (COALESCE(phone, '') != '' OR COALESCE(website_phones, '') != '')
+           ORDER BY name"""
+    )
+    cols = [d[0] for d in cur.description]
+    suppressed = {
+        r[0] for r in conn.execute("SELECT phone_norm FROM call_suppressions").fetchall()
+    }
+    closed_disps = {"do_not_call", "not_interested", "wrong_number", "booked"}
+    out: list[tuple[tuple, dict]] = []
+    for raw in cur.fetchall():
+        item = dict(zip(cols, raw))
+        phone = pick_lead_phone(item)
+        norm = _norm_phone(phone)
+        if not norm or norm in suppressed:
+            continue
+        disp = str(item.get("last_call_disposition") or "").strip().lower()
+        if disp in closed_disps and not include_called:
+            continue
+        if disp == "interested" and not include_called:
+            continue
+        callback_at = str(item.get("callback_at") or "").strip()
+        is_due_callback = bool(disp == "callback" and (not callback_at or callback_at <= now))
+        is_future_callback = bool(disp == "callback" and callback_at and callback_at > now)
+        if is_future_callback and not include_called:
+            continue
+        called_already = int(item.get("call_count") or 0) > 0
+        if called_already and not is_due_callback and not include_called:
+            # Allow retryable no_answer / busy / voicemail back in if not called today
+            last_day = str(item.get("last_called_at") or "")[:10]
+            if disp not in ("no_answer", "busy", "voicemail", "") or last_day == now[:10]:
+                continue
+
+        points = _extract_talking_points(item)
+        item["dial_phone"] = phone
+        item["talking_points"] = points
+        item["is_due_callback"] = is_due_callback
+        item.pop("business_research_json", None)
+        item.pop("llm_emails", None)
+
+        # Sort priority: 0 = due callback, 1 = never called + has talking points,
+        # 2 = never called, 3 = retryable follow-up
+        if is_due_callback:
+            bucket = 0
+        elif not called_already and points:
+            bucket = 1
+        elif not called_already:
+            bucket = 2
+        else:
+            bucket = 3
+        sort_key = (bucket, callback_at or "9999", int(item["call_count"]), str(item.get("name") or "").lower())
+        out.append((sort_key, item))
+
+    out.sort(key=lambda pair: pair[0])
+    return [item for _, item in out[:max(1, int(limit))]]
+
+
+def recent_calls(conn, *, limit: int = 30) -> list[dict]:
+    cur = conn.execute(
+        """SELECT id, place_key, business_name, to_number, from_number,
+                  agent_number, mode, call_sid, status, disposition,
+                  notes, duration_s, callback_at, started_at, ended_at, error
+           FROM call_log
+           ORDER BY id DESC
+           LIMIT ?""",
+        (max(1, int(limit)),),
+    )
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def dialer_summary(conn, *, day: str, daily_cap: int = 40) -> dict:
+    queue = dialer_queue(conn, now=f"{day}T23:59:59", limit=1000)
+    today_count = calls_today(conn, day)
+    interested = conn.execute(
+        "SELECT COUNT(*) FROM leads WHERE last_call_disposition IN ('interested', 'booked')"
+    ).fetchone()[0]
+    callbacks = sum(1 for row in queue if row.get("is_due_callback"))
+    suppressed = conn.execute("SELECT COUNT(*) FROM call_suppressions").fetchone()[0]
+    total_calls = conn.execute(
+        "SELECT COUNT(*) FROM call_log WHERE place_key != '__test_call__'"
+    ).fetchone()[0]
+    return {
+        "callable_waiting": len(queue),
+        "calls_today": int(today_count),
+        "daily_cap": int(daily_cap),
+        "remaining_today": max(0, int(daily_cap) - int(today_count)),
+        "interested_or_booked": int(interested or 0),
+        "callbacks_due": int(callbacks),
+        "suppressed_numbers": int(suppressed or 0),
+        "total_calls_logged": int(total_calls or 0),
+    }
