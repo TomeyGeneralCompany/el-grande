@@ -1,7 +1,10 @@
 """Stage-gating, checkpoint, and schema checks for the local Qwen controller."""
 import io
 import json
+import os
+import threading
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -92,6 +95,43 @@ class ControllerTests(unittest.TestCase):
                 "SELECT event FROM qwen_controller_events WHERE task_id=? AND stage='READ'",
                 (request.task_id,)).fetchall()
         self.assertEqual([row["event"] for row in events], ["controller_accepted"])
+
+    def test_reclaims_orphaned_lease_from_a_previous_controller_instance(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        request = controller.TaskRequest(
+            task_id="test:orphaned-lease", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        instance = controller.QwenController()
+        instance.create(request)
+        with controller._connect() as con:
+            con.execute(
+                "UPDATE qwen_controller_tasks SET lease_owner=?,lease_until=? WHERE task_id=?",
+                ("old-controller-worker", time.time() + 600, request.task_id))
+
+        with patch.object(controller, "_infer", return_value={"value": "ok", "evidence": []}):
+            result = instance.run(request)
+
+        self.assertEqual(result["stage"], "COMPLETE")
+        self.assertEqual(result["result"]["answer"], "ok")
+
+    def test_live_controller_thread_keeps_its_task_lease(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        request = controller.TaskRequest(
+            task_id="test:live-lease", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        instance = controller.QwenController()
+        instance.create(request)
+        owner = (f"{os.getpid()}:{threading.get_ident()}:"
+                 f"{controller._PROCESS_INSTANCE_ID}:active")
+        with controller._connect() as con:
+            con.execute(
+                "UPDATE qwen_controller_tasks SET lease_owner=?,lease_until=? WHERE task_id=?",
+                (owner, time.time() + 600, request.task_id))
+
+        with self.assertRaisesRegex(controller.ControllerError, "already being advanced"):
+            instance._claim(request.task_id)
 
     def test_paragraph_review_ignores_legacy_word_count_bounds(self):
         value = "Clear, concise benefit."
