@@ -29,6 +29,7 @@ def _nav_bar(active: str) -> str:
     links = [
         ("dashboard", "http://127.0.0.1:8765/", "← Dashboard"),
         ("prospects", "/prospects", "Prospects"),
+        ("dialer", "/dialer", "Power Dialer"),
         ("drafts", "/email-drafts", "Email Drafts"),
         ("outreach", "/outreach", "Campaigns"),
         ("terminal", "/terminal", "Run Log"),
@@ -303,7 +304,8 @@ def _row(contact):
     esc = lambda value: html.escape(str(value or ""), quote=True)
     email = (f'<a href="mailto:{esc(contact["email"])}">{esc(contact["email"])}</a>'
              if contact["email"] else "—")
-    phone = (f'<a href="tel:{esc(contact["phone"])}">{esc(contact["phone"])}</a>'
+    phone = (f'<a href="tel:{esc(contact["phone"])}">{esc(contact["phone"])}</a> '
+             f'<a href="/dialer?lead={esc(contact["place_key"])}" style="font-size:12px">[Dial]</a>'
              if contact["phone"] else "—")
     source_url = contact.get("discovery_url") or ""
     source = (f'<a href="{esc(source_url)}" target="_blank" rel="noreferrer">'

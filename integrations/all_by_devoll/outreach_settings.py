@@ -6,7 +6,7 @@ def _field(settings, key, label, kind="text", hint="", secret=False):
     defaults = {"SMTP_HOST": "smtp.gmail.com", "SMTP_PORT": "587",
                 "IMAP_HOST": "imap.gmail.com", "IMAP_PORT": "993",
                 "OUTREACH_DAILY_SEND_CAP": "20", "OUTREACH_AUTODRAFT_BATCH": "3",
-                "OUTREACH_DISCOVERY_INTERVAL_HOURS": "24"}
+                "OUTREACH_DISCOVERY_INTERVAL_HOURS": "24", "OUTREACH_DIALER_DAILY_CAP": "40"}
     value = settings.get(key, defaults.get(key, ""))
     shown = "" if secret else html.escape(str(value), quote=True)
     placeholder = "Saved — leave blank to keep" if secret and value else ""
@@ -39,6 +39,18 @@ def section(settings):
     disc_on = settings.get("OUTREACH_DISCOVERY_ENABLED", "1") != "0"
     disc_options = ('<option value="1"' + (" selected" if disc_on else "") + '>Enabled (daily or when list runs out)</option>'
                     '<option value="0"' + ("" if disc_on else " selected") + '>Disabled (use imported lists only)</option>')
+    dialer_mode = settings.get("OUTREACH_DIALER_MODE", "prospect_first")
+    dialer_mode_options = (
+        '<option value="prospect_first"' + (" selected" if dialer_mode != "agent_first" else "") +
+        '>Dial prospect first, ring my phone on pickup</option>'
+        '<option value="agent_first"' + (" selected" if dialer_mode == "agent_first" else "") +
+        '>Ring my phone first, then dial prospect (zero delay)</option>'
+    )
+    whisper_on = settings.get("OUTREACH_DIALER_WHISPER", "1") != "0"
+    whisper_options = (
+        '<option value="1"' + (" selected" if whisper_on else "") + '>Enabled (announce business name in agent-first mode)</option>'
+        '<option value="0"' + ("" if whisper_on else " selected") + '>Disabled</option>'
+    )
     identity_state = (" · sender identity ready" if identity
                       else " · finish the sender identity before sending")
 
@@ -113,11 +125,30 @@ def section(settings):
         _field(settings, "OUTREACH_AUTODRAFT_BATCH", "Prospects auto-drafted per 15-min pass (1–50)", "number",
                "Keeps local Qwen responsive while continuously feeding the send queue.") +
         '</div>'
+        '<h3>Power Dialer &amp; Live Phone Bridge (Twilio — optional)</h3>' +
+        '<p class="hint">Connect a Twilio business phone number so El Grande can dial prospects from your list and bridge live calls straight to your cell or desk phone. Runs locally with no public server or webhooks required.</p>' +
+        '<div class="fields">' +
+        _field(settings, "TWILIO_ACCOUNT_SID", "Twilio Account SID", "text",
+               "Starts with AC (from your Twilio Console dashboard).") +
+        _field(settings, "TWILIO_AUTH_TOKEN", "Twilio Auth Token", "password",
+               "Stored locally with 0600 permissions and never included in backups.", True) +
+        '</div><div class="fields">' +
+        _field(settings, "TWILIO_FROM_NUMBER", "Twilio business phone number", "tel",
+               "Caller ID prospects see (e.g. +12315550100).") +
+        _field(settings, "OUTREACH_DIALER_AGENT_PHONE", "Your phone number (live bridge)", "tel",
+               "Your cell or office line that rings to bridge the live conversation.") +
+        '</div><div class="fields">' +
+        '<label>Bridge call order<select name="OUTREACH_DIALER_MODE">' + dialer_mode_options + '</select></label>' +
+        _field(settings, "OUTREACH_DIALER_DAILY_CAP", "Daily call limit (1–500)", "number",
+               "Safety cap on outbound bridged calls per day (default 40).") +
+        '</div>' +
+        '<label>Call whisper announcement<select name="OUTREACH_DIALER_WHISPER">' + whisper_options + '</select></label>' +
         '<label>Automatic campaign sending<select name="OUTREACH_AUTOSEND_ENABLED">' +
         options +
         '</select></label><button type="submit">Save email and outreach settings</button></form>'
         '<p><a href="/setup">Open guided first-run setup &amp; model template wizard</a></p>'
         '<p><a href="http://127.0.0.1:5050/prospects">Open prospects</a></p>'
+        '<p><a href="http://127.0.0.1:5050/dialer">Open Power Dialer &amp; Live Bridge</a></p>'
         '<p><a href="http://127.0.0.1:5050/email-drafts">View Qwen controller gate results</a></p>'
         '<p><a href="http://127.0.0.1:5050/outreach/sender">Review email sends and test delivery</a></p>'
         '</details>'

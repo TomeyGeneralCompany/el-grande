@@ -444,3 +444,33 @@ DISCOVERY = {
         if part.strip()
     ],
 }
+
+# ---------------------------------------------- power dialer / live bridge ----
+# Click-to-bridge outbound calling over Twilio REST API (inline TwiML — no
+# public webhook server or port forwarding required on your laptop).
+# Credentials are optional; email outreach keeps working normally without them.
+DIALER = {
+    "provider": "twilio",
+    "twilio_account_sid": os.environ.get("TWILIO_ACCOUNT_SID", "").strip(),
+    "twilio_auth_token": os.environ.get("TWILIO_AUTH_TOKEN", "").strip(),
+    "from_number": os.environ.get("TWILIO_FROM_NUMBER", "").strip(),
+    "agent_phone": (
+        os.environ.get("OUTREACH_DIALER_AGENT_PHONE", "").strip()
+        or os.environ.get("OUTREACH_PHONE", "").strip()
+    ),
+    # "prospect_first": dials prospect from your business number and rings your
+    #                   phone the moment they pick up.
+    # "agent_first":    rings your phone first, whispers business name, then
+    #                   dials the prospect with zero pickup delay.
+    "mode": (
+        os.environ.get("OUTREACH_DIALER_MODE", "prospect_first").strip()
+        if os.environ.get("OUTREACH_DIALER_MODE", "prospect_first").strip()
+        in ("prospect_first", "agent_first")
+        else "prospect_first"
+    ),
+    "daily_call_cap": _env_int("OUTREACH_DIALER_DAILY_CAP", 40, minimum=1, maximum=500),
+    "whisper": os.environ.get("OUTREACH_DIALER_WHISPER", "1").strip() != "0",
+    "call_window_start_hour": _env_int("OUTREACH_DIALER_START_HOUR", 8, minimum=0, maximum=23),
+    "call_window_end_hour": _env_int("OUTREACH_DIALER_END_HOUR", 20, minimum=1, maximum=24),
+    "dial_timeout_s": _env_int("OUTREACH_DIALER_TIMEOUT_S", 25, minimum=10, maximum=60),
+}

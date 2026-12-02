@@ -29,11 +29,13 @@ from config import (IDENTITY_IS_PLACEHOLDER, SEQUENCE,  # noqa: E402
 from sequencer import mailer                  # noqa: E402
 from storage import campaigns, store          # noqa: E402
 from webui.outreach_api import bp as outreach_api_bp  # noqa: E402
+from webui.dialer import bp as dialer_bp              # noqa: E402
 from webui.prospects import bp as prospects_bp        # noqa: E402
 
 app = Flask(__name__)
 app.register_blueprint(outreach_api_bp)
 app.register_blueprint(prospects_bp)
+app.register_blueprint(dialer_bp)
 
 _state = {"proc": None, "events": [], "done": True, "kind": None,
           "label": None, "lock": threading.Lock()}
