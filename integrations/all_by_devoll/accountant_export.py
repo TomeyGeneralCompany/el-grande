@@ -426,6 +426,77 @@ def ledger_csv(data):
     return buf.getvalue()
 
 
+
+
+def _iif_clean(value):
+    txt = str(value or "").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    if txt and txt[0] in ("=", "+", "-", "@"):
+        txt = "'" + txt
+    return txt[:120]
+
+
+def _qb_date(iso_date):
+    try:
+        d = datetime.strptime(str(iso_date or "")[:10], "%Y-%m-%d")
+        return d.strftime("%m/%d/%Y")
+    except ValueError:
+        return str(iso_date or "")[:10]
+
+
+def quickbooks_csv(data):
+    """QuickBooks Online 4-column bank/transaction import CSV (Date, Description, Credit, Debit)."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Date", "Description", "Credit", "Debit"])
+    for p in data["payments"]:
+        desc = f"Payment {p['invoice']} - {p['customer'] or 'Customer'} ({p['method']})"
+        if p.get("reference"):
+            desc += f" Ref:{p['reference']}"
+        w.writerow([_qb_date(p["date"]), csv_safe(desc), f"{p['applied']:.2f}", ""])
+    for e in data["ledger_entries"]:
+        if e["direction"] == "out":
+            desc = f"Expense ({e['category']}): {e['memo'] or e['account']}"
+            w.writerow([_qb_date(e["date"]), csv_safe(desc), "", f"{e['amount']:.2f}"])
+        elif e["category"] not in ("customer_payment", "pos_sale"):
+            desc = f"Deposit ({e['category']}): {e['memo'] or e['account']}"
+            w.writerow([_qb_date(e["date"]), csv_safe(desc), f"{e['amount']:.2f}", ""])
+    return buf.getvalue()
+
+
+def quickbooks_iif(data):
+    """QuickBooks Desktop standard IIF double-entry journal export (!TRNS / !SPL / !ENDTRNS)."""
+    lines = [
+        "!TRNS\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO",
+        "!SPL\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO",
+        "!ENDTRNS",
+    ]
+    for p in data["payments"]:
+        dt = _qb_date(p["date"])
+        amt = f"{p['applied']:.2f}"
+        neg = f"-{p['applied']:.2f}"
+        acct = "Undeposited Funds" if p["method"] == "cash" else "Checking"
+        name = _iif_clean(p["customer"] or "Customer")
+        doc = _iif_clean(p["invoice"])
+        memo = _iif_clean(f"{p['method']} payment {p.get('reference') or ''}".strip())
+        lines.append(f"TRNS\tDEPOSIT\t{dt}\t{acct}\t{name}\t{amt}\t{doc}\t{memo}")
+        lines.append(f"SPL\tDEPOSIT\t{dt}\tService Income\t{name}\t{neg}\t{doc}\t{memo}")
+        lines.append("ENDTRNS")
+    for e in data["ledger_entries"]:
+        if e["direction"] != "out":
+            continue
+        dt = _qb_date(e["date"])
+        amt = f"{e['amount']:.2f}"
+        neg = f"-{e['amount']:.2f}"
+        bank_acct = _iif_clean(e["account"] or "Checking")
+        exp_acct = _iif_clean(e["category"].replace("_", " ").title() or "Shop Expense")
+        memo = _iif_clean(e["memo"] or exp_acct)
+        doc = _iif_clean(e["reference"] or "")
+        lines.append(f"TRNS\tCHECK\t{dt}\t{bank_acct}\t\t{neg}\t{doc}\t{memo}")
+        lines.append(f"SPL\tCHECK\t{dt}\t{exp_acct}\t\t{amt}\t{doc}\t{memo}")
+        lines.append("ENDTRNS")
+    return "\r\n".join(lines) + "\r\n"
+
+
 def build_tax_pack_zip(con, year, settings=None):
     """Build a single-click ZIP package ready to hand to an accountant."""
     data = build_summary(con, year, settings=settings)
@@ -436,6 +507,8 @@ def build_tax_pack_zip(con, year, settings=None):
         zf.writestr(f"jobs-and-revenue-{y}.csv", jobs_csv(data).encode("utf-8"))
         zf.writestr(f"customer-payments-{y}.csv", payments_csv(data).encode("utf-8"))
         zf.writestr(f"bank-and-expenses-{y}.csv", ledger_csv(data).encode("utf-8"))
+        zf.writestr(f"quickbooks-online-{y}.csv", quickbooks_csv(data).encode("utf-8"))
+        zf.writestr(f"quickbooks-desktop-{y}.iif", quickbooks_iif(data).encode("utf-8"))
     return buf.getvalue()
 
 
@@ -492,6 +565,8 @@ def render_page(con, year=None, settings=None):
         '<div class="footactions" style="margin-bottom:16px">'
         f'<a class="action" href="/reports/accountant.zip?year={selected}">Download Accountant Tax Pack (.zip)</a>'
         f'<a class="action secondary" href="/reports/year-end.csv?year={selected}">Download {selected} Jobs &amp; Revenue (.csv)</a>'
+        f'<a class="action secondary" href="/reports/quickbooks.csv?year={selected}">QuickBooks Online (.csv)</a>'
+        f'<a class="action secondary" href="/reports/quickbooks.iif?year={selected}">QuickBooks Desktop (.iif)</a>'
         '<a class="action secondary" href="/payments.csv">All Payments (.csv)</a>'
         '</div>'
         '<div class="cards">'

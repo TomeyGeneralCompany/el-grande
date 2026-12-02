@@ -79,7 +79,7 @@ def _contact_footer(info):
     return "\n".join(lines)
 
 
-def compose_quote(ticket, settlement, settings=None):
+def compose_quote(ticket, settlement, settings=None, approval_url=None):
     """Build a clear, polite customer quote email from ticket numbers."""
     info = _sender_info(settings)
     num = f"ABD-{int(ticket['id']):06d}"
@@ -110,7 +110,8 @@ def compose_quote(ticket, settlement, settings=None):
         lines.extend(["", "Notes:", str(ticket["notes"]).strip()])
     lines.extend([
         "",
-        "Reply to this email or give us a call if you would like to approve this estimate and get on the schedule.",
+        *(["  Review & approve this estimate online: " + str(approval_url), ""] if approval_url else []),
+        "Reply to this email, use the approval link above, or give us a call if you would like to approve this estimate and get on the schedule.",
         "",
         _contact_footer(info),
     ])
@@ -350,3 +351,18 @@ def send_customer_sms(to_phone, body, settings=None, http_fn=None):
     if status < 200 or status >= 300:
         raise ValueError(f"Twilio SMS request failed with status {status}")
     return str((payload or {}).get("sid") or "sent")
+
+
+def compose_quote_sms(ticket, settlement, settings=None, approval_url=None):
+    """Build a concise quote text message with estimated total and optional approval link."""
+    info = _sender_info(settings)
+    num = f"ABD-{int(ticket['id']):06d}"
+    customer = str(ticket["customer"] or "Customer").strip()
+    parts = [
+        f"{info['business']} — Estimate {num} for {customer}: {_money(settlement['total'])}."
+    ]
+    if approval_url:
+        parts.append(f"Approve & sign online: {approval_url}")
+    if info["phone"]:
+        parts.append(f"Questions? Call {info['phone']}.")
+    return " ".join(parts)

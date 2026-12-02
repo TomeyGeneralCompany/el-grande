@@ -40,7 +40,9 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "PAYMENT_GATEWAY_DEFAULT","PAYMENT_RETURN_URL",
           "STRIPE_SECRET_KEY","SQUARE_ACCESS_TOKEN","SQUARE_LOCATION_ID","SQUARE_ENV",
           "PAYPAL_CLIENT_ID","PAYPAL_CLIENT_SECRET","PAYPAL_ENV",
-          "EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED")
+          "EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED",
+          "EL_GRANDE_AUTO_APPT_REMINDERS","EL_GRANDE_AUTO_OVERDUE_REMINDERS",
+          "EL_GRANDE_AUTO_RECURRING_ENABLED","EL_GRANDE_PUBLIC_BASE_URL")
 TEMPLATE_TEXT_KEYS=frozenset({
     "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
     "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
@@ -204,10 +206,16 @@ def save(payload):
         elif key=="PAYMENT_GATEWAY_DEFAULT":
             if v and v not in ("stripe","square","paypal"):
                 raise ValueError("Choose Stripe, Square, or PayPal as the default payment gateway")
+        elif key=="EL_GRANDE_PUBLIC_BASE_URL":
+            if value:
+                u=urlsplit(value)
+                if u.scheme not in ("http","https") or not u.netloc:
+                    raise ValueError("Enter a valid public base URL starting with https:// or http://.")
+                value=f"{u.scheme}://{u.netloc}"
         elif key in ("SQUARE_ENV","PAYPAL_ENV"):
             if v and v not in ("production","sandbox"):
                 raise ValueError("Environment must be production or sandbox")
-        elif key in ("EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED"):
+        elif key in ("EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED","EL_GRANDE_AUTO_APPT_REMINDERS","EL_GRANDE_AUTO_OVERDUE_REMINDERS","EL_GRANDE_AUTO_RECURRING_ENABLED"):
             if v and v not in ("0","1"):
                 raise ValueError("Automation toggle must be enabled or disabled")
         elif key=="PAYMENT_RETURN_URL":
@@ -364,6 +372,7 @@ def page(settings,status):
         "pos-failed":"Could not save Point of Sale settings. Check tax rate (0-25%) and printer mode.",
         "gateways-saved":"Online payment gateway settings saved.",
         "gateways-failed":"Could not save payment gateway settings. Check return URL (must be https://) and fields.",
+        "reminders-ran":("Checked and sent due appointment/overdue reminders.","ok"),
         "automation-saved":"Auto-invoicing and low-stock auto-ordering settings saved.",
         "automation-failed":"Could not save automation settings.",
         "trade-failed":"Could not save trade or split settings. Check that split percentage is between 0 and 100.",
@@ -542,20 +551,37 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
     )
     auto_inv_on=settings.get("EL_GRANDE_AUTO_INVOICE_ENABLED","0")=="1"
     auto_ord_on=settings.get("EL_GRANDE_AUTO_ORDER_ENABLED","0")=="1"
+    auto_appt_on=settings.get("EL_GRANDE_AUTO_APPT_REMINDERS","0")=="1"
+    auto_over_on=settings.get("EL_GRANDE_AUTO_OVERDUE_REMINDERS","0")=="1"
+    auto_rec_on=settings.get("EL_GRANDE_AUTO_RECURRING_ENABLED","0")=="1"
     automation_html=(
-        '<section id="automation-settings"><h2>Automatic Invoicing &amp; Stock Reordering</h2>'
-        '<p class="muted">Let El Grande automatically email PDF invoices when jobs finish and automatically create vendor purchase orders when inventory drops below minimum stock levels.</p>'
+        '<section id="automation-settings"><h2>Automatic Invoicing, Reminders &amp; Reordering</h2>'
+        '<p class="muted">Put invoicing, 24-hour appointment reminders, 7/14/30-day overdue payment nudges, recurring maintenance plans, and low-stock vendor POs on autopilot.</p>'
         '<form method="post" action="/settings/save-automation">'
         '<label>Auto-send invoice when a job is finished (emails PDF, or texts SMS if no email)<select name="EL_GRANDE_AUTO_INVOICE_ENABLED">'
-        '<option value="0"'+("" if auto_inv_on else " selected")+'>Manual (email on button click or per-job checkbox)</option>'
-        '<option value="1"'+(" selected" if auto_inv_on else "")+'>Automatic (email PDF invoice immediately when customer email is on the ticket)</option>'
+        '<option value="0"'+("" if auto_inv_on else " selected")+'>Manual (send on button click or per-job checkbox)</option>'
+        '<option value="1"'+(" selected" if auto_inv_on else "")+'>Automatic (email PDF invoice, or text via Twilio SMS if no email)</option>'
+        '</select></label>'
+        '<label>24-hour upcoming appointment reminders (Email / SMS fallback)<select name="EL_GRANDE_AUTO_APPT_REMINDERS">'
+        '<option value="0"'+("" if auto_appt_on else " selected")+'>Disabled</option>'
+        '<option value="1"'+(" selected" if auto_appt_on else "")+'>Enabled (automatically remind customers the day before)</option>'
+        '</select></label>'
+        '<label>Overdue unpaid invoice reminders at 7, 14, and 30 days (Email / SMS fallback)<select name="EL_GRANDE_AUTO_OVERDUE_REMINDERS">'
+        '<option value="0"'+("" if auto_over_on else " selected")+'>Disabled</option>'
+        '<option value="1"'+(" selected" if auto_over_on else "")+'>Enabled (polite reminders with live pay link)</option>'
+        '</select></label>'
+        '<label>Auto-generate due Recurring Service Plan jobs daily<select name="EL_GRANDE_AUTO_RECURRING_ENABLED">'
+        '<option value="0"'+("" if auto_rec_on else " selected")+'>Manual run</option>'
+        '<option value="1"'+(" selected" if auto_rec_on else "")+'>Enabled (automatically create scheduled tickets when due)</option>'
         '</select></label>'
         '<label>Auto-order low stock when POS sales or adjustments drop inventory<select name="EL_GRANDE_AUTO_ORDER_ENABLED">'
         '<option value="0"'+("" if auto_ord_on else " selected")+'>Manual / Alerts only</option>'
         '<option value="1"'+(" selected" if auto_ord_on else "")+'>Automatic (create vendor Purchase Orders &amp; optionally email vendors)</option>'
         '</select></label>'
+        '<label>Public shop URL for customer quote approval links (optional)<input name="EL_GRANDE_PUBLIC_BASE_URL" type="url" placeholder="https://shop.yourdomain.com" value="'+escape(settings.get("EL_GRANDE_PUBLIC_BASE_URL",""))+'"></label>'
         '<button type="submit">Save automation settings</button></form>'
-        '<p style="margin-top:10px"><a href="/inventory/reorder">Manage item reorder levels &amp; vendor order emails</a></p>'
+        '<form method="post" action="/automation/reminders/run" style="margin-top:10px"><button type="submit" class="action secondary">Run due appointment &amp; overdue reminders now</button></form>'
+        '<p style="margin-top:10px"><a href="/inventory/reorder">Manage item reorder levels</a> &middot; <a href="/recurring">Manage recurring service plans</a> &middot; <a href="/staff">Manage staff roles &amp; audit log</a></p>'
         '</section>'
     )
     page_html=page_html.replace("</main>",trade_and_backup_html+gateways_html+automation_html+pos_settings_html+outreach_settings.section(settings)+"</main>")

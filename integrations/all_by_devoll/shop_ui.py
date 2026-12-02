@@ -148,11 +148,37 @@ def ticket_page(ticket, con, amounts, estimate_running=False, notice=""):
                   '<label>Job status<select name="status">'+option+'</select></label>'
                   '<label>Shop notes<textarea name="notes">'+esc(ticket["notes"])+'</textarea></label>'+
                   button("Save estimate")+'</form>')
+        import quote_approvals as _qa
+        _qa_row = _qa.latest_for_ticket(con, n)
+        _qa_box = ""
+        if _qa_row:
+            _qa_st = _qa_row["status"]
+            _qa_link = _qa.approval_url(_qa_row["token"])
+            if _qa_st == "approved":
+                _qa_box = (
+                    '<p class="pill done">Quote approved &amp; signed by '
+                    + esc(_qa_row["signed_name"]) + ' on ' + esc(_qa_row["decided_at"]) + '</p>'
+                )
+            elif _qa_st == "declined":
+                _qa_box = '<p class="small muted">Quote declined on ' + esc(_qa_row["decided_at"]) + ' (' + esc(_qa_row["customer_notes"] or "no note") + ')</p>'
+            elif _qa_st == "pending":
+                _qa_box = (
+                    '<p class="small">One-click approval link: '
+                    '<a href="' + esc(_qa_link) + '" target="_blank" rel="noopener noreferrer">' + esc(_qa_link) + '</a></p>'
+                )
+        _cust_phone_q = str(ticket["phone"] or "").strip()
         quote_meta=('<p class="small muted">Quote last emailed: '+esc(quote_sent)+'</p>' if quote_sent else '')
-        quote_send_form=('<div class="minisection"><h3>Send quote to customer</h3>'
-                         '<form method="post" action="/ticket/'+str(n)+'/email-quote">'
-                         +field("customer_email","Send estimate to",cust_email,"email",required=True,placeholder="customer@example.com")
-                         +button("Email quote to customer","action secondary")+'</form>'+quote_meta+'</div>')
+        quote_send_form=('<div class="minisection"><h3>Send quote &amp; e-signature approval</h3>'
+                         + _qa_box
+                         + '<form method="post" action="/ticket/'+str(n)+'/approval-link" style="margin-bottom:8px">'
+                         + button("Generate Customer Approval Link","action secondary")+'</form>'
+                         + '<form method="post" action="/ticket/'+str(n)+'/email-quote">'
+                         + field("customer_email","Send estimate by email",cust_email,"email",required=True,placeholder="customer@example.com")
+                         + button("Email quote to customer","action secondary")+'</form>'
+                         + '<form method="post" action="/ticket/'+str(n)+'/text-quote" style="margin-top:8px">'
+                         + field("customer_phone","Text estimate &amp; approval link via SMS",_cust_phone_q,"tel",required=True,placeholder="(231) 555-0100")
+                         + button("Text quote to customer","action secondary")+'</form>'
+                         + quote_meta+'</div>')
         left=('<section class="worksection"><h3>Estimate & job notes</h3>'
               '<p class="muted">Review this estimate before quoting or emailing the customer.</p>'
               '<div class="price"><span>Current estimated job total</span><strong>$'+f'{a["total"]:,.2f}'+'</strong></div>'
@@ -362,6 +388,7 @@ def page_shell(content):
 <a href="/inventory">Inventory</a>
 <a href="/purchases">Purchase orders</a>
 <a href="/work-orders">Work orders</a>
+<a href="/recurring">↻ &nbsp;Recurring Plans</a>
 <a href="/#jobs">♙ &nbsp;Customers</a>
 <a href="/#jobs">▤ &nbsp;Invoices</a>
 <a href="/bank">$ &nbsp;Money &amp; Banks</a>
@@ -370,6 +397,7 @@ def page_shell(content):
 <a href="http://127.0.0.1:5050/dialer">☎ &nbsp;Power Dialer</a>
 <a href="/reports/accountant">▥ &nbsp;Reports &amp; Tax Export</a>
 <a href="/setup">✦ &nbsp;Setup Wizard</a>
+<a href="/staff">♙ &nbsp;Staff &amp; Roles</a>
 <a href="/settings">⚙ &nbsp;Settings</a>
 </div>
 <div class="sidebar-bottom"><strong>● System status</strong><div>El Grande v0.18.11</div>
