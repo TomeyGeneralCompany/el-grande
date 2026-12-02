@@ -13,6 +13,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None
 
+import auto_discover
 from config import IDENTITY_IS_PLACEHOLDER, OUTLEAD_HOME, SEQUENCE
 from core.logbook import get_logger, setup_logging
 from enrichment import llm_writer, verify
@@ -262,6 +263,7 @@ def main() -> int:
 
         conn = store.connect()
         try:
+            auto_discover.run_discovery_if_needed(conn)
             prepare_pending_leads(conn)
         finally:
             conn.close()

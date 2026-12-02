@@ -101,11 +101,17 @@ class AutomaticSenderTests(unittest.TestCase):
             },
             clear=False,
         )
+        self.disc_patch = patch.object(
+            automatic_sender.auto_discover, "run_discovery_if_needed",
+            return_value={"ran": False, "reason": "test_stub", "new": 0, "merged": 0, "with_website": 0, "runs": []},
+        )
         self.db_patch.start()
         self.home_patch.start()
         self.identity_patch.start()
+        self.disc_patch.start()
 
     def tearDown(self):
+        self.disc_patch.stop()
         self.identity_patch.stop()
         self.home_patch.stop()
         self.db_patch.stop()

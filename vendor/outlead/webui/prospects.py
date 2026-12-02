@@ -289,10 +289,13 @@ def import_prospects_csv_route():
 def prospects_page():
     with store.connect() as conn:
         rows = store.initial_contacts(conn)
+        summary = store.prospect_pipeline_summary(conn)
+        recent_runs = store.recent_discovery_runs(conn, limit=10)
     email_count = sum(bool(row["email"]) for row in rows)
     phone_count = sum(bool(row["phone"]) for row in rows)
     body = "".join(_row(row) for row in rows)
-    return Response(_page(body, len(rows), email_count, phone_count),
+    return Response(_page(body, len(rows), email_count, phone_count,
+                          summary=summary, recent_runs=recent_runs),
                     mimetype="text/html")
 
 
@@ -318,7 +321,41 @@ def _row(contact):
             location+"</td></tr>")
 
 
-def _page(rows, total, emails, phones):
+def _discovery_log_html(summary, recent_runs):
+    esc = lambda value: html.escape(str(value or ""), quote=True)
+    summary = summary or {}
+    recent_runs = recent_runs or []
+    last_at = summary.get("last_discovery_at") or "Not run yet"
+    last_src = summary.get("last_discovery_source") or "—"
+    rows_html = ""
+    for run in recent_runs:
+        rows_html += (
+            "<tr><td>" + esc(run.get("ended_at")) + "</td>"
+            "<td>" + esc(run.get("source")) + "</td>"
+            "<td>" + esc(run.get("query")) + "</td>"
+            "<td>" + str(int(run.get("new_count") or 0)) + " new / "
+            + str(int(run.get("merged_count") or 0)) + " dupes</td>"
+            "<td>" + str(int(run.get("with_website_count") or 0)) + "</td>"
+            "<td>" + esc(run.get("outcome")) + "</td></tr>"
+        )
+    table = (
+        '<table><thead><tr><th>Finished</th><th>Source</th><th>Search</th>'
+        '<th>Compiled</th><th>Websites</th><th>Outcome</th></tr></thead><tbody>'
+        + rows_html + '</tbody></table>'
+        if rows_html else '<p class="hint">No automatic discovery runs logged yet.</p>'
+    )
+    return (
+        '<section id="discovery-log"><strong>Compiled list &amp; discovery running log</strong>'
+        '<p class="hint">Autopilot compiles Manistee Chamber + Google listings once a day '
+        '(or whenever the waiting list runs out), logs company websites, deduplicates against '
+        'already-logged businesses, and then scans each website for public emails in small batches. '
+        'Last discovery scan: <strong>' + esc(last_at) + '</strong> (' + esc(last_src) + ').</p>'
+        '<details><summary style="cursor:pointer;color:#b9eee5">Recent discovery log ('
+        + str(len(recent_runs)) + ' runs)</summary>' + table + '</details></section>'
+    )
+
+
+def _page(rows, total, emails, phones, summary=None, recent_runs=None):
     return """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Prospects | El Grande</title><style>
@@ -345,8 +382,11 @@ textarea.csv-box{box-sizing:border-box;width:100%;min-height:90px;padding:10px;b
 </style>""" + _nav_bar("prospects") + """<header><h1>""" + html.escape(_prospects_heading()) + """</h1>
 <div>Imported CSV lists, saved contacts, and local discoveries · stored in local SQLite</div></header>
 <main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
+<div class="card"><strong>"""+str((summary or {}).get("with_website", 0))+"""</strong>websites logged</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
-<div class="card"><strong>"""+str(phones)+"""</strong>public phone numbers</div></div>
+<div class="card"><strong>"""+str((summary or {}).get("pending_scan", 0))+"""</strong>waiting to scan</div>
+<div class="card"><strong>"""+str((summary or {}).get("drafted", 0))+"""</strong>drafted / ready</div>
+<div class="card"><strong>"""+str(phones)+"""</strong>public phone numbers</div></div>""" + _discovery_log_html(summary, recent_runs) + """
 <section id="proposal-preview"><strong>Preview the real outreach sequence — nothing sends</strong>
 <p class="hint">Enter your own website or another business website. El Grande reads the public site, runs the same controller and local Qwen stages used for outreach, then displays all three finished emails, selected services, research evidence, and gate results. The preview does not send email, create a prospect, or add anything to a campaign queue. It does not use SMTP.</p>
 <div class="preview-grid">

@@ -21,6 +21,8 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_WEBSITE","OUTREACH_BOOKING_URL","OUTREACH_REPLY_NOTE",
           "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_AUTOSEND_ENABLED",
           "OUTREACH_DAILY_SEND_CAP","OUTREACH_AUTODRAFT_BATCH",
+          "OUTREACH_DISCOVERY_ENABLED","OUTREACH_DISCOVERY_INTERVAL_HOURS",
+          "OUTREACH_DISCOVERY_QUERIES","GOOGLE_PLACES_API_KEY",
           "EL_GRANDE_SETUP_COMPLETE","OUTREACH_SERVICES",
           "OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
           "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
@@ -36,6 +38,7 @@ TEMPLATE_TEXT_KEYS=frozenset({
     "OUTREACH_TEMPLATE_RESEARCH_INTRO","OUTREACH_TEMPLATE_INVITATION",
     "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS",
     "OUTREACH_MODEL_INSTRUCTIONS",
+    "OUTREACH_DISCOVERY_QUERIES",
     "EL_GRANDE_SUPPLIER_LINKS",
 })
 DEFAULT_OWNER="isaiztomey7@gmail.com"
@@ -185,6 +188,8 @@ def save(payload):
             v=v.replace(" ","") if v else old.get(key,"")
         elif key=="SMTP_APP_PASSWORD":
             v=v.replace(" ","") if v else old.get(key,"")
+        elif key=="GOOGLE_PLACES_API_KEY":
+            v=v if v else old.get(key,"")
         elif key=="ABD_BANK_LAST4":
             if v and not re.fullmatch(r"[0-9]{4}",v):
                 raise ValueError("Enter only the last four account digits")
@@ -201,6 +206,11 @@ def save(payload):
         elif key=="OUTREACH_AUTODRAFT_BATCH":
             if v and (not v.isdecimal() or not 1<=int(v)<=50):
                 raise ValueError("Auto-draft batch size must be between 1 and 50")
+        elif key=="OUTREACH_DISCOVERY_ENABLED" and v and v not in ("0","1"):
+            raise ValueError("Automatic business discovery must be enabled or disabled")
+        elif key=="OUTREACH_DISCOVERY_INTERVAL_HOURS":
+            if v and (not v.isdecimal() or not 1<=int(v)<=168):
+                raise ValueError("Discovery refresh interval must be between 1 and 168 hours")
         elif key=="EL_GRANDE_SETUP_COMPLETE" and v not in ("0","1"):
             raise ValueError("Setup completion flag must be 0 or 1")
         elif key=="EL_GRANDE_PARENT_SPLIT_PCT":
@@ -214,7 +224,7 @@ def save(payload):
             import trade_config
             v=trade_config.validate_payment_url(v)
         if key in TEMPLATE_TEXT_KEYS:
-            sep="; " if key=="EL_GRANDE_SUPPLIER_LINKS" else (" || " if key=="OUTREACH_TEMPLATE_INVITATION" else " ")
+            sep="; " if key in ("EL_GRANDE_SUPPLIER_LINKS","OUTREACH_DISCOVERY_QUERIES") else (" || " if key=="OUTREACH_TEMPLATE_INVITATION" else " ")
             v=re.sub(r"\s*[\r\n]+\s*",sep,v).strip()
             if any(c in v for c in ("'","\"","\\","%")):
                 raise ValueError("Template text cannot contain quotes, backslashes, or percent signs")

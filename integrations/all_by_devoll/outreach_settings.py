@@ -5,7 +5,8 @@ import html
 def _field(settings, key, label, kind="text", hint="", secret=False):
     defaults = {"SMTP_HOST": "smtp.gmail.com", "SMTP_PORT": "587",
                 "IMAP_HOST": "imap.gmail.com", "IMAP_PORT": "993",
-                "OUTREACH_DAILY_SEND_CAP": "20", "OUTREACH_AUTODRAFT_BATCH": "5"}
+                "OUTREACH_DAILY_SEND_CAP": "20", "OUTREACH_AUTODRAFT_BATCH": "5",
+                "OUTREACH_DISCOVERY_INTERVAL_HOURS": "24"}
     value = settings.get(key, defaults.get(key, ""))
     shown = "" if secret else html.escape(str(value), quote=True)
     placeholder = "Saved — leave blank to keep" if secret and value else ""
@@ -35,6 +36,9 @@ def section(settings):
     selected_off = "" if auto else " selected"
     options = ('<option value="0"' + selected_off + '>Paused</option>'
                '<option value="1"' + selected_on + '>Enabled</option>')
+    disc_on = settings.get("OUTREACH_DISCOVERY_ENABLED", "1") != "0"
+    disc_options = ('<option value="1"' + (" selected" if disc_on else "") + '>Enabled (daily or when list runs out)</option>'
+                    '<option value="0"' + ("" if disc_on else " selected") + '>Disabled (use imported lists only)</option>')
     identity_state = (" · sender identity ready" if identity
                       else " · finish the sender identity before sending")
 
@@ -92,6 +96,17 @@ def section(settings):
         'local Qwen through the controller gates to draft the 3-step sequence, checks your inbox for replies or opt-outs, '
         'and sends due emails within your daily limit. There is no per-email approval step. Any reply pauses that lead; '
         'an opt-out permanently suppresses the address. New installations stay paused until you enable it.</p>'
+        '<h3>Automatic business discovery (Chamber + Google)</h3>' +
+        '<div class="fields">' +
+        '<label>Auto-compile business &amp; website list<select name="OUTREACH_DISCOVERY_ENABLED">' +
+        disc_options + '</select></label>' +
+        _field(settings, "OUTREACH_DISCOVERY_INTERVAL_HOURS", "Refresh interval (hours, 1–168)", "number",
+               "Default 24h; also refreshes automatically if the waiting list runs out.") +
+        '</div>' +
+        _textarea(settings, "OUTREACH_DISCOVERY_QUERIES", "Google search queries (semicolon-separated, optional)",
+                  "Leave blank to rotate automatically through local trade/commercial searches in your service area.") +
+        _field(settings, "GOOGLE_PLACES_API_KEY", "Google Places API key (optional)", "password",
+               "Optional; if left blank, uses the built-in local Google Maps browser scraper when installed.", True) +
         '<div class="fields">' +
         _field(settings, "OUTREACH_DAILY_SEND_CAP", "Daily send limit (1–500)", "number",
                "Start around 10–20/day on a new inbox and ramp up gradually.") +
