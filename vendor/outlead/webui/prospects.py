@@ -164,12 +164,15 @@ def preview_proposal():
     except ValueError:
         pass
 
-    name = str(data.get("name") or parsed.hostname.removeprefix("www.")).strip()[:160]
+    requested_name = str(data.get("name") or "").strip()[:160]
     requested_recipient = str(data.get("recipient") or "").strip()[:254]
     try:
         harvested = harvest_site("qwen-proposal-preview", website)
         if not harvested.page_text:
             return jsonify({"error": "Could not read usable text from that website."}), 422
+        # A URL is an address, not a business name. Prefer the page-declared
+        # identity; use a neutral greeting if the site exposes no name.
+        name = (requested_name or str(getattr(harvested, "business_name", "") or "").strip())[:160]
         # The supplied URL is the prospect's website. Search it (including
         # contact pages) for the prospect's public email unless the user gave
         # an explicit preview-only recipient override.
