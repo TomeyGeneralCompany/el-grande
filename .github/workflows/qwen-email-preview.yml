@@ -144,7 +144,6 @@ jobs:
       PREVIEW_NAME: ${{ needs.prepare.outputs.business_name }}
       PREVIEW_CATEGORY: ${{ needs.prepare.outputs.business_category }}
       PREVIEW_RECIPIENT: ${{ needs.prepare.outputs.recipient }}
-      OUTLEAD_HOME: ${{ runner.temp }}/el-grande-preview-data
 
     steps:
       - name: Check out the PR version under test

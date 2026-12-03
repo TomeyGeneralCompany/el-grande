@@ -165,8 +165,17 @@ jobs:
           done
           python3 -c 'from controller_client import controller_health; print("Controller ready:", controller_health())'
 
-          python3 outreach/tools/preview_proposal.py             --website "$PREVIEW_WEBSITE"             --name "$PREVIEW_NAME"             --category "$PREVIEW_CATEGORY"
+          python3 outreach/tools/preview_proposal.py             --website "$PREVIEW_WEBSITE"             --name "$PREVIEW_NAME"             --category "$PREVIEW_CATEGORY" \
+            --output /tmp/el-grande-preview.html
 
+      - name: Upload First-Contact HTML preview artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: el-grande-first-contact-preview-${{ github.run_id }}
+          path: /tmp/el-grande-preview.html
+          if-no-files-found: error
+          retention-days: 14
       - name: Step 2 — Render post-customer desk emails (Quote, Invoice, Reminder — no send)
         env:
           PYTHONPATH: ${{ github.workspace }}/integrations/all_by_devoll

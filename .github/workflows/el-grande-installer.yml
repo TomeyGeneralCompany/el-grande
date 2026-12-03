@@ -43,5 +43,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: el-grande-zorin-deb
-          path: artifacts/el-grande_0.18.20_all.deb
+          path: artifacts/el-grande_*.deb
+          if-no-files-found: error
           retention-days: 14
