@@ -49,6 +49,7 @@ import pos_ui
 import payment_gateways
 import auto_reorder
 import staff_auth
+import owner_vault
 import auto_reminders
 import quote_approvals
 import recurring_plans
@@ -154,6 +155,7 @@ def init():
         auto_reminders.init(con)
         quote_approvals.init(con)
         recurring_plans.init(con)
+        owner_vault.init(con)
         existing_cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
         for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at", "invoice_sms_sent_at"):
             if col not in existing_cols:
@@ -500,6 +502,7 @@ def automation_poller():
                     auto_reminders.run_all_due(con, settings=cfg)
                 if recurring_plans.auto_recurring_enabled(cfg):
                     recurring_plans.run_due_plans(con)
+                job_reports.send_owner_digest_if_due(con, settings=cfg)
         except Exception as exc:
             log.warning("Automation reminder/recurring pass skipped: %s", exc)
         time.sleep(1800)
@@ -849,9 +852,12 @@ def parts_poller():
         time.sleep(max(300,int(os.getenv("ABD_PARTS_POLL_SECONDS","3600"))))
 
 def system_status():
+    vault_locked = owner_vault.get_locked_settings_from_default_db()
+    has_owner_dest = bool(vault_locked.get("ABD_OWNER_REPORT_TO") or vault_locked.get("EL_GRANDE_OWNER_REPORT_PHONE") or os.getenv("ABD_OWNER_REPORT_TO"))
+    has_owner_smtp = bool((vault_locked.get("EL_GRANDE_OWNER_SMTP_USER") and vault_locked.get("EL_GRANDE_OWNER_SMTP_PASSWORD")) or os.getenv("ABD_REPORT_SMTP_APP_PASSWORD") or os.getenv("ABD_IMAP_APP_PASSWORD"))
     return {"mailbox":bool(os.getenv("ABD_IMAP_USER") and os.getenv("ABD_IMAP_APP_PASSWORD")),
-            "report":bool(os.getenv("ABD_OWNER_REPORT_TO") and
-                (os.getenv("ABD_REPORT_SMTP_APP_PASSWORD") or os.getenv("ABD_IMAP_APP_PASSWORD")))}
+            "report":bool(has_owner_dest and (has_owner_smtp or vault_locked.get("EL_GRANDE_OWNER_REPORT_CHANNEL") == "sms")),
+            "owner_vault_sealed":bool(vault_locked)}
 
 JOB_PAGE_SIZE = 25
 
@@ -1273,6 +1279,17 @@ class Handler(BaseHTTPRequestHandler):
             with closing(db()) as con:
                 page=staff_auth.render_staff_page(con, current_user=getattr(self,"current_user",{}), status=st_msg)
             return self.response_text(page)
+        if path=="/owner-vault":
+            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
+            with closing(db()) as con:
+                unlocked=owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie",""))
+                page=owner_vault.render_vault_page(
+                    con,
+                    unlocked=unlocked,
+                    status=st_msg,
+                    env_settings=office_settings.existing(),
+                )
+            return self.response_text(page)
         if path=="/recurring":
             st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
             with closing(db()) as con:
@@ -1446,7 +1463,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.response_text(page_html, 400 if code == 200 else code)
         if not self.auth():return
         origin=self.headers.get("Origin")
-        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/", "/staff/", "/recurring/", "/automation/")) and not origin:
+        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/", "/staff/", "/owner-vault/", "/recurring/", "/automation/")) and not origin:
             return self.response_text("Same-origin action required",403,"text/plain")
         if origin:
             expected=f"http://{self.headers.get('Host')}"
@@ -1640,14 +1657,131 @@ class Handler(BaseHTTPRequestHandler):
                         con, order_id, vendor_email=data.get("vendor_email"), settings=office_settings.existing()
                     )
                 return self.redirect(f"/purchases/{order_id}")
+            if path == "/owner-vault/seal":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    auth_key, vtok = owner_vault.seal_vault(
+                        con,
+                        password=data.get("vault_password", ""),
+                        confirm_password=data.get("vault_password_confirm", ""),
+                        initial_settings=data,
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                    page = owner_vault.render_vault_page(
+                        con,
+                        unlocked=True,
+                        one_time_key=auth_key,
+                        env_settings=office_settings.existing(),
+                    )
+                body_bytes = page.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}={vtok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={owner_vault.VAULT_SESSION_TTL_MINUTES * 60}")
+                self.end_headers()
+                self.wfile.write(body_bytes)
+                return
+            if path == "/owner-vault/unlock":
+                try:
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        vtok = owner_vault.unlock_vault(
+                            con,
+                            password=data.get("vault_password", ""),
+                            auth_key=data.get("auth_key", ""),
+                            actor=getattr(self, "current_user", None),
+                            remote_ip=self._client_ip(),
+                        )
+                except PermissionError as ex:
+                    with closing(db()) as con:
+                        page = owner_vault.render_vault_page(
+                            con,
+                            unlocked=False,
+                            error=str(ex),
+                            env_settings=office_settings.existing(),
+                        )
+                    return self.response_text(page, 403)
+                self.send_response(303)
+                self.send_header("Location", "/owner-vault?status=unlocked")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}={vtok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={owner_vault.VAULT_SESSION_TTL_MINUTES * 60}")
+                self.end_headers()
+                return
+            if path == "/owner-vault/lock":
+                with closing(db()) as con, con:
+                    owner_vault.lock_vault_session(
+                        con,
+                        self.headers.get("Cookie", ""),
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                self.send_response(303)
+                self.send_header("Location", "/owner-vault?status=locked")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+                self.end_headers()
+                return
+            if path == "/owner-vault/save":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                        raise PermissionError("Unlock the Owner Vault with both your password and 48-character authorization key first.")
+                    owner_vault.save_locked_settings(
+                        con,
+                        data,
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                return self.redirect("/owner-vault?status=saved")
+            if path == "/owner-vault/rotate":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                        raise PermissionError("Unlock the Owner Vault first before rotating keys.")
+                    new_key, vtok = owner_vault.rotate_vault_credentials(
+                        con,
+                        current_password=data.get("current_password", ""),
+                        current_auth_key=data.get("current_auth_key", ""),
+                        new_password=data.get("new_password", ""),
+                        confirm_new_password=data.get("confirm_new_password", ""),
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                    page = owner_vault.render_vault_page(
+                        con,
+                        unlocked=True,
+                        one_time_key=new_key,
+                        env_settings=office_settings.existing(),
+                    )
+                body_bytes = page.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}={vtok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={owner_vault.VAULT_SESSION_TTL_MINUTES * 60}")
+                self.end_headers()
+                self.wfile.write(body_bytes)
+                return
             if path == "/staff/create":
                 with closing(db()) as con, con:
                     con.execute("BEGIN IMMEDIATE")
+                    req_role = str(data.get("role", "tech") or "tech").strip().lower()
+                    if req_role == "owner" and owner_vault.is_sealed(con):
+                        if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                            raise PermissionError("Unlock the Owner Vault (/owner-vault) before creating an Owner account.")
                     uid = staff_auth.create_user(
                         con,
                         username=data.get("username", ""),
                         display_name=data.get("display_name", ""),
-                        role=data.get("role", "tech"),
+                        role=req_role,
                         password=data.get("password", ""),
                     )
                     staff_auth.log_audit(
@@ -1655,7 +1789,7 @@ class Handler(BaseHTTPRequestHandler):
                         actor=getattr(self, "current_user", None),
                         action="staff_created",
                         target=f"user#{uid}:{data.get('username','').strip().lower()}",
-                        detail=f"role={data.get('role','tech')}",
+                        detail=f"role={req_role}",
                         remote_ip=self._client_ip(),
                     )
                 return self.redirect("/staff?status=created")
@@ -1664,6 +1798,12 @@ class Handler(BaseHTTPRequestHandler):
                 uid = int(staff_upd.group(1))
                 with closing(db()) as con, con:
                     con.execute("BEGIN IMMEDIATE")
+                    if owner_vault.is_sealed(con):
+                        existing_u = con.execute("SELECT role FROM staff_users WHERE id = ?", (uid,)).fetchone()
+                        target_role = str(data.get("role", "") or "").strip().lower()
+                        if (existing_u and existing_u["role"] == "owner") or target_role == "owner":
+                            if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                                raise PermissionError("Unlock the Owner Vault (/owner-vault) before modifying an Owner account.")
                     staff_auth.update_user(
                         con,
                         uid,
@@ -1719,18 +1859,24 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/settings/save-gateways":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError, OSError):
                     return self.redirect("/settings?status=gateways-failed#payment-gateways")
                 return self.redirect("/settings?status=gateways-saved#payment-gateways")
             if path == "/settings/save-automation":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError, OSError):
                     return self.redirect("/settings?status=automation-failed#automation-settings")
                 return self.redirect("/settings?status=automation-saved#automation-settings")
             if path == "/settings/save-pos":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError, OSError):
                     return self.redirect("/settings?status=pos-failed")
                 return self.redirect("/settings?status=pos-saved")
@@ -1850,6 +1996,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/settings/save-trade":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError,OSError):
                     return self.redirect("/settings?status=trade-failed")
                 return self.redirect("/settings?status=trade-saved")
@@ -1871,12 +2019,16 @@ class Handler(BaseHTTPRequestHandler):
                         subprocess.run(
                             ["systemctl","--user","enable","--now","el-grande-outreach-send.timer"],
                             capture_output=True,text=True,timeout=15)
+                except PermissionError:
+                    raise
                 except (ValueError,OSError,subprocess.SubprocessError):
                     return self.redirect("/settings?status=outreach-failed")
                 return self.redirect("/settings?status=outreach-saved")
             if path=="/settings/save-bank":
                 try:
                     office_settings.save_bank(data)
+                except PermissionError:
+                    raise
                 except (ValueError,OSError):
                     return self.redirect("/settings?status=bank-failed")
                 return self.redirect("/settings?status=bank-saved")
@@ -1957,6 +2109,8 @@ class Handler(BaseHTTPRequestHandler):
                         )
                     return self.redirect(f"/ticket/{ident_id}?notice=payment-synced")
             return self.redirect(f"/ticket/{ident_id}")
+        except PermissionError as ex:
+            self.response_text("Forbidden: "+html.escape(str(ex)),403)
         except (ValueError,LookupError,KeyError) as ex:
             self.response_text("Cannot complete operation: "+html.escape(str(ex)),400)
         except Exception:

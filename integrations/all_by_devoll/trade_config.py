@@ -172,12 +172,18 @@ def format_pct(pct):
 
 def revenue_split(settings=None):
     """Return configured parent-company split details (0% disables split)."""
-    raw_pct = _lookup("EL_GRANDE_PARENT_SPLIT_PCT", settings)
+    locked = {}
+    try:
+        import owner_vault
+        locked = owner_vault.get_locked_settings_from_default_db()
+    except Exception:
+        locked = {}
+    raw_pct = locked.get("EL_GRANDE_PARENT_SPLIT_PCT") if locked else _lookup("EL_GRANDE_PARENT_SPLIT_PCT", settings)
     try:
         pct = parse_split_pct(raw_pct)
     except ValueError:
         pct = Decimal("15")
-    parent_name = _lookup("EL_GRANDE_PARENT_NAME", settings) or "Tomey General"
+    parent_name = (locked.get("EL_GRANDE_PARENT_NAME") if locked else None) or _lookup("EL_GRANDE_PARENT_NAME", settings) or "Tomey General"
     operator_pct = (Decimal("100") - pct).quantize(Decimal("0.01"))
     return {
         "parent_name": parent_name[:80],

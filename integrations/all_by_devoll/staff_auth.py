@@ -271,6 +271,7 @@ def can_access(role: str, method: str, path: str) -> bool:
     # Owner-only administrative & financial control surfaces
     owner_only_prefixes = (
         "/staff",
+        "/owner-vault",
         "/settings",
         "/setup",
         "/bank",
@@ -280,7 +281,7 @@ def can_access(role: str, method: str, path: str) -> bool:
         "/payments/sync",
         "/automation/",
     )
-    if path in ("/staff", "/settings", "/setup", "/bank") or path.startswith(owner_only_prefixes):
+    if path in ("/staff", "/owner-vault", "/settings", "/setup", "/bank") or path.startswith(owner_only_prefixes):
         return False
 
     # Shared read/brand/health/logout endpoints

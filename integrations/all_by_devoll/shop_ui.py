@@ -398,6 +398,7 @@ def page_shell(content):
 <a href="/reports/accountant">▥ &nbsp;Reports &amp; Tax Export</a>
 <a href="/setup">✦ &nbsp;Setup Wizard</a>
 <a href="/staff">♙ &nbsp;Staff &amp; Roles</a>
+<a href="/owner-vault">⚿ &nbsp;Owner Vault</a>
 <a href="/settings">⚙ &nbsp;Settings</a>
 </div>
 <div class="sidebar-bottom"><strong>● System status</strong><div>El Grande v0.18.11</div>

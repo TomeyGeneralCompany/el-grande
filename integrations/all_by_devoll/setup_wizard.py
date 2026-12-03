@@ -132,7 +132,8 @@ def save_setup(data):
             payload["ABD_IMAP_USER"] = smtp_email
         if not str(payload.get("OUTREACH_CONTACT_EMAIL", "")).strip():
             payload["OUTREACH_CONTACT_EMAIL"] = smtp_email
-        if not str(payload.get("ABD_OWNER_REPORT_TO", "")).strip():
+        import owner_vault
+        if not owner_vault.is_sealed_from_default_db() and not str(payload.get("ABD_OWNER_REPORT_TO", "")).strip():
             payload["ABD_OWNER_REPORT_TO"] = smtp_email
     if smtp_password and not str(payload.get("ABD_IMAP_APP_PASSWORD", "")).strip():
         payload["ABD_IMAP_APP_PASSWORD"] = smtp_password
@@ -142,6 +143,8 @@ def save_setup(data):
 
 def page(settings, error="", notice="", nonce=""):
     """Render the first-run onboarding and model-template setup page."""
+    import owner_vault
+    vault_sealed = owner_vault.is_sealed_from_default_db()
     is_first_run = office_settings.needs_setup(settings)
     heading = "Welcome to El Grande — First-Run Setup" if is_first_run else "Business & Model Template Setup"
     subtitle = (
@@ -264,8 +267,12 @@ def page(settings, error="", notice="", nonce=""):
         + "</div><div class=\"fields\">"
         + _input(settings, "OUTREACH_CONTACT_EMAIL", "Public business email", "email",
                  hint="Defaults to your sending email if left blank.", placeholder="hello@acmeservices.com")
-        + _input(settings, "ABD_OWNER_REPORT_TO", "Owner summary email", "email",
-                 hint="Where completed-job reports go; defaults to your sending email.", placeholder="owner@acmeservices.com")
+        + (
+            "<p class=\"muted\"><strong>Owner summary email:</strong> Locked by <a href=\"/owner-vault\">Owner Vault</a>.</p>"
+            if vault_sealed else
+            _input(settings, "ABD_OWNER_REPORT_TO", "Owner summary email", "email",
+                   hint="Where completed-job reports go; defaults to your sending email.", placeholder="owner@acmeservices.com")
+        )
         + "</div><div class=\"fields\">"
         + "<label>Trade / business type<select name=\"EL_GRANDE_TRADE_PRESET\">"
         + "".join(
@@ -273,10 +280,15 @@ def page(settings, error="", notice="", nonce=""):
             for k, v in trade_config.TRADE_PRESETS.items()
         )
         + "</select><small>Sets job labels and supplier links for your trade.</small></label>"
-        + _input(settings, "EL_GRANDE_PARENT_SPLIT_PCT", "Parent revenue split % (0 = standalone)", "number",
-                 hint="Set 0 if you keep 100% with no parent-company split.", placeholder="0")
-        + _input(settings, "EL_GRANDE_PARENT_NAME", "Parent company name (optional)",
-                 hint="Only shown when split % is above 0.", placeholder="Optional")
+        + (
+            "<p class=\"muted\"><strong>Parent company &amp; revenue split:</strong> Locked by <a href=\"/owner-vault\">Owner Vault</a>.</p>"
+            if vault_sealed else (
+                _input(settings, "EL_GRANDE_PARENT_SPLIT_PCT", "Parent revenue split % (0 = standalone)", "number",
+                       hint="Set 0 if you keep 100% with no parent-company split.", placeholder="0")
+                + _input(settings, "EL_GRANDE_PARENT_NAME", "Parent company name (optional)",
+                         hint="Only shown when split % is above 0.", placeholder="Optional")
+            )
+        )
         + "</div><div class=\"fields\">"
         + _input(settings, "EL_GRANDE_PAYMENT_URL", "Online Pay Now link (optional)", "url",
                  hint="Paste your Stripe, Square, or PayPal link to put a Pay Now link on every invoice.",
