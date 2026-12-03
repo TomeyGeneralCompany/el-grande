@@ -424,6 +424,63 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     return parsed
 
 
+def _infer_text(system: str, user: str, max_tokens: int) -> str:
+    """Generate one plain-text paragraph without JSON formatting or repair calls."""
+    endpoint = _ollama_endpoint()
+    inference_deadline = time.monotonic() + 600
+    controlled_system = "/no_think\n" + system
+    prompt_bytes = len(controlled_system.encode("utf-8")) + len(user.encode("utf-8"))
+    available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
+    if available_output < 32:
+        raise ControllerError(
+            f"Controller request exceeds the configured Qwen context budget "
+            f"(input={prompt_bytes}, context={NUM_CTX}, reserve={PROMPT_OVERHEAD_BYTES})")
+    output_tokens = min(max_tokens, MAX_OUTPUT_TOKENS, available_output)
+    payload = {
+        "model": MODEL,
+        "messages": [
+            {"role": "system", "content": controlled_system},
+            {"role": "user", "content": user},
+        ],
+        "stream": False,
+        "think": False,
+        "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
+                    "num_thread": NUM_THREADS},
+    }
+    request = urllib.request.Request(
+        endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    remaining = inference_deadline - time.monotonic()
+    if remaining <= 0 or not _OLLAMA_INFERENCE_LOCK.acquire(timeout=max(0.0, remaining)):
+        raise TransientControllerError("Local Qwen plain-text request timed out waiting for inference")
+    try:
+        remaining = inference_deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("shared local Qwen inference budget expired")
+        with urllib.request.urlopen(request, timeout=remaining) as response:
+            body = json.load(response)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(1200).decode("utf-8", "replace").strip()
+        message = f"Local Ollama returned HTTP {exc.code}: {detail or 'request failed'}"
+        if exc.code >= 500 or exc.code in {408, 425, 429}:
+            raise TransientControllerError(message) from exc
+        raise ControllerError(message) from exc
+    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+        raise TransientControllerError(
+            f"Local Qwen plain-text request failed ({detail}); controller checkpoint retained") from exc
+    finally:
+        _OLLAMA_INFERENCE_LOCK.release()
+
+    message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
+    if not isinstance(message, str) or not message.strip():
+        raise ControllerError("Local Qwen returned an empty paragraph; controller checkpoint retained")
+    message = re.sub(r"<think>.*?</think>", "", message, flags=re.DOTALL | re.IGNORECASE).strip()
+    if not message:
+        raise ControllerError("Local Qwen returned no paragraph after reasoning was removed")
+    return message
+
+
 @dataclass(frozen=True)
 class TaskRequest:
     task_id: str
@@ -854,12 +911,24 @@ class QwenController:
                 value_schema = unit["spec"]
                 notes = json.loads(row["notes_json"])
                 partial = json.loads(row["result_json"])
+                plain_benefit_paragraph = (
+                    row["service"] == "outlead"
+                    and row["operation"] == "write_outreach_tailored_benefit"
+                    and "paragraph" in unit
+                )
                 if "paragraph" in unit:
-                    task = (f"Write paragraph {unit['paragraph']+1} of {unit['count']} for field {pointer}. "
-                            "Use as much detail as needed to explain the point clearly. Return just this paragraph as value.")
+                    task = (f"Write paragraph \${unit['paragraph']+1} of \${unit['count']} for field \${pointer}. "
+                            "Use as much detail as needed to explain the point clearly. "
+                            + ("Return only the paragraph as plain text, with no JSON wrapper."
+                               if plain_benefit_paragraph
+                               else "Return just this paragraph as value."))
                 else:
-                    task = f"Fill field {pointer}. " + str(unit["spec"].get("description", "Return the value for this field."))
-                system = row["system_prompt"] + "\n\nWRITE stage: complete only the one current field/paragraph described by the controller. Use only the accepted evidence supplied below for source facts. Do not add fields, continue to another paragraph, or claim task completion. Return the IDs of the evidence records that support your output."
+                    task = f"Fill field \${pointer}. " + str(unit["spec"].get("description", "Return the value for this field."))
+                system = row["system_prompt"] + "\n\nWRITE stage: complete only the one current field/paragraph described by the controller. Use only the accepted evidence supplied below for source facts. Do not add fields, continue to another paragraph, or claim task completion."
+                if plain_benefit_paragraph:
+                    system += " Return only the paragraph text; the controller attaches the retained evidence records."
+                else:
+                    system += " Return the IDs of the evidence records that support your output."
                 if row["source_text"] and not _read_fact_ids(notes):
                     con.rollback(); raise ControllerError("WRITE blocked: no source-grounded facts passed the READ gate")
                 prior_value = _pointer_get(partial,path) if "paragraph" in unit else None
@@ -882,13 +951,17 @@ class QwenController:
                 while True:
                     fact_ids = [fact["id"] for fact in selected_facts]
                     user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
-                    wrapper_schema = {"type":"object","properties":{
-                        "value":value_schema,
-                        "evidence":{"type":"array","items":{"type":"string",**({"enum":fact_ids} if fact_ids else {})},
-                                    "minItems":1 if selected_facts else 0,"maxItems":len(fact_ids)}},
-                        "required":["value","evidence"],"additionalProperties":False}
-                    prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8"))
-                                    + len(json.dumps(_ollama_schema(wrapper_schema), ensure_ascii=False).encode("utf-8")))
+                    if plain_benefit_paragraph:
+                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8"))
+                                        + PROMPT_OVERHEAD_BYTES + output_tokens)
+                    else:
+                        wrapper_schema = {"type":"object","properties":{
+                            "value":value_schema,
+                            "evidence":{"type":"array","items":{"type":"string",**({"enum":fact_ids} if fact_ids else {})},
+                                        "minItems":1 if selected_facts else 0,"maxItems":len(fact_ids)}},
+                            "required":["value","evidence"],"additionalProperties":False}
+                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8"))
+                                        + len(json.dumps(_ollama_schema(wrapper_schema), ensure_ascii=False).encode("utf-8")))
                     if prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens <= NUM_CTX:
                         break
                     if not selected_facts:
@@ -900,9 +973,13 @@ class QwenController:
                     selected_facts.pop()
                 if row["source_text"] and not selected_facts:
                     con.rollback(); raise ControllerError("WRITE blocked: no source evidence fits the configured Qwen context")
-                result = _infer(system,user,wrapper_schema,output_tokens)
-                value = result["value"]
-                used_evidence = result["evidence"]
+                if plain_benefit_paragraph:
+                    value = _infer_text(system, user, output_tokens).strip()
+                    used_evidence = fact_ids
+                else:
+                    result = _infer(system,user,wrapper_schema,output_tokens)
+                    value = result["value"]
+                    used_evidence = result["evidence"]
                 pending = {"unit_index":index,"value":value,"evidence":used_evidence,
                            "allowed_evidence":fact_ids}
                 con.execute("UPDATE qwen_controller_tasks SET stage='REVIEW',pending_json=?,updated_at=?,lease_until=? WHERE task_id=?",
