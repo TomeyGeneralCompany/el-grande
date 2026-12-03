@@ -940,40 +940,43 @@ class Handler(BaseHTTPRequestHandler):
             pass
     def auth(self):
         # Check if multi-user staff RBAC is active (any active row in staff_users).
-        path = urlsplit(self.path).path
+        raw_path = getattr(self, "path", "/") or "/"
+        path = urlsplit(raw_path).path
+        method = getattr(self, "command", "GET") or "GET"
         hostname=(self.headers.get("Host","").split(":",1)[0] or "").lower()
-        with closing(db()) as con:
-            multi_user = staff_auth.has_active_users(con)
-            if multi_user:
-                user = staff_auth.session_user_from_cookie_header(con, self.headers.get("Cookie", ""))
-                if user is None:
-                    creds = staff_auth.parse_basic_auth(self.headers.get("Authorization", ""))
-                    if creds:
-                        uname, pw = creds
-                        if PASSWORD and uname == "operator" and secrets.compare_digest(pw, PASSWORD):
-                            user = {"id": 0, "username": "operator", "display_name": "Operator", "role": "owner"}
-                        else:
-                            user = staff_auth.authenticate_credentials(con, uname, pw)
-                con.commit()
-                if user is None:
-                    accept = self.headers.get("Accept", "")
-                    if self.command == "GET" and "text/html" in accept and not self.headers.get("Authorization"):
-                        self.redirect("/login?" + urlencode({"next": self.path}))
+        if DB.exists():
+            with closing(db()) as con:
+                multi_user = staff_auth.has_active_users(con)
+                if multi_user:
+                    user = staff_auth.session_user_from_cookie_header(con, self.headers.get("Cookie", ""))
+                    if user is None:
+                        creds = staff_auth.parse_basic_auth(self.headers.get("Authorization", ""))
+                        if creds:
+                            uname, pw = creds
+                            if PASSWORD and uname == "operator" and secrets.compare_digest(pw, PASSWORD):
+                                user = {"id": 0, "username": "operator", "display_name": "Operator", "role": "owner"}
+                            else:
+                                user = staff_auth.authenticate_credentials(con, uname, pw)
+                    con.commit()
+                    if user is None:
+                        accept = self.headers.get("Accept", "")
+                        if method == "GET" and "text/html" in accept and not self.headers.get("Authorization"):
+                            self.redirect("/login?" + urlencode({"next": raw_path}))
+                            return False
+                        self.send_response(401)
+                        self.send_header("WWW-Authenticate", 'Basic realm="El Grande Staff"')
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
                         return False
-                    self.send_response(401)
-                    self.send_header("WWW-Authenticate", 'Basic realm="El Grande Staff"')
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    return False
-                self.current_user = user
-                if not staff_auth.can_access(user["role"], self.command, path):
-                    self.response_text(
-                        f"Access denied: your role ({user['role']}) does not have permission for this screen.",
-                        403,
-                        "text/plain",
-                    )
-                    return False
-                return True
+                    self.current_user = user
+                    if not staff_auth.can_access(user["role"], method, path):
+                        self.response_text(
+                            f"Access denied: your role ({user['role']}) does not have permission for this screen.",
+                            403,
+                            "text/plain",
+                        )
+                        return False
+                    return True
 
         # Single-machine / legacy operator mode (zero breaking changes when no staff accounts exist).
         self.current_user = {"id": 0, "username": "owner", "display_name": "Owner", "role": "owner"}
