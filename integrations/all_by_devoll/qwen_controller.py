@@ -429,7 +429,12 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
     endpoint = _ollama_endpoint()
     inference_deadline = time.monotonic() + 600
     controlled_system = "/no_think\n" + system
-    prompt_bytes = len(controlled_system.encode("utf-8")) + len(user.encode("utf-8"))
+    controlled_user = (
+        user
+        + "\n\nWrite ONLY the final customer-facing paragraph immediately. "
+        "Do NOT narrate, plan, restate the prompt, or write scratchpad notes. /no_think"
+    )
+    prompt_bytes = len(controlled_system.encode("utf-8")) + len(controlled_user.encode("utf-8"))
     available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
     if available_output < 32:
         raise ControllerError(
@@ -440,7 +445,7 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
         "model": MODEL,
         "messages": [
             {"role": "system", "content": controlled_system},
-            {"role": "user", "content": user},
+            {"role": "user", "content": controlled_user},
         ],
         "stream": False,
         "think": False,

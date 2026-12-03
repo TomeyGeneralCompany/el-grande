@@ -551,6 +551,10 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         if not custom_tpl and ("reviewing your website" not in lower or "benefit" not in lower):
             errors.append("must introduce the website-based researched service fit")
     elif section == "tailored_benefit":
+        if re.match(r"^(?:we are given|we are writing|the task is|the controller|here is|sure,)", lower):
+            errors.append(
+                "output only the customer-facing email paragraph starting with 'Based on your website,' with zero planning or meta-commentary"
+            )
         third_person = re.search(
             r"\b(?:the business|the company|their\s+(?:business|company|team|website|site|store|shop|storefront|operation|operations|facility|crew|fleet|vehicles|customers|projects|staff)|they\s+(?:operate|offer|provide|run|serve|have|are|build|manage|handle))\b",
             lower,
@@ -632,6 +636,8 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "company_angle": OUTREACH_OFFER.get("angle", ""),
     }
     system = (
+        "OUTPUT ONLY THE FINAL CUSTOMER-FACING EMAIL PARAGRAPH IMMEDIATELY. "
+        "Never plan, think aloud, restate instructions, or write 'We are given' or 'We are writing'. "
         "Write only the personalized service-benefit paragraph in a fixed email "
         "template. The controller itself writes the greeting, company and "
         "service introduction, website-research transition, contact invitation, "
