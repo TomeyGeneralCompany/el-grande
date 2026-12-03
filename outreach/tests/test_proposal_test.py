@@ -97,5 +97,87 @@ class ProposalTestRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         harvest.assert_not_called()
 
+
+    def test_live_send_pipeline_quick_mode_sends_one_email_and_checks_imap(self):
+        from unittest.mock import MagicMock
+        from sequencer import mailer
+
+        fake_imap = MagicMock()
+        fake_imap.select.return_value = ("OK", [b"12"])
+        fake_imap.search.return_value = ("OK", [b"12"])
+        with (
+            patch.dict(os.environ, {
+                "SMTP_EMAIL": "tomeygeneralcompanyllc@gmail.com",
+                "SMTP_APP_PASSWORD": "abcd efgh ijkl mnop",
+            }, clear=False),
+            patch("webui.prospects.mailer.send_email", return_value=mailer.SendResult(status="sent")) as mock_send,
+            patch("webui.prospects.imaplib.IMAP4_SSL", return_value=fake_imap),
+            patch("webui.prospects.time.sleep"),
+        ):
+            resp = self.client.post("/api/prospects/test-send-pipeline", json={
+                "mode": "quick",
+                "recipient": "tomeygeneralcompanyllc@gmail.com",
+            })
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        body = resp.get_json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["sent"])
+        self.assertFalse(body["saved"])
+        self.assertEqual(body["to_email"], "tomeygeneralcompanyllc@gmail.com")
+        self.assertTrue(body["imap"]["ok"])
+        self.assertTrue(body["imap"]["delivered_visible_in_inbox"])
+        self.assertEqual(mock_send.call_count, 1)
+        self.assertFalse(mock_send.call_args.kwargs["dry_run"])
+
+    def test_live_send_pipeline_full_mode_drafts_with_qwen_and_sends_email_1(self):
+        from unittest.mock import MagicMock
+        from sequencer import mailer
+
+        fake_imap = MagicMock()
+        fake_imap.select.return_value = ("OK", [b"3"])
+        fake_imap.search.return_value = ("OK", [b"3"])
+        with (
+            patch.dict(os.environ, {
+                "SMTP_EMAIL": "tomeygeneralcompanyllc@gmail.com",
+                "SMTP_APP_PASSWORD": "abcd efgh ijkl mnop",
+            }, clear=False),
+            patch("webui.prospects.harvest_site", return_value=SimpleNamespace(
+                page_text="Verified retail and commercial operations text. " * 15,
+                business_name="Tomey General Company LLC",
+            )),
+            patch("webui.prospects.llm_writer.compose_emails",
+                  return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["cleanouts"]},{"service_ids":["snow_removal"]}],"gate_checklist":{"all_paragraphs_passed_sequential_gate":true}}'),
+            patch("webui.prospects.templates.render_email",
+                  return_value=("a local service question", "Hi, this is Isaiz.", "<p>Hi, this is Isaiz.</p>")),
+            patch("webui.prospects.mailer.send_email", return_value=mailer.SendResult(status="sent")) as mock_send,
+            patch("webui.prospects.imaplib.IMAP4_SSL", return_value=fake_imap),
+            patch("webui.prospects.time.sleep"),
+        ):
+            resp = self.client.post("/api/prospects/test-send-pipeline", json={
+                "mode": "full",
+                "recipient": "tomeygeneralcompanyllc@gmail.com",
+                "website": "https://tomeygeneralcompanyllc.com/",
+                "name": "Tomey General Company LLC",
+            })
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        body = resp.get_json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["subject"], "[El Grande Test] a local service question")
+        self.assertEqual(mock_send.call_count, 1)
+
+    def test_live_send_pipeline_rejects_bad_email_and_missing_creds(self):
+        resp = self.client.post("/api/prospects/test-send-pipeline", json={
+            "mode": "quick",
+            "recipient": "not-an-email",
+        })
+        self.assertEqual(resp.status_code, 400)
+        with patch.dict(os.environ, {"SMTP_EMAIL": "", "SMTP_APP_PASSWORD": ""}, clear=False),              patch("webui.prospects.mailer._credentials", return_value=("", "")):
+            resp2 = self.client.post("/api/prospects/test-send-pipeline", json={
+                "mode": "quick",
+                "recipient": "tomeygeneralcompanyllc@gmail.com",
+            })
+        self.assertEqual(resp2.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main()
