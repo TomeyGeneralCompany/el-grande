@@ -1,5 +1,5 @@
 name: El Grande Qwen email preview
-run-name: El Grande email preview — ${{ github.event.pull_request.number && format('PR #{0}', github.event.pull_request.number) || (inputs.pull_request_number && format('PR #{0}', inputs.pull_request_number) || 'manual run') }}
+run-name: El Grande email preview — ${{ github.event.pull_request.number || inputs.pull_request_number || 'manual' }}
 
 on:
   pull_request:
