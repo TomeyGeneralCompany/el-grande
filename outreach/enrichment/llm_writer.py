@@ -664,12 +664,13 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "selected service(s) clearly and tie each one to the accepted source "
         "evidence supplied by the controller. Use enough plain-language detail to make "
         "the reason clear without adding unsupported claims. "
-        "STYLE: courteous, plain language, no exclamation marks, no em dash, "
-        "no markdown. Write ONE single continuous paragraph of smooth prose sentences "
-        "with NO line breaks, NO blank lines, NO bullet points, NO numbered lists "
-        "(never write 1., 2., 3.), and NO digits anywhere. Always address the reader "
-        "directly as you/your (never they, their, them, the business, or the company). "
-        "Never print internal evidence IDs such as c1f1 or bracketed citations in your text."
+        "STYLE: Start your paragraph directly with \"Based on your website,\" or "
+        "\"Because your\" and keep every sentence in warm, courteous second person "
+        "using \"your business\", \"your team\", and \"your operations\". "
+        "Never write \"the business\", \"the company\", \"they\", \"their\", or \"them\". "
+        "Write ONE single continuous paragraph of plain prose with NO line breaks, "
+        "NO bullet points, NO numbered lists, NO digits or numbers of any kind, "
+        "NO exclamation marks, NO em dashes, NO markdown, and NO evidence IDs like c1f1."
     )
     extra_instructions = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
     if extra_instructions:
@@ -745,8 +746,8 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         for err in last_errors:
             if err not in seen_errors:
                 seen_errors.append(err)
-        log.warning("Qwen %s paragraph failed controller gate for %r: %s",
-                    section, lead.get("name"), "; ".join(last_errors))
+        log.warning("Qwen %s paragraph failed controller gate for %r: %s | draft=%r",
+                    section, lead.get("name"), "; ".join(last_errors), text[:240])
     if diagnostics is not None:
         diagnostics.update({
             "section": section,
