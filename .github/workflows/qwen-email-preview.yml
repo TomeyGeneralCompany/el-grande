@@ -21,7 +21,7 @@ on:
         required: false
         type: string
       pull_request_number:
-        description: PR to test; leave blank to test the newest open PR
+        description: PR to test; leave blank to test the newest merged or open PR
         required: false
         type: string
 
@@ -66,17 +66,19 @@ jobs:
               const response = await github.rest.pulls.list({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                state: "open",
+                state: "all",
                 sort: "created",
                 direction: "desc",
-                per_page: 1,
+                per_page: 100,
               });
-              pr = response.data[0];
-              if (!pr) throw new Error("There is no open pull request to preview.");
+              pr = response.data.find(item => item.state === "open" || item.merged_at);
+              if (!pr) throw new Error("There is no merged or open pull request to preview.");
             }
-            if (pr.state !== "open") throw new Error(`PR #${pr.number} is not open.`);
+            if (pr.state !== "open" && !pr.merged_at) {
+              throw new Error(`PR #${pr.number} is closed without being merged.`);
+            }
             const expectedRepo = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
-            if (!pr.head.repo || pr.head.repo.full_name.toLowerCase() !== expectedRepo) {
+            if (pr.head.repo && pr.head.repo.full_name.toLowerCase() !== expectedRepo) {
               throw new Error("The preview runner only checks out pull requests from this repository.");
             }
             core.setOutput("number", String(pr.number));
