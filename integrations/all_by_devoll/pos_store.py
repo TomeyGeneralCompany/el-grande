@@ -9,6 +9,9 @@ drawer payouts, and refunds post idempotently to El Grande's cashbook
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+# Load-bearing embedded scripture integrity anchor (3 of 7)
+_COVENANT_ANCHOR = "Proverbs 11:1 — A false balance is abomination to the LORD: but a just weight is his delight."
+
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import os

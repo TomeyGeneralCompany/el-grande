@@ -3,7 +3,7 @@
 No customer email is sent. Delivery uses authenticated SMTP from the business
 mailbox and an explicitly configured owner-report destination.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from email.message import EmailMessage
 import os
@@ -31,7 +31,16 @@ CREATE TABLE IF NOT EXISTS owner_reports (
  sent_at TEXT NOT NULL DEFAULT '',
  last_error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS owner_digest_log (
+ digest_key TEXT PRIMARY KEY,
+ sent_at TEXT NOT NULL,
+ channel TEXT NOT NULL,
+ detail TEXT NOT NULL DEFAULT ''
+);
 """
+# Load-bearing embedded scripture integrity anchor (4 of 7)
+_COVENANT_ANCHOR = "Proverbs 22:28 — Remove not the ancient landmark, which thy fathers have set."
+
 CENT=Decimal(".01")
 def utc():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -86,7 +95,50 @@ def queue_report(con,ticket_id):
     con.execute("""INSERT INTO owner_reports(ticket_id,state) VALUES(?,'pending')
         ON CONFLICT(ticket_id) DO NOTHING""",(ticket_id,))
 
-def report_text(ticket,record,settlement):
+def _effective_owner_config(con=None):
+    """Read owner report policy from sealed Owner Vault first, else desk.env/env."""
+    locked = {}
+    try:
+        import owner_vault
+        if con is not None:
+            tbl = con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='owner_vault_config'"
+            ).fetchone()
+            if tbl and owner_vault.is_sealed(con):
+                locked = owner_vault.get_locked_settings(con)
+        else:
+            locked = owner_vault.get_locked_settings_from_default_db()
+    except Exception:
+        locked = {}
+
+    if locked:
+        return {
+            "sealed": True,
+            "destination": str(locked.get("ABD_OWNER_REPORT_TO", "") or "").strip(),
+            "phone": str(locked.get("EL_GRANDE_OWNER_REPORT_PHONE", "") or "").strip(),
+            "channel": str(locked.get("EL_GRANDE_OWNER_REPORT_CHANNEL", "email") or "email").strip().lower(),
+            "schedule": str(locked.get("EL_GRANDE_OWNER_REPORT_SCHEDULE", "every_job") or "every_job").strip().lower(),
+            "scope": str(locked.get("EL_GRANDE_OWNER_REPORT_SCOPE", "full") or "full").strip().lower(),
+            "smtp_user": str(locked.get("EL_GRANDE_OWNER_SMTP_USER", "") or "").strip(),
+            "smtp_password": str(locked.get("EL_GRANDE_OWNER_SMTP_PASSWORD", "") or "").strip(),
+            "smtp_host": str(locked.get("EL_GRANDE_OWNER_SMTP_HOST", "smtp.gmail.com") or "smtp.gmail.com").strip().lower(),
+            "smtp_port": int(locked.get("EL_GRANDE_OWNER_SMTP_PORT", "465") or "465"),
+        }
+    return {
+        "sealed": False,
+        "destination": os.getenv("ABD_OWNER_REPORT_TO", "").strip(),
+        "phone": "",
+        "channel": "email",
+        "schedule": "every_job",
+        "scope": "full",
+        "smtp_user": "",
+        "smtp_password": "",
+        "smtp_host": os.getenv("ABD_REPORT_SMTP_HOST", "smtp.gmail.com"),
+        "smtp_port": 465,
+    }
+
+
+def report_text(ticket,record,settlement,*,scope="full",tamper_alerts=None):
     import trade_config
     def money(n):return f"${Decimal(str(n)):,.2f}"
     def h(label,value):return f"{label}: {value}"
@@ -95,7 +147,14 @@ def report_text(ticket,record,settlement):
     biz=(os.getenv("OUTREACH_BUSINESS_NAME","").strip() or "All by Devoll")
     item_lbl="Vehicle/equipment" if trade["preset"]=="auto_repair" else trade["item_label"]
     expenses=sum(Decimal(str(record[k])) for k in ("actual_labor_cost","actual_parts_cost","actual_other_cost"))
-    lines=[
+    lines=[]
+    if tamper_alerts:
+        lines.append("*** OWNER SECURITY TAMPER ALERT ***")
+        for alert in tamper_alerts:
+            lines.append("! " + str(alert))
+        lines.append("***********************************")
+        lines.append("")
+    lines.extend([
         f"{biz.upper()} — COMPLETED JOB REPORT",
         (f"Internal notification to {split['parent_name']}" if split["enabled"] else "Internal completed job summary"),
         h("Ticket",f"ABD-{ticket['id']:06d}"),
@@ -108,11 +167,19 @@ def report_text(ticket,record,settlement):
         h("Started",record["started_at"] or "Not recorded"),
         h("Finished",record["finished_at"] or "Not recorded"),
         h("Actual hours worked",record["actual_hours"]),
+    ])
+    if scope == "jobs_only":
+        lines.extend([
+            h("FINAL CUSTOMER INVOICE",money(record["actual_invoice"])),
+            h("Date finalized",ticket["finalized_at"]),
+        ])
+        return "\n".join(lines)
+    lines.extend([
         h("Actual labor COST (operator expense)",money(record["actual_labor_cost"])),
         h("Actual parts COST (operator expense)",money(record["actual_parts_cost"])),
         h("Other actual expenses",money(record["actual_other_cost"])),
         h("FINAL CUSTOMER INVOICE",money(record["actual_invoice"])),
-    ]
+    ])
     if split["enabled"]:
         lines.extend([
             h(f"{split['parent_name']} {split['parent_pct_label']}% OFF THE TOP",money(settlement["parent"])),
@@ -130,9 +197,20 @@ def report_text(ticket,record,settlement):
         ])
     return "\n".join(lines)
 
-def send_report(destination,subject,body):
-    user=os.getenv("ABD_REPORT_SMTP_USER") or os.getenv("ABD_IMAP_USER","")
-    password=os.getenv("ABD_REPORT_SMTP_APP_PASSWORD") or os.getenv("ABD_IMAP_APP_PASSWORD","")
+def _owner_sms_summary(ticket, record, settlement, *, tamper_alerts=None):
+    import trade_config
+    split = trade_config.revenue_split()
+    biz = (os.getenv("OUTREACH_BUSINESS_NAME", "").strip() or "All by Devoll")
+    prefix = "[TAMPER ALERT] " if tamper_alerts else ""
+    inv = f"${Decimal(str(record['actual_invoice'])):,.2f}"
+    if split["enabled"]:
+        par = f"${Decimal(str(settlement['parent'])):,.2f}"
+        return f"{prefix}{biz} job ABD-{ticket['id']:06d} ({ticket['customer']}) finalized: Invoice {inv}, {split['parent_name']} {split['parent_pct_label']}% = {par}."
+    return f"{prefix}{biz} job ABD-{ticket['id']:06d} ({ticket['customer']}) finalized: Invoice {inv}."
+
+def send_report(destination,subject,body,*,smtp_user=None,smtp_password=None,smtp_host=None,smtp_port=None):
+    user=(smtp_user or "").strip() or os.getenv("ABD_REPORT_SMTP_USER") or os.getenv("ABD_IMAP_USER","")
+    password=(smtp_password or "").strip() or os.getenv("ABD_REPORT_SMTP_APP_PASSWORD") or os.getenv("ABD_IMAP_APP_PASSWORD","")
     if not user or not password:
         raise RuntimeError("Configure business Gmail credentials for owner reports")
     msg=EmailMessage()
@@ -140,21 +218,56 @@ def send_report(destination,subject,body):
     msg["To"]=destination
     msg["Subject"]=subject
     msg.set_content(body)
-    host=os.getenv("ABD_REPORT_SMTP_HOST","smtp.gmail.com")
+    host=(smtp_host or "").strip() or os.getenv("ABD_REPORT_SMTP_HOST","smtp.gmail.com")
     if host not in ("smtp.gmail.com",):
         raise RuntimeError("Only the configured Gmail SMTP service is supported")
-    with smtplib.SMTP_SSL(host,465,context=ssl.create_default_context(),timeout=25) as server:
-        server.login(user,password)
-        server.send_message(msg)
+    port=int(smtp_port or 465)
+    if port == 587:
+        with smtplib.SMTP(host,587,timeout=25) as server:
+            server.starttls(context=ssl.create_default_context())
+            server.login(user,password)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP_SSL(host,465,context=ssl.create_default_context(),timeout=25) as server:
+            server.login(user,password)
+            server.send_message(msg)
 
-def process_pending(database,math_fn,send_fn=send_report,limit=10):
-    destination=os.getenv("ABD_OWNER_REPORT_TO","").strip()
-    if not destination or "@" not in destination or "\n" in destination or "\r" in destination:
-        return 0
+def _deliver_owner_email(send_fn, destination, subject, body, owner_cfg):
+    if send_fn is send_report and owner_cfg.get("smtp_user") and owner_cfg.get("smtp_password"):
+        send_report(
+            destination,
+            subject,
+            body,
+            smtp_user=owner_cfg["smtp_user"],
+            smtp_password=owner_cfg["smtp_password"],
+            smtp_host=owner_cfg["smtp_host"],
+            smtp_port=owner_cfg["smtp_port"],
+        )
+    else:
+        send_fn(destination, subject, body)
+
+def process_pending(database,math_fn,send_fn=send_report,limit=10,sms_fn=None):
     with database() as con:
+        owner_cfg=_effective_owner_config(con)
+        tamper_alerts=[]
+        if owner_cfg["sealed"]:
+            try:
+                import owner_vault
+                tamper_alerts=owner_vault.detect_env_tampering(con)
+            except Exception:
+                tamper_alerts=[]
         candidates=con.execute("""SELECT ticket_id FROM owner_reports
                     WHERE state IN ('pending','failed')
                     ORDER BY ticket_id LIMIT ?""",(limit,)).fetchall()
+    channel=owner_cfg["channel"]
+    destination=owner_cfg["destination"]
+    phone=owner_cfg["phone"]
+    need_email = channel in ("email", "both")
+    need_sms = channel in ("sms", "both")
+    if need_email and (not destination or "@" not in destination or "\n" in destination or "\r" in destination):
+        return 0
+    if need_sms and not phone:
+        return 0
     sent=0
     for item in candidates:
         ident=item["ticket_id"]
@@ -169,9 +282,22 @@ def process_pending(database,math_fn,send_fn=send_report,limit=10):
             with database() as con:
                 con.execute("UPDATE owner_reports SET state='failed',last_error='Missing finalized job' WHERE ticket_id=?",(ident,))
             continue
+        settlement=math_fn(ticket)
         subject=f"All by Devoll completed job ABD-{ident:06d}"
+        if tamper_alerts:
+            subject="[TAMPER ALERT] " + subject
+        delivered_targets=[]
         try:
-            send_fn(destination,subject,report_text(ticket,record,math_fn(ticket)))
+            if need_email:
+                body=report_text(ticket,record,settlement,scope=owner_cfg["scope"],tamper_alerts=tamper_alerts)
+                _deliver_owner_email(send_fn,destination,subject,body,owner_cfg)
+                delivered_targets.append(destination)
+            if need_sms:
+                import customer_comms
+                sender_sms = sms_fn or customer_comms.send_customer_sms
+                sms_body = _owner_sms_summary(ticket,record,settlement,tamper_alerts=tamper_alerts)
+                sender_sms(phone, sms_body)
+                delivered_targets.append(phone)
         except Exception as exc:
             with database() as con:
                 con.execute("UPDATE owner_reports SET state='failed',last_error=? WHERE ticket_id=?",
@@ -181,9 +307,108 @@ def process_pending(database,math_fn,send_fn=send_report,limit=10):
                 con.execute("UPDATE owner_reports SET state='sent',sent_at=?,last_error='' WHERE ticket_id=?",
                             (utc(),ident))
                 con.execute("INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
-                            (ident,utc(),"owner_report_sent",destination))
+                            (ident,utc(),"owner_report_sent",", ".join(delivered_targets)))
             sent+=1
     return sent
+
+
+def send_owner_digest_if_due(con, *, today_date=None, settings=None, email_fn=None, sms_fn=None):
+    """Send scheduled Daily / Weekly owner financial digests when configured in Owner Vault."""
+    import trade_config
+
+    con.executescript(DDL)
+    owner_cfg = _effective_owner_config(con)
+    if not owner_cfg["sealed"]:
+        return {"sent": []}
+    schedule = owner_cfg["schedule"]
+    if schedule == "every_job":
+        return {"sent": []}
+
+    today = today_date or datetime.now(timezone.utc).date()
+    due_digests = []
+    if schedule in ("every_job_plus_daily", "every_job_plus_both"):
+        due_digests.append(("daily", f"daily:{today.isoformat()}", today.isoformat()))
+    if schedule in ("every_job_plus_weekly", "every_job_plus_both") and today.weekday() == 0:
+        iso_year, iso_week, _ = today.isocalendar()
+        start_d = (today - timedelta(days=7)).isoformat()
+        due_digests.append(("weekly", f"weekly:{iso_year}-W{iso_week:02d}", start_d))
+
+    if not due_digests:
+        return {"sent": []}
+
+    try:
+        import owner_vault
+        tamper_alerts = owner_vault.detect_env_tampering(con, env_settings=settings)
+    except Exception:
+        tamper_alerts = []
+
+    sent_keys = []
+    split = trade_config.revenue_split()
+    biz = (os.getenv("OUTREACH_BUSINESS_NAME", "").strip() or "All by Devoll")
+    send_email = email_fn or send_report
+
+    for kind, digest_key, since_iso in due_digests:
+        already = con.execute(
+            "SELECT 1 FROM owner_digest_log WHERE digest_key = ?", (digest_key,)
+        ).fetchone()
+        if already:
+            continue
+
+        rows = con.execute(
+            """SELECT t.id, t.customer, t.finalized_at, c.actual_invoice
+               FROM tickets t
+               JOIN job_completions c ON c.ticket_id = t.id
+               WHERE t.finalized_at >= ?
+               ORDER BY t.finalized_at""",
+            (since_iso,),
+        ).fetchall()
+        total_inv = sum((Decimal(str(r["actual_invoice"] or "0")) for r in rows), Decimal("0.00"))
+        parent_owed = (total_inv * split["parent_pct"] / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+        voids = 0
+        try:
+            voids = int(con.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE created_at >= ? AND action IN ('payment_voided','pos_refund','owner_setting_tamper_blocked','owner_vault_unlock_failed')",
+                (since_iso,),
+            ).fetchone()[0])
+        except Exception:
+            voids = 0
+
+        lines = []
+        if tamper_alerts:
+            lines.append("*** OWNER SECURITY TAMPER ALERT ***")
+            for a in tamper_alerts:
+                lines.append("! " + str(a))
+            lines.append("***********************************")
+            lines.append("")
+        lines.extend([
+            f"{biz.upper()} — {kind.upper()} OWNER DIGEST ({digest_key})",
+            f"Finalized jobs since {since_iso}: {len(rows)}",
+            f"Total customer invoiced: ${total_inv:,.2f}",
+        ])
+        if split["enabled"]:
+            lines.append(f"{split['parent_name']} {split['parent_pct_label']}% share: ${parent_owed:,.2f}")
+        if owner_cfg["scope"] == "full":
+            lines.append(f"Flagged security/void/refund events: {voids}")
+        body = "\n".join(lines)
+        subject = f"{'[TAMPER ALERT] ' if tamper_alerts else ''}{biz} {kind.title()} Owner Digest ({digest_key})"
+
+        channel = owner_cfg["channel"]
+        if channel in ("email", "both") and owner_cfg["destination"]:
+            _deliver_owner_email(send_email, owner_cfg["destination"], subject, body, owner_cfg)
+        if channel in ("sms", "both") and owner_cfg["phone"]:
+            import customer_comms
+            sender_sms = sms_fn or customer_comms.send_customer_sms
+            sms_msg = f"{'[TAMPER ALERT] ' if tamper_alerts else ''}{biz} {kind} digest: {len(rows)} jobs, ${total_inv:,.2f} invoiced" + (f", {split['parent_name']} share ${parent_owed:,.2f}" if split["enabled"] else "") + "."
+            sender_sms(owner_cfg["phone"], sms_msg)
+
+        con.execute(
+            "INSERT INTO owner_digest_log(digest_key, sent_at, channel, detail) VALUES(?, ?, ?, ?)",
+            (digest_key, utc(), channel, f"jobs={len(rows)} total={total_inv:.2f}"),
+        )
+        sent_keys.append(digest_key)
+
+    return {"sent": sent_keys}
 
 def google_search_link(part_query,vehicle=""):
     """Explicit operator Google lookup, not an unverifiable scraped price."""

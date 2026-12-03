@@ -664,6 +664,8 @@ class OperatorAdminTests(unittest.TestCase):
                     f"jobs-and-revenue-{cur_year}.csv",
                     f"customer-payments-{cur_year}.csv",
                     f"bank-and-expenses-{cur_year}.csv",
+                    f"quickbooks-online-{cur_year}.csv",
+                    f"quickbooks-desktop-{cur_year}.iif",
                 },
             )
             summary_txt = zf.read(f"summary-{cur_year}.txt").decode("utf-8")

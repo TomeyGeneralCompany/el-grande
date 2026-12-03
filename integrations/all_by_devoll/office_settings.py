@@ -10,6 +10,9 @@ from pathlib import Path
 import re
 import tempfile
 
+# Load-bearing embedded scripture integrity anchor (5 of 7)
+_COVENANT_ANCHOR = "Matthew 7:24 — Therefore whosoever heareth these sayings of mine, and doeth them, I will liken him unto a wise man, which built his house upon a rock:"
+
 HOME_CONFIG=Path.home()/".config"/"el-grande"/"desk.env"
 BRAND_DIR=Path.home()/".local"/"share"/"el-grande"/"brand"
 EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
@@ -40,7 +43,9 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "PAYMENT_GATEWAY_DEFAULT","PAYMENT_RETURN_URL",
           "STRIPE_SECRET_KEY","SQUARE_ACCESS_TOKEN","SQUARE_LOCATION_ID","SQUARE_ENV",
           "PAYPAL_CLIENT_ID","PAYPAL_CLIENT_SECRET","PAYPAL_ENV",
-          "EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED")
+          "EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED",
+          "EL_GRANDE_AUTO_APPT_REMINDERS","EL_GRANDE_AUTO_OVERDUE_REMINDERS",
+          "EL_GRANDE_AUTO_RECURRING_ENABLED","EL_GRANDE_PUBLIC_BASE_URL")
 TEMPLATE_TEXT_KEYS=frozenset({
     "OUTREACH_WHAT_YOU_SELL","OUTREACH_ANGLE","OUTREACH_REPLY_NOTE",
     "OUTREACH_SERVICES","OUTREACH_TEMPLATE_GREETING","OUTREACH_TEMPLATE_INTRO",
@@ -186,9 +191,26 @@ def mark_setup_complete():
     os.environ["EL_GRANDE_SETUP_COMPLETE"]="1"
     return old
 
-def save(payload):
+def save(payload, *, _vault_authorized=False):
     """Update email fields while preserving other settings in the protected service file."""
+    import owner_vault
     old=existing()
+    vault_locked={}
+    if not _vault_authorized and owner_vault.is_sealed_from_default_db():
+        vault_locked=owner_vault.get_locked_settings_from_default_db()
+        for lkey in owner_vault.OWNER_LOCKED_KEYS:
+            if lkey in payload:
+                submitted=str(payload.get(lkey,"") or "").strip()
+                sealed_val=str(vault_locked.get(lkey,"") or "").strip()
+                if submitted and submitted != sealed_val:
+                    owner_vault.log_tamper_to_default_db(
+                        "owner_setting_tamper_blocked",
+                        lkey,
+                        f"Blocked unauthorized attempt to change {lkey} via Settings/Setup",
+                    )
+                    raise PermissionError(
+                        "Owner-locked settings can only be changed inside the Owner Vault (/owner-vault)."
+                    )
     updates={}
     for key in EDITABLE:
         if key not in payload:continue
@@ -204,10 +226,16 @@ def save(payload):
         elif key=="PAYMENT_GATEWAY_DEFAULT":
             if v and v not in ("stripe","square","paypal"):
                 raise ValueError("Choose Stripe, Square, or PayPal as the default payment gateway")
+        elif key=="EL_GRANDE_PUBLIC_BASE_URL":
+            if value:
+                u=urlsplit(value)
+                if u.scheme not in ("http","https") or not u.netloc:
+                    raise ValueError("Enter a valid public base URL starting with https:// or http://.")
+                value=f"{u.scheme}://{u.netloc}"
         elif key in ("SQUARE_ENV","PAYPAL_ENV"):
             if v and v not in ("production","sandbox"):
                 raise ValueError("Environment must be production or sandbox")
-        elif key in ("EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED"):
+        elif key in ("EL_GRANDE_AUTO_INVOICE_ENABLED","EL_GRANDE_AUTO_ORDER_ENABLED","EL_GRANDE_AUTO_APPT_REMINDERS","EL_GRANDE_AUTO_OVERDUE_REMINDERS","EL_GRANDE_AUTO_RECURRING_ENABLED"):
             if v and v not in ("0","1"):
                 raise ValueError("Automation toggle must be enabled or disabled")
         elif key=="PAYMENT_RETURN_URL":
@@ -284,7 +312,12 @@ def save(payload):
                 raise ValueError("Invalid characters in settings")
             if len(v)>320:raise ValueError("Setting too long")
         updates[key]=v
-    owner=updates.get("ABD_OWNER_REPORT_TO") or old.get("ABD_OWNER_REPORT_TO") or updates.get("SMTP_EMAIL") or DEFAULT_OWNER
+    if vault_locked:
+        for lkey in owner_vault.ENV_MIRRORED_OWNER_KEYS:
+            updates.pop(lkey, None)
+            if vault_locked.get(lkey, "") != "":
+                old[lkey] = vault_locked[lkey]
+    owner=(vault_locked.get("ABD_OWNER_REPORT_TO") if vault_locked else None) or updates.get("ABD_OWNER_REPORT_TO") or old.get("ABD_OWNER_REPORT_TO") or updates.get("SMTP_EMAIL") or DEFAULT_OWNER
     business=updates.get("ABD_IMAP_USER") or old.get("ABD_IMAP_USER") or updates.get("SMTP_EMAIL") or DEFAULT_BUSINESS
     for address in (owner,business):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",address):
@@ -344,6 +377,8 @@ def test_gmail(email=None,credential=None):
 
 def page(settings,status):
     import bank_connect
+    import owner_vault
+    vault_sealed = owner_vault.is_sealed_from_default_db()
     import mavis_theme
     provider_configured,provider_environment=bank_connect.ready()
     provider_options="".join('<option value="'+key+'"'+(' selected' if provider_environment==key else '')+'>'+label+'</option>' for key,label in (
@@ -364,6 +399,7 @@ def page(settings,status):
         "pos-failed":"Could not save Point of Sale settings. Check tax rate (0-25%) and printer mode.",
         "gateways-saved":"Online payment gateway settings saved.",
         "gateways-failed":"Could not save payment gateway settings. Check return URL (must be https://) and fields.",
+        "reminders-ran":("Checked and sent due appointment/overdue reminders.","ok"),
         "automation-saved":"Auto-invoicing and low-stock auto-ordering settings saved.",
         "automation-failed":"Could not save automation settings.",
         "trade-failed":"Could not save trade or split settings. Check that split percentage is between 0 and 100.",
@@ -399,7 +435,7 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
 .details summary:focus-visible{outline:3px solid #e3ac40;outline-offset:3px}
 .details[open] summary{margin-bottom:14px}.hint{font-size:13px;color:#647876}
 </style></head><body>
-<header>EL GRANDE</header><main><a href="/">← Back to dashboard</a> · <a href="/setup">Setup wizard</a> · <a href="http://127.0.0.1:5050/prospects">Prospects &amp; Outreach</a><h1>Settings</h1>""" + (
+<header>EL GRANDE</header><main><a href="/">← Back to dashboard</a> · <a href="/setup">Setup wizard</a> · <a href="/owner-vault">Owner Vault</a> · <a href="http://127.0.0.1:5050/prospects">Prospects &amp; Outreach</a><h1>Settings</h1>""" + (
         '<p class="notice">'+escape(status_text)+'</p>' if status_text else ""
     )+"""
 <section><h2>Business Gmail</h2>
@@ -407,7 +443,7 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
 <details class="details"><summary>"""+escape(gmail_label)+"""</summary>
 <form method="post" action="/settings/save">
 <label>Business Gmail address<input name="ABD_IMAP_USER" type="email" required value=\""""+escape(settings.get("ABD_IMAP_USER",DEFAULT_BUSINESS))+""""></label>
-<label>Send completed-job reports to<input name="ABD_OWNER_REPORT_TO" type="email" required value=\""""+escape(settings.get("ABD_OWNER_REPORT_TO",DEFAULT_OWNER))+""""></label>
+"""+('<p class="hint"><strong>Owner report destination:</strong> Locked by <a href="/owner-vault">Owner Vault</a> (requires Owner Vault password and 48-character authorization key).</p>' if vault_sealed else '<label>Send completed-job reports to<input name="ABD_OWNER_REPORT_TO" type="email" required value="'+escape(settings.get("ABD_OWNER_REPORT_TO",DEFAULT_OWNER))+'"></label>')+"""
 <label>Gmail app password<input name="ABD_IMAP_APP_PASSWORD" type="password" autocomplete="new-password" placeholder=\""""+("Saved — leave blank to keep" if gmail_saved else "Paste Gmail app password")+""""></label>
 <p class="hint">Use a Google app password, not the normal Gmail password. <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Google app passwords</a></p>
 <button type="submit">Save Gmail connection</button></form>
@@ -457,9 +493,8 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
         '<label>Job item label override (optional)<input name="EL_GRANDE_ITEM_LABEL" type="text" placeholder="'+escape(trade_cfg["item_label"])+'" value="'+escape(settings.get("EL_GRANDE_ITEM_LABEL",""))+'"></label>'
         '<label>Custom supplier links (optional)<input name="EL_GRANDE_SUPPLIER_LINKS" type="text" placeholder="SupplyHouse|https://www.supplyhouse.com; Ferguson|https://www.ferguson.com" value="'+escape(settings.get("EL_GRANDE_SUPPLIER_LINKS",""))+'"></label>'
         '<p class="hint">Format: Name|https://url separated by semicolons. Leave blank to use the trade preset links.</p>'
-        '<label>Parent company name (optional)<input name="EL_GRANDE_PARENT_NAME" type="text" placeholder="Tomey General" value="'+escape(settings.get("EL_GRANDE_PARENT_NAME",""))+'"></label>'
-        '<label>Parent revenue split % (0 = standalone business)<input name="EL_GRANDE_PARENT_SPLIT_PCT" type="number" min="0" max="100" step="0.5" value="'+escape(settings.get("EL_GRANDE_PARENT_SPLIT_PCT",split_cfg["parent_pct_label"]))+'"></label>'
-        '<label>Online "Pay Now" link for invoices (optional)<input name="EL_GRANDE_PAYMENT_URL" type="url" placeholder="https://buy.stripe.com/... or https://square.link/... or https://paypal.me/..." value="'+escape(settings.get("EL_GRANDE_PAYMENT_URL",""))+'"></label>'
+        + ('<p class="hint"><strong>Parent company &amp; revenue split:</strong> Locked by <a href="/owner-vault">Owner Vault</a> (requires Owner Vault password and 48-character authorization key).</p>' if vault_sealed else '<label>Parent company name (optional)<input name="EL_GRANDE_PARENT_NAME" type="text" placeholder="Tomey General" value="'+escape(settings.get("EL_GRANDE_PARENT_NAME",""))+'"></label><label>Parent revenue split % (0 = standalone business)<input name="EL_GRANDE_PARENT_SPLIT_PCT" type="number" min="0" max="100" step="0.5" value="'+escape(settings.get("EL_GRANDE_PARENT_SPLIT_PCT",split_cfg["parent_pct_label"]))+'"></label>')
+        + '<label>Online "Pay Now" link for invoices (optional)<input name="EL_GRANDE_PAYMENT_URL" type="url" placeholder="https://buy.stripe.com/... or https://square.link/... or https://paypal.me/..." value="'+escape(settings.get("EL_GRANDE_PAYMENT_URL",""))+'"></label>'
         '<p class="hint">Must start with https://. Added automatically to PDF invoices, invoice emails, and payment reminders. Optional placeholders: {invoice} and {amount}.</p>'
         '<label>Online payment link label (optional)<input name="EL_GRANDE_PAYMENT_LABEL" type="text" placeholder="Pay online by card" value="'+escape(settings.get("EL_GRANDE_PAYMENT_LABEL",""))+'"></label>'
         '<label>Automatic daily backup folder (optional)<input name="EL_GRANDE_BACKUP_DIR" type="text" placeholder="'+escape(str(backup_manager.DEFAULT_BACKUP_DIR))+'" value="'+escape(settings.get("EL_GRANDE_BACKUP_DIR",""))+'"></label>'
@@ -542,20 +577,37 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
     )
     auto_inv_on=settings.get("EL_GRANDE_AUTO_INVOICE_ENABLED","0")=="1"
     auto_ord_on=settings.get("EL_GRANDE_AUTO_ORDER_ENABLED","0")=="1"
+    auto_appt_on=settings.get("EL_GRANDE_AUTO_APPT_REMINDERS","0")=="1"
+    auto_over_on=settings.get("EL_GRANDE_AUTO_OVERDUE_REMINDERS","0")=="1"
+    auto_rec_on=settings.get("EL_GRANDE_AUTO_RECURRING_ENABLED","0")=="1"
     automation_html=(
-        '<section id="automation-settings"><h2>Automatic Invoicing &amp; Stock Reordering</h2>'
-        '<p class="muted">Let El Grande automatically email PDF invoices when jobs finish and automatically create vendor purchase orders when inventory drops below minimum stock levels.</p>'
+        '<section id="automation-settings"><h2>Automatic Invoicing, Reminders &amp; Reordering</h2>'
+        '<p class="muted">Put invoicing, 24-hour appointment reminders, 7/14/30-day overdue payment nudges, recurring maintenance plans, and low-stock vendor POs on autopilot.</p>'
         '<form method="post" action="/settings/save-automation">'
         '<label>Auto-send invoice when a job is finished (emails PDF, or texts SMS if no email)<select name="EL_GRANDE_AUTO_INVOICE_ENABLED">'
-        '<option value="0"'+("" if auto_inv_on else " selected")+'>Manual (email on button click or per-job checkbox)</option>'
-        '<option value="1"'+(" selected" if auto_inv_on else "")+'>Automatic (email PDF invoice immediately when customer email is on the ticket)</option>'
+        '<option value="0"'+("" if auto_inv_on else " selected")+'>Manual (send on button click or per-job checkbox)</option>'
+        '<option value="1"'+(" selected" if auto_inv_on else "")+'>Automatic (email PDF invoice, or text via Twilio SMS if no email)</option>'
+        '</select></label>'
+        '<label>24-hour upcoming appointment reminders (Email / SMS fallback)<select name="EL_GRANDE_AUTO_APPT_REMINDERS">'
+        '<option value="0"'+("" if auto_appt_on else " selected")+'>Disabled</option>'
+        '<option value="1"'+(" selected" if auto_appt_on else "")+'>Enabled (automatically remind customers the day before)</option>'
+        '</select></label>'
+        '<label>Overdue unpaid invoice reminders at 7, 14, and 30 days (Email / SMS fallback)<select name="EL_GRANDE_AUTO_OVERDUE_REMINDERS">'
+        '<option value="0"'+("" if auto_over_on else " selected")+'>Disabled</option>'
+        '<option value="1"'+(" selected" if auto_over_on else "")+'>Enabled (polite reminders with live pay link)</option>'
+        '</select></label>'
+        '<label>Auto-generate due Recurring Service Plan jobs daily<select name="EL_GRANDE_AUTO_RECURRING_ENABLED">'
+        '<option value="0"'+("" if auto_rec_on else " selected")+'>Manual run</option>'
+        '<option value="1"'+(" selected" if auto_rec_on else "")+'>Enabled (automatically create scheduled tickets when due)</option>'
         '</select></label>'
         '<label>Auto-order low stock when POS sales or adjustments drop inventory<select name="EL_GRANDE_AUTO_ORDER_ENABLED">'
         '<option value="0"'+("" if auto_ord_on else " selected")+'>Manual / Alerts only</option>'
         '<option value="1"'+(" selected" if auto_ord_on else "")+'>Automatic (create vendor Purchase Orders &amp; optionally email vendors)</option>'
         '</select></label>'
+        '<label>Public shop URL for customer quote approval links (optional)<input name="EL_GRANDE_PUBLIC_BASE_URL" type="url" placeholder="https://shop.yourdomain.com" value="'+escape(settings.get("EL_GRANDE_PUBLIC_BASE_URL",""))+'"></label>'
         '<button type="submit">Save automation settings</button></form>'
-        '<p style="margin-top:10px"><a href="/inventory/reorder">Manage item reorder levels &amp; vendor order emails</a></p>'
+        '<form method="post" action="/automation/reminders/run" style="margin-top:10px"><button type="submit" class="action secondary">Run due appointment &amp; overdue reminders now</button></form>'
+        '<p style="margin-top:10px"><a href="/inventory/reorder">Manage item reorder levels</a> &middot; <a href="/recurring">Manage recurring service plans</a> &middot; <a href="/staff">Manage staff roles &amp; audit log</a></p>'
         '</section>'
     )
     page_html=page_html.replace("</main>",trade_and_backup_html+gateways_html+automation_html+pos_settings_html+outreach_settings.section(settings)+"</main>")

@@ -48,6 +48,15 @@ import pos_receipt
 import pos_ui
 import payment_gateways
 import auto_reorder
+import staff_auth
+import owner_vault
+import license_guard
+
+# Load-bearing embedded scripture integrity anchor (1 of 7)
+_COVENANT_ANCHOR = "Ephesians 6:11 — Put on the whole armour of God, that ye may be able to stand against the wiles of the devil."
+import auto_reminders
+import quote_approvals
+import recurring_plans
 import customer_payments
 import bank_ledger
 import bank_ui
@@ -146,6 +155,12 @@ def init():
         pos_store.init(con)
         payment_gateways.init(con)
         auto_reorder.init(con)
+        staff_auth.init(con)
+        auto_reminders.init(con)
+        quote_approvals.init(con)
+        recurring_plans.init(con)
+        owner_vault.init(con)
+        license_guard.init(con)
         existing_cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
         for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at", "invoice_sms_sent_at"):
             if col not in existing_cols:
@@ -422,7 +437,14 @@ def email_quote(ticket_id, customer_email=None, send_fn=None):
         customer_email if str(customer_email or "").strip() else ticket["customer_email"]
     )
     settlement = amounts(ticket)
-    subject, body = customer_comms.compose_quote(ticket, settlement)
+    app_url = None
+    try:
+        with closing(db()) as con, con:
+            qa = quote_approvals.get_or_create_approval(con, ticket_id, settings=office_settings.existing())
+            app_url = qa["url"]
+    except Exception as exc:
+        log.warning("Quote approval link generation skipped for ticket #%s: %s", ticket_id, exc)
+    subject, body = customer_comms.compose_quote(ticket, settlement, approval_url=app_url)
     sender = send_fn or customer_comms.send_customer_email
     sender(recipient, subject, body)
     now = utc()
@@ -437,6 +459,58 @@ def email_quote(ticket_id, customer_email=None, send_fn=None):
             (ticket_id, now, "quote_emailed", recipient),
         )
     return recipient
+
+
+def text_quote(ticket_id, customer_phone=None, send_fn=None):
+    """Text the job estimate and one-click e-signature approval link to the customer's phone."""
+    with closing(db()) as con:
+        ticket = con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+    if ticket is None:
+        raise LookupError("Ticket not found")
+    if ticket["finalized_at"]:
+        raise ValueError("Job is already finalized; send the invoice instead")
+    recipient = customer_comms.normalize_phone_e164(
+        customer_phone if str(customer_phone or "").strip() else ticket["phone"]
+    )
+    settlement = amounts(ticket)
+    app_url = None
+    try:
+        with closing(db()) as con, con:
+            qa = quote_approvals.get_or_create_approval(con, ticket_id, settings=office_settings.existing())
+            app_url = qa["url"]
+    except Exception as exc:
+        log.warning("Quote approval link generation skipped for SMS #%s: %s", ticket_id, exc)
+    body = customer_comms.compose_quote_sms(ticket, settlement, approval_url=app_url)
+    sender = send_fn or customer_comms.send_customer_sms
+    sender(recipient, body)
+    now = utc()
+    new_status = "quoted" if ticket["status"] in ("new", "estimating") else ticket["status"]
+    with closing(db()) as con, con:
+        con.execute(
+            "UPDATE tickets SET phone=?, quote_sent_at=?, status=?, updated_at=? WHERE id=?",
+            (recipient, now, new_status, now, ticket_id),
+        )
+        con.execute(
+            "INSERT INTO events(ticket_id,timestamp,event,detail) VALUES(?,?,?,?)",
+            (ticket_id, now, "quote_texted", recipient),
+        )
+    return recipient
+
+
+def automation_poller():
+    """Background loop for 24h appointment reminders, overdue invoice nudges, and recurring jobs."""
+    while True:
+        try:
+            cfg = office_settings.existing()
+            with closing(db()) as con, con:
+                if auto_reminders.appt_reminders_enabled(cfg) or auto_reminders.overdue_reminders_enabled(cfg):
+                    auto_reminders.run_all_due(con, settings=cfg)
+                if recurring_plans.auto_recurring_enabled(cfg):
+                    recurring_plans.run_due_plans(con)
+                job_reports.send_owner_digest_if_due(con, settings=cfg)
+        except Exception as exc:
+            log.warning("Automation reminder/recurring pass skipped: %s", exc)
+        time.sleep(1800)
 
 
 def email_invoice(ticket_id, customer_email=None, send_fn=None):
@@ -783,9 +857,12 @@ def parts_poller():
         time.sleep(max(300,int(os.getenv("ABD_PARTS_POLL_SECONDS","3600"))))
 
 def system_status():
+    vault_locked = owner_vault.get_locked_settings_from_default_db()
+    has_owner_dest = bool(vault_locked.get("ABD_OWNER_REPORT_TO") or vault_locked.get("EL_GRANDE_OWNER_REPORT_PHONE") or os.getenv("ABD_OWNER_REPORT_TO"))
+    has_owner_smtp = bool((vault_locked.get("EL_GRANDE_OWNER_SMTP_USER") and vault_locked.get("EL_GRANDE_OWNER_SMTP_PASSWORD")) or os.getenv("ABD_REPORT_SMTP_APP_PASSWORD") or os.getenv("ABD_IMAP_APP_PASSWORD"))
     return {"mailbox":bool(os.getenv("ABD_IMAP_USER") and os.getenv("ABD_IMAP_APP_PASSWORD")),
-            "report":bool(os.getenv("ABD_OWNER_REPORT_TO") and
-                (os.getenv("ABD_REPORT_SMTP_APP_PASSWORD") or os.getenv("ABD_IMAP_APP_PASSWORD")))}
+            "report":bool(has_owner_dest and (has_owner_smtp or vault_locked.get("EL_GRANDE_OWNER_REPORT_CHANNEL") == "sms")),
+            "owner_vault_sealed":bool(vault_locked)}
 
 JOB_PAGE_SIZE = 25
 
@@ -854,10 +931,66 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Content-Security-Policy",csp or "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.send_header("X-Frame-Options","DENY");self.end_headers()
+    def _client_ip(self):
+        return (self.client_address[0] if self.client_address else "") or ""
+    def _request_base_url(self):
+        host = self.headers.get("Host") or "127.0.0.1:8765"
+        return f"http://{host}"
+    def _audit(self, action, target="", detail=""):
+        try:
+            with closing(db()) as con, con:
+                staff_auth.log_audit(
+                    con,
+                    actor=getattr(self, "current_user", None),
+                    action=action,
+                    target=target,
+                    detail=detail,
+                    remote_ip=self._client_ip(),
+                )
+        except Exception:
+            pass
     def auth(self):
-        # A single-machine installation should open on localhost without a login.
-        # Explicit remote binding still requires an operator password.
+        # Check if multi-user staff RBAC is active (any active row in staff_users).
+        raw_path = getattr(self, "path", "/") or "/"
+        path = urlsplit(raw_path).path
+        method = getattr(self, "command", "GET") or "GET"
         hostname=(self.headers.get("Host","").split(":",1)[0] or "").lower()
+        if DB.exists():
+            with closing(db()) as con:
+                multi_user = staff_auth.has_active_users(con)
+                if multi_user:
+                    user = staff_auth.session_user_from_cookie_header(con, self.headers.get("Cookie", ""))
+                    if user is None:
+                        creds = staff_auth.parse_basic_auth(self.headers.get("Authorization", ""))
+                        if creds:
+                            uname, pw = creds
+                            if PASSWORD and uname == "operator" and secrets.compare_digest(pw, PASSWORD):
+                                user = {"id": 0, "username": "operator", "display_name": "Operator", "role": "owner"}
+                            else:
+                                user = staff_auth.authenticate_credentials(con, uname, pw)
+                    con.commit()
+                    if user is None:
+                        accept = self.headers.get("Accept", "")
+                        if method == "GET" and "text/html" in accept and not self.headers.get("Authorization"):
+                            self.redirect("/login?" + urlencode({"next": raw_path}))
+                            return False
+                        self.send_response(401)
+                        self.send_header("WWW-Authenticate", 'Basic realm="El Grande Staff"')
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        return False
+                    self.current_user = user
+                    if not staff_auth.can_access(user["role"], method, path):
+                        self.response_text(
+                            f"Access denied: your role ({user['role']}) does not have permission for this screen.",
+                            403,
+                            "text/plain",
+                        )
+                        return False
+                    return True
+
+        # Single-machine / legacy operator mode (zero breaking changes when no staff accounts exist).
+        self.current_user = {"id": 0, "username": "owner", "display_name": "Owner", "role": "owner"}
         if not PASSWORD:
             if hostname not in ("127.0.0.1","localhost","[::1]"):
                 self.response_headers(403,"text/plain")
@@ -887,9 +1020,47 @@ class Handler(BaseHTTPRequestHandler):
     def _json_response(self,payload,code=200):
         self.response_headers(code,"application/json; charset=utf-8")
         self.wfile.write(json.dumps(payload).encode("utf-8"))
+    def _license_guard_check(self, path, method="GET"):
+        """Enforce embedded scripture integrity and hardware-locked licensing on every request."""
+        if path in ("/brand/tomey.png", "/brand/devoll.png", "/brand/custom-logo.png"):
+            return None
+        inc_id = ""
+        if DB.exists():
+            with closing(db()) as con, con:
+                guard = license_guard.check_runtime_guard(con)
+                if not guard["allowed"]:
+                    if method == "POST" and path == "/license/appeal":
+                        return None
+                    if method == "POST" and path == "/license/activate" and guard.get("allow_activation"):
+                        return None
+                    inc_id = license_guard.dispatch_lockout_incident(con, guard, async_send=True)
+        else:
+            guard = license_guard.check_runtime_guard(None)
+            if not guard["allowed"]:
+                if method == "POST" and path == "/license/appeal":
+                    return None
+                if method == "POST" and path == "/license/activate" and guard.get("allow_activation"):
+                    return None
+                inc_id = license_guard.dispatch_lockout_incident(None, guard, async_send=True)
+        if guard["allowed"]:
+            return None
+        self.response_text(license_guard.render_lockout_page(guard, incident_id=inc_id), 403)
+        return guard
     def do_GET(self):
-        if not self.auth():return
         path=urlsplit(self.path).path
+        if self._license_guard_check(path, "GET") is not None:
+            return
+        if path=="/login":
+            nxt=parse_qs(urlsplit(self.path).query).get("next",["/"])[0]
+            return self.response_text(staff_auth.render_login_page(next_path=nxt))
+        approve_match=re.fullmatch(r"/approve/([A-Za-z0-9_-]{32,96})",path)
+        if approve_match:
+            with closing(db()) as con:
+                code, page_html = quote_approvals.render_public_page(
+                    con, approve_match.group(1), settings=office_settings.existing()
+                )
+            return self.response_text(page_html, code)
+        if not self.auth():return
         if path in ("/brand/tomey.png","/brand/devoll.png"):
             asset=Path(__file__).resolve().parent/"brand"/path.rsplit("/",1)[-1]
             if not asset.is_file():
@@ -931,6 +1102,8 @@ class Handler(BaseHTTPRequestHandler):
                 "payment-synced":"Checked payment gateway for completed payments.",
                 "invoice-texted":"Invoice summary and payment link texted to the customer.",
                 "reminder-texted":"Payment reminder texted to the customer.",
+                "quote-texted":"Quote and approval link texted to the customer.",
+                "approval-created":"Customer one-click quote approval link generated.",
             }
             page=render_ticket(int(ticket_match.group(1)),notice=notice_map.get(notice_key,""))
             if page is not None:
@@ -1134,6 +1307,66 @@ class Handler(BaseHTTPRequestHandler):
             with closing(db()) as con:
                 body=accountant_export.render_page(con,year=year_val)
             return self.response_text(shop_ui.page_shell(body))
+        if path=="/staff":
+            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
+            with closing(db()) as con:
+                page=staff_auth.render_staff_page(con, current_user=getattr(self,"current_user",{}), status=st_msg)
+            return self.response_text(page)
+        if path=="/owner-vault":
+            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
+            with closing(db()) as con:
+                unlocked=owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie",""))
+                page=owner_vault.render_vault_page(
+                    con,
+                    unlocked=unlocked,
+                    status=st_msg,
+                    env_settings=office_settings.existing(),
+                )
+            return self.response_text(page)
+        if path=="/license":
+            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
+            with closing(db()) as con:
+                page=license_guard.render_license_page(con, status=st_msg)
+            return self.response_text(page)
+        if path=="/recurring":
+            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
+            with closing(db()) as con:
+                page=recurring_plans.render_page(con, status=st_msg, settings=office_settings.existing())
+            return self.response_text(page)
+        if path=="/reports/quickbooks.csv":
+            q=parse_qs(urlsplit(self.path).query)
+            try:
+                year_val=accountant_export.parse_year(q.get("year",[""])[0])
+            except ValueError as ex:
+                return self.response_text(str(ex),400,"text/plain")
+            with closing(db()) as con:
+                data=accountant_export.build_summary(con, year_val)
+            csv_body=accountant_export.quickbooks_csv(data).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type","text/csv; charset=utf-8")
+            self.send_header("Content-Disposition",f'attachment; filename="quickbooks-online-{year_val}.csv"')
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length",str(len(csv_body)))
+            self.end_headers()
+            self.wfile.write(csv_body)
+            return
+        if path=="/reports/quickbooks.iif":
+            q=parse_qs(urlsplit(self.path).query)
+            try:
+                year_val=accountant_export.parse_year(q.get("year",[""])[0])
+            except ValueError as ex:
+                return self.response_text(str(ex),400,"text/plain")
+            with closing(db()) as con:
+                data=accountant_export.build_summary(con, year_val)
+            iif_body=accountant_export.quickbooks_iif(data).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type","text/plain; charset=utf-8")
+            self.send_header("Content-Disposition",f'attachment; filename="quickbooks-desktop-{year_val}.iif"')
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length",str(len(iif_body)))
+            self.end_headers()
+            self.wfile.write(iif_body)
+            return
         if path=="/reports/accountant.zip":
             q=parse_qs(urlsplit(self.path).query)
             try:
@@ -1201,9 +1434,134 @@ class Handler(BaseHTTPRequestHandler):
             return self.response_text(data.getvalue(),typ="text/csv; charset=utf-8")
         return self.response_text("Not found",404,"text/plain")
     def do_POST(self):
+        pre_path=urlsplit(self.path).path
+        if self._license_guard_check(pre_path, "POST") is not None:
+            return
+        if pre_path == "/license/appeal":
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            if not origin or origin != f"http://{host}":
+                return self.response_text("Same-origin action required", 403, "text/plain")
+            sz = int(self.headers.get("Content-Length", "0") or 0)
+            if sz <= 0 or sz > 16384:
+                return self.response_text("Invalid appeal submission", 400, "text/plain")
+            form = {k: v[0] for k, v in parse_qs(self.rfile.read(sz).decode("utf-8", "replace")).items()}
+            with closing(db()) as con, con:
+                guard_pre = license_guard.check_runtime_guard(con)
+                try:
+                    res = license_guard.submit_lockout_appeal(
+                        con,
+                        guard_pre,
+                        contact_name=form.get("contact_name", ""),
+                        contact_info=form.get("contact_info", ""),
+                        order_number=form.get("order_number", ""),
+                        explanation=form.get("explanation", ""),
+                    )
+                except ValueError as ex:
+                    return self.response_text(
+                        license_guard.render_lockout_page(guard_pre, error=str(ex)), 400
+                    )
+            if res["delivered"]:
+                msg = f"Your appeal has been sent to Tomey General Company LLC under Reference {res['incident_id']}. We will review your case individually."
+            else:
+                msg = f"Your appeal was saved locally under Reference {res['incident_id']}, but this computer could not reach the internet right now. Please call us with Reference {res['incident_id']} and your Machine ID."
+            return self.response_text(
+                license_guard.render_lockout_page(guard_pre, appeal_notice=msg, incident_id=res["incident_id"]),
+                200,
+            )
+        if pre_path == "/license/activate":
+            with closing(db()) as con:
+                guard_pre = license_guard.check_runtime_guard(con)
+            if not guard_pre["allowed"]:
+                origin = self.headers.get("Origin")
+                host = self.headers.get("Host", "")
+                if not origin or origin != f"http://{host}":
+                    return self.response_text("Same-origin action required", 403, "text/plain")
+                if not guard_pre.get("allow_activation"):
+                    return self.response_text(license_guard.render_lockout_page(guard_pre), 403)
+                sz = int(self.headers.get("Content-Length", "0") or 0)
+                if sz <= 0 or sz > 16384:
+                    return self.response_text(license_guard.render_lockout_page(guard_pre, error="Invalid license submission."), 400)
+                form = {k: v[0] for k, v in parse_qs(self.rfile.read(sz).decode("utf-8", "replace")).items()}
+                try:
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        license_guard.activate_license(
+                            con,
+                            form.get("license_key", ""),
+                            actor={"username": "owner", "role": "owner"},
+                            remote_ip=self._client_ip(),
+                        )
+                except PermissionError as ex:
+                    return self.response_text(license_guard.render_lockout_page(guard_pre, error=str(ex)), 403)
+                return self.redirect("/license?status=activated")
+        if pre_path=="/login":
+            sz=int(self.headers.get("Content-Length","0") or 0)
+            if sz<=0 or sz>8192:
+                return self.response_text(staff_auth.render_login_page("Invalid login submission."),400)
+            form={k:v[0] for k,v in parse_qs(self.rfile.read(sz).decode("utf-8","replace")).items()}
+            nxt=form.get("next","/")
+            if not nxt.startswith("/") or nxt.startswith("//"):
+                nxt="/"
+            with closing(db()) as con, con:
+                user=staff_auth.authenticate_credentials(con, form.get("username",""), form.get("password",""))
+                if user is None:
+                    return self.response_text(staff_auth.render_login_page("Invalid username or password.", next_path=nxt), 401)
+                tok=staff_auth.create_session(con, user["id"])
+                staff_auth.log_audit(con, actor=user, action="staff_login", target=user["username"], remote_ip=self._client_ip())
+            self.send_response(303)
+            self.send_header("Location", nxt)
+            self.send_header("Set-Cookie", f"{staff_auth.SESSION_COOKIE}={tok}; HttpOnly; SameSite=Lax; Path=/; Max-Age={staff_auth.SESSION_TTL_HOURS*3600}")
+            self.send_header("Cache-Control","no-store")
+            self.end_headers()
+            return
+        if pre_path=="/logout":
+            jar_hdr=self.headers.get("Cookie","")
+            from http.cookies import SimpleCookie
+            jar=SimpleCookie()
+            try: jar.load(jar_hdr)
+            except Exception: pass
+            m=jar.get(staff_auth.SESSION_COOKIE)
+            if m and m.value:
+                with closing(db()) as con, con:
+                    u=staff_auth.session_user_from_cookie_header(con, jar_hdr)
+                    staff_auth.destroy_session(con, m.value)
+                    if u:
+                        staff_auth.log_audit(con, actor=u, action="staff_logout", target=u["username"], remote_ip=self._client_ip())
+            self.send_response(303)
+            self.send_header("Location","/login")
+            self.send_header("Set-Cookie", f"{staff_auth.SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+            self.send_header("Cache-Control","no-store")
+            self.end_headers()
+            return
+        approve_post=re.fullmatch(r"/approve/([A-Za-z0-9_-]{32,96})", pre_path)
+        if approve_post:
+            sz=int(self.headers.get("Content-Length","0") or 0)
+            if sz<=0 or sz>16384:
+                return self.response_text("Invalid submission",400,"text/plain")
+            form={k:v[0] for k,v in parse_qs(self.rfile.read(sz).decode("utf-8","replace")).items()}
+            tok=approve_post.group(1)
+            try:
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    quote_approvals.record_decision(
+                        con,
+                        tok,
+                        decision=form.get("decision",""),
+                        signed_name=form.get("signed_name",""),
+                        customer_notes=form.get("customer_notes",""),
+                        remote_ip=self._client_ip(),
+                    )
+                return self.redirect(f"/approve/{tok}")
+            except (ValueError, LookupError) as ex:
+                with closing(db()) as con:
+                    code, page_html = quote_approvals.render_public_page(
+                        con, tok, error=str(ex), settings=office_settings.existing()
+                    )
+                return self.response_text(page_html, 400 if code == 200 else code)
         if not self.auth():return
         origin=self.headers.get("Origin")
-        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/")) and not origin:
+        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/", "/staff/", "/owner-vault/", "/license/", "/recurring/", "/automation/")) and not origin:
             return self.response_text("Same-origin action required",403,"text/plain")
         if origin:
             expected=f"http://{self.headers.get('Host')}"
@@ -1370,6 +1728,7 @@ class Handler(BaseHTTPRequestHandler):
                     con.execute("BEGIN IMMEDIATE")
                     pos_store.init(con)
                     pos_store.refund_sale(con, int(data.get("sale_id") or 0), reason=data.get("reason", "Customer return"))
+                    staff_auth.log_audit(con, actor=getattr(self, "current_user", None), action="pos_refund", target=f"sale#{data.get('sale_id')}", detail=data.get("reason",""), remote_ip=self._client_ip())
                 return self.redirect("/pos?tab=reports&status=refund-done")
             if path == "/inventory/reorder/save":
                 with closing(db()) as con, con:
@@ -1396,6 +1755,223 @@ class Handler(BaseHTTPRequestHandler):
                         con, order_id, vendor_email=data.get("vendor_email"), settings=office_settings.existing()
                     )
                 return self.redirect(f"/purchases/{order_id}")
+            if path == "/license/activate":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    guard_before = license_guard.check_runtime_guard(con)
+                    if not guard_before.get("allow_activation"):
+                        return self.response_text(license_guard.render_lockout_page(guard_before), 403)
+                    try:
+                        license_guard.activate_license(
+                            con,
+                            data.get("license_key", ""),
+                            actor=getattr(self, "current_user", None),
+                            remote_ip=self._client_ip(),
+                        )
+                    except PermissionError as ex:
+                        if not guard_before["allowed"]:
+                            return self.response_text(
+                                license_guard.render_lockout_page(guard_before, error=str(ex)), 403
+                            )
+                        return self.response_text(
+                            license_guard.render_license_page(con, error=str(ex)), 403
+                        )
+                return self.redirect("/license?status=activated")
+            if path == "/owner-vault/seal":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    auth_key, vtok = owner_vault.seal_vault(
+                        con,
+                        password=data.get("vault_password", ""),
+                        confirm_password=data.get("vault_password_confirm", ""),
+                        initial_settings=data,
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                    page = owner_vault.render_vault_page(
+                        con,
+                        unlocked=True,
+                        one_time_key=auth_key,
+                        env_settings=office_settings.existing(),
+                    )
+                body_bytes = page.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}={vtok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={owner_vault.VAULT_SESSION_TTL_MINUTES * 60}")
+                self.end_headers()
+                self.wfile.write(body_bytes)
+                return
+            if path == "/owner-vault/unlock":
+                try:
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        vtok = owner_vault.unlock_vault(
+                            con,
+                            password=data.get("vault_password", ""),
+                            auth_key=data.get("auth_key", ""),
+                            actor=getattr(self, "current_user", None),
+                            remote_ip=self._client_ip(),
+                        )
+                except PermissionError as ex:
+                    with closing(db()) as con:
+                        page = owner_vault.render_vault_page(
+                            con,
+                            unlocked=False,
+                            error=str(ex),
+                            env_settings=office_settings.existing(),
+                        )
+                    return self.response_text(page, 403)
+                self.send_response(303)
+                self.send_header("Location", "/owner-vault?status=unlocked")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}={vtok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={owner_vault.VAULT_SESSION_TTL_MINUTES * 60}")
+                self.end_headers()
+                return
+            if path == "/owner-vault/lock":
+                with closing(db()) as con, con:
+                    owner_vault.lock_vault_session(
+                        con,
+                        self.headers.get("Cookie", ""),
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                self.send_response(303)
+                self.send_header("Location", "/owner-vault?status=locked")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+                self.end_headers()
+                return
+            if path == "/owner-vault/save":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                        raise PermissionError("Unlock the Owner Vault with both your password and 48-character authorization key first.")
+                    owner_vault.save_locked_settings(
+                        con,
+                        data,
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                return self.redirect("/owner-vault?status=saved")
+            if path == "/owner-vault/rotate":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                        raise PermissionError("Unlock the Owner Vault first before rotating keys.")
+                    new_key, vtok = owner_vault.rotate_vault_credentials(
+                        con,
+                        current_password=data.get("current_password", ""),
+                        current_auth_key=data.get("current_auth_key", ""),
+                        new_password=data.get("new_password", ""),
+                        confirm_new_password=data.get("confirm_new_password", ""),
+                        actor=getattr(self, "current_user", None),
+                        remote_ip=self._client_ip(),
+                    )
+                    page = owner_vault.render_vault_page(
+                        con,
+                        unlocked=True,
+                        one_time_key=new_key,
+                        env_settings=office_settings.existing(),
+                    )
+                body_bytes = page.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+                self.send_header("Set-Cookie", f"{owner_vault.VAULT_COOKIE}={vtok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={owner_vault.VAULT_SESSION_TTL_MINUTES * 60}")
+                self.end_headers()
+                self.wfile.write(body_bytes)
+                return
+            if path == "/staff/create":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    req_role = str(data.get("role", "tech") or "tech").strip().lower()
+                    if req_role == "owner" and owner_vault.is_sealed(con):
+                        if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                            raise PermissionError("Unlock the Owner Vault (/owner-vault) before creating an Owner account.")
+                    uid = staff_auth.create_user(
+                        con,
+                        username=data.get("username", ""),
+                        display_name=data.get("display_name", ""),
+                        role=req_role,
+                        password=data.get("password", ""),
+                    )
+                    staff_auth.log_audit(
+                        con,
+                        actor=getattr(self, "current_user", None),
+                        action="staff_created",
+                        target=f"user#{uid}:{data.get('username','').strip().lower()}",
+                        detail=f"role={req_role}",
+                        remote_ip=self._client_ip(),
+                    )
+                return self.redirect("/staff?status=created")
+            staff_upd = re.fullmatch(r"/staff/([0-9]+)/update", path)
+            if staff_upd:
+                uid = int(staff_upd.group(1))
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    if owner_vault.is_sealed(con):
+                        existing_u = con.execute("SELECT role FROM staff_users WHERE id = ?", (uid,)).fetchone()
+                        target_role = str(data.get("role", "") or "").strip().lower()
+                        if (existing_u and existing_u["role"] == "owner") or target_role == "owner":
+                            if not owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie", "")):
+                                raise PermissionError("Unlock the Owner Vault (/owner-vault) before modifying an Owner account.")
+                    staff_auth.update_user(
+                        con,
+                        uid,
+                        role=data.get("role"),
+                        active=int(data.get("active", "1")),
+                        new_password=data.get("new_password", ""),
+                    )
+                    staff_auth.log_audit(
+                        con,
+                        actor=getattr(self, "current_user", None),
+                        action="staff_updated",
+                        target=f"user#{uid}",
+                        detail=f"role={data.get('role')} active={data.get('active')}",
+                        remote_ip=self._client_ip(),
+                    )
+                return self.redirect("/staff?status=updated")
+            if path == "/recurring/save":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    pid = recurring_plans.save_plan(con, data)
+                    staff_auth.log_audit(con, actor=getattr(self, "current_user", None), action="recurring_saved", target=f"plan#{pid}", detail=data.get("plan_name", ""), remote_ip=self._client_ip())
+                return self.redirect("/recurring?status=saved")
+            rec_tog = re.fullmatch(r"/recurring/([0-9]+)/toggle", path)
+            if rec_tog:
+                pid = int(rec_tog.group(1))
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    recurring_plans.toggle_plan(con, pid, data.get("active", "1") == "1")
+                return self.redirect("/recurring?status=toggled")
+            if path == "/recurring/run":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    res = recurring_plans.run_due_plans(con)
+                    staff_auth.log_audit(con, actor=getattr(self, "current_user", None), action="recurring_run", target="plans", detail=f"created={len(res['created'])}", remote_ip=self._client_ip())
+                return self.redirect("/recurring?status=" + ("ran-created" if res["created"] else "ran-none"))
+            if path == "/automation/reminders/run":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    res = auto_reminders.run_all_due(con, settings=office_settings.existing(), force=True)
+                    staff_auth.log_audit(
+                        con,
+                        actor=getattr(self, "current_user", None),
+                        action="reminders_run",
+                        target="automation",
+                        detail=f"appts={len(res['appointments_sent'])} overdue={len(res['overdue_sent'])}",
+                        remote_ip=self._client_ip(),
+                    )
+                return self.redirect("/settings?status=reminders-ran#automation-settings")
             if path == "/payments/sync":
                 with closing(db()) as con, con:
                     payment_gateways.sync_pending_checkouts(con, settings=office_settings.existing())
@@ -1403,18 +1979,24 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/settings/save-gateways":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError, OSError):
                     return self.redirect("/settings?status=gateways-failed#payment-gateways")
                 return self.redirect("/settings?status=gateways-saved#payment-gateways")
             if path == "/settings/save-automation":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError, OSError):
                     return self.redirect("/settings?status=automation-failed#automation-settings")
                 return self.redirect("/settings?status=automation-saved#automation-settings")
             if path == "/settings/save-pos":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError, OSError):
                     return self.redirect("/settings?status=pos-failed")
                 return self.redirect("/settings?status=pos-saved")
@@ -1534,6 +2116,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/settings/save-trade":
                 try:
                     office_settings.save(data)
+                except PermissionError:
+                    raise
                 except (ValueError,OSError):
                     return self.redirect("/settings?status=trade-failed")
                 return self.redirect("/settings?status=trade-saved")
@@ -1555,12 +2139,16 @@ class Handler(BaseHTTPRequestHandler):
                         subprocess.run(
                             ["systemctl","--user","enable","--now","el-grande-outreach-send.timer"],
                             capture_output=True,text=True,timeout=15)
+                except PermissionError:
+                    raise
                 except (ValueError,OSError,subprocess.SubprocessError):
                     return self.redirect("/settings?status=outreach-failed")
                 return self.redirect("/settings?status=outreach-saved")
             if path=="/settings/save-bank":
                 try:
                     office_settings.save_bank(data)
+                except PermissionError:
+                    raise
                 except (ValueError,OSError):
                     return self.redirect("/settings?status=bank-failed")
                 return self.redirect("/settings?status=bank-saved")
@@ -1580,7 +2168,7 @@ class Handler(BaseHTTPRequestHandler):
                 ident="manual:"+secrets.token_hex(16)
                 ident_id,_=create_ticket(data,ident)
             else:
-                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part|email-quote|email-invoice|email-reminder|text-invoice|text-reminder|payment-link|sync-payment)",path)
+                found=re.fullmatch(r"/ticket/(\d+)/(update|finalize|complete|suggest|payment|pay-in-full|void-payment|part|email-quote|text-quote|approval-link|email-invoice|email-reminder|text-invoice|text-reminder|payment-link|sync-payment)",path)
                 if not found:return self.response_text("Not found",404,"text/plain")
                 ident_id=int(found.group(1))
                 action=found.group(2)
@@ -1593,11 +2181,23 @@ class Handler(BaseHTTPRequestHandler):
                     pay_invoice_in_full(ident_id)
                     if data.get("next")=="/":
                         return self.redirect("/")
-                if action=="void-payment":void_customer_payment(ident_id,data)
+                if action=="void-payment":
+                    void_customer_payment(ident_id,data)
+                    self._audit("payment_voided", f"ticket#{ident_id}", data.get("reason",""))
                 if action=="part":save_part(ident_id,data.get("supplier",""),data.get("sku",""),data.get("quantity","1"))
                 if action=="email-quote":
                     email_quote(ident_id,data.get("customer_email"))
                     return self.redirect(f"/ticket/{ident_id}?notice=quote-sent")
+                if action=="text-quote":
+                    text_quote(ident_id,data.get("customer_phone"))
+                    return self.redirect(f"/ticket/{ident_id}?notice=quote-texted")
+                if action=="approval-link":
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        quote_approvals.get_or_create_approval(
+                            con, ident_id, settings=office_settings.existing(), request_base_url=self._request_base_url()
+                        )
+                    return self.redirect(f"/ticket/{ident_id}?notice=approval-created")
                 if action=="email-invoice":
                     email_invoice(ident_id,data.get("customer_email"))
                     return self.redirect(f"/ticket/{ident_id}?notice=invoice-sent")
@@ -1629,6 +2229,8 @@ class Handler(BaseHTTPRequestHandler):
                         )
                     return self.redirect(f"/ticket/{ident_id}?notice=payment-synced")
             return self.redirect(f"/ticket/{ident_id}")
+        except PermissionError as ex:
+            self.response_text("Forbidden: "+html.escape(str(ex)),403)
         except (ValueError,LookupError,KeyError) as ex:
             self.response_text("Cannot complete operation: "+html.escape(str(ex)),400)
         except Exception:
@@ -1643,6 +2245,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init()
+    cov_ok, _cov_digest, broken_mods = license_guard.verify_covenant_integrity()
+    if not cov_ok:
+        log.error("EL GRANDE INTEGRITY LOCKOUT ACTIVE (broken=%s) — serving legal lockout notice.", broken_mods)
     if BIND not in ("127.0.0.1","::1","localhost") and os.getenv("ABD_ALLOW_REMOTE")!="yes":
         raise SystemExit("Refusing remote bind; use a TLS/authenticated reverse proxy and ABD_ALLOW_REMOTE=yes")
     if BIND not in ("127.0.0.1","::1","localhost") and not PASSWORD:
@@ -1656,6 +2261,7 @@ def main():
     threading.Thread(target=bank_poller,daemon=True).start()
     threading.Thread(target=backup_poller,daemon=True).start()
     threading.Thread(target=payment_poller,daemon=True).start()
+    threading.Thread(target=automation_poller,daemon=True).start()
     if any(os.getenv(p+"_URL") for p in ("ABD_DETROIT_AXLE","ABD_AUTOZONE","ABD_PARTS_FEED")):
         threading.Thread(target=parts_poller,daemon=True).start()
     else:log.warning("Mailbox importer disabled; configure ABD_IMAP_USER and ABD_IMAP_APP_PASSWORD")
