@@ -952,8 +952,7 @@ class QwenController:
                     fact_ids = [fact["id"] for fact in selected_facts]
                     user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
                     if plain_benefit_paragraph:
-                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8"))
-                                        + PROMPT_OVERHEAD_BYTES + output_tokens)
+                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8")))
                     else:
                         wrapper_schema = {"type":"object","properties":{
                             "value":value_schema,
