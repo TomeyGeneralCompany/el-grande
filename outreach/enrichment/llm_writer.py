@@ -663,7 +663,8 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "evidence supplied by the controller. Use enough plain-language detail to make "
         "the reason clear without adding unsupported claims. "
         "STYLE: courteous, plain language, no exclamation marks, no em dash, "
-        "no markdown."
+        "no markdown. Write ONE single continuous paragraph with NO line breaks, "
+        "NO newlines, NO blank lines, and NO bullet points."
     )
     extra_instructions = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
     if extra_instructions:
@@ -706,8 +707,14 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 reason = f"controller request failed ({type(exc).__name__})"
             log.warning("Qwen %s paragraph request failed for %r: %s",
                         section, lead.get("name"), reason)
+            if isinstance(exc, ControllerUnavailable) and "HTTP 422" in reason and attempt < 2:
+                hint = reason
+                if "multiple paragraphs" in reason.lower():
+                    hint = "write ONE single continuous paragraph with NO line breaks, NO blank lines, and NO bullet points"
+                last_errors = [hint]
+                continue
             if diagnostics is not None:
-                diagnostics.update({"section": section, "reason": reason})
+                diagnostics.update({"section": section, "reason": reason, "attempt": attempt + 1})
             return None
         text = _clean(result.get("text"))
         last_errors = _section_gate_errors(
