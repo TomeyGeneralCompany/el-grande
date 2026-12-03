@@ -488,7 +488,10 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         output_numbers = normalize_numbers(checked_text)
         unsupported_numbers = sorted(output_numbers - cited_numbers)
         if unsupported_numbers:
-            errors.append("contains a numerical detail not present in verified website evidence")
+            shown = ", ".join(unsupported_numbers[:5])
+            errors.append(
+                f"contains a numerical detail not present in verified website evidence ({shown})"
+            )
     elif re.search(r"\d|[$€£%]", checked_text):
         errors.append("contains a number or price-like claim")
     banned = next((term for term in (
@@ -666,7 +669,8 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "no markdown. Write ONE single continuous paragraph of smooth prose sentences "
         "with NO line breaks, NO blank lines, NO bullet points, NO numbered lists "
         "(never write 1., 2., 3.), and NO digits anywhere. Always address the reader "
-        "directly as you/your (never they, their, them, the business, or the company)."
+        "directly as you/your (never they, their, them, the business, or the company). "
+        "Never print internal evidence IDs such as c1f1 or bracketed citations in your text."
     )
     extra_instructions = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
     if extra_instructions:
@@ -723,7 +727,18 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
             if diagnostics is not None:
                 diagnostics.update({"section": section, "reason": reason, "attempt": attempt + 1})
             return None
-        text = _clean(result.get("text"))
+        raw_text = str(result.get("text") or "")
+        # Strip leaked internal controller evidence IDs like (c1f1), [c1f1, c1f2], or (evidence: c1f1)
+        raw_text = re.sub(
+            r"\s*[\(\[]\s*(?:(?:evidence|source|ref|fact)s?\s*[:=]?\s*)?(?:c\d+f\d+(?:\s*[,;&]\s*c\d+f\d+)*)\s*[\)\]]",
+            "",
+            raw_text,
+            flags=re.IGNORECASE,
+        )
+        raw_text = re.sub(r"\bc\d+f\d+\b", "", raw_text, flags=re.IGNORECASE)
+        # Strip numbered-list markers like "1. " or "2) " that small models sometimes emit between sentences
+        raw_text = re.sub(r"(?:^|(?<=[.!?]\s)|(?<=\n))\s*\d+[\.)]\s+", "", raw_text)
+        text = _clean(raw_text)
         last_errors = _section_gate_errors(
             section, text, lead=lead, research=research, service=service)
         if not last_errors:
