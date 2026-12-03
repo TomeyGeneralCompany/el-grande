@@ -189,7 +189,12 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
             text_tpl = custom
             if not phone and "{phone}" in text_tpl:
                 if "||" in text_tpl or "\n" in text_tpl:
-                    text_tpl = text_tpl.replace("{phone}", "")
+                    sep = " || " if "||" in text_tpl else "\n"
+                    kept = [
+                        part for part in re.split(r"\s*\|\|\s*|\r?\n", text_tpl)
+                        if "{phone}" not in part
+                    ]
+                    text_tpl = sep.join(kept)
                 else:
                     text_tpl = re.sub(r",?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?", " ", text_tpl, flags=re.IGNORECASE)
                     text_tpl = re.sub(r"\s+,", ",", text_tpl)

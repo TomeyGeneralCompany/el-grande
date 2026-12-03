@@ -31,10 +31,9 @@ def render_summary(result: dict) -> str:
     """Create a GitHub Actions summary with untrusted content HTML-escaped."""
     esc = lambda value: html.escape(str(value or ""), quote=True)
     lines = [
-        "<h1>El Grande website email preview</h1>",
-        "<p><strong>Preview engine:</strong> Laptop runner's local Qwen with this pull request's controller.</p>",
-        f"<p><strong>Business:</strong> {esc(result.get('name'))}<br>",
-        f"<strong>Website:</strong> {esc(result.get('website'))}</p>",
+        "<h1>Step 1: First-Contact Outreach Email Preview (No Send)</h1>",
+        f"<p><strong>Prospect Business:</strong> {esc(result.get('name'))}<br>",
+        f"<strong>Scanned Website:</strong> {esc(result.get('website'))}</p>",
     ]
     recipient = result.get("recipient")
     if recipient:
@@ -50,6 +49,23 @@ def render_summary(result: dict) -> str:
         lines.append(f"<p><strong>Recipient:</strong> {esc(recipient)}{source_label}</p>")
     else:
         lines.append("<p><strong>Recipient:</strong> No contact information provided on the website; no recipient is set.</p>")
+
+    for idx, email_data in enumerate(result.get("emails", [])):
+        num = int(email_data.get("number") or (idx + 1))
+        label = "First-Contact Email" if num == 1 else f"Follow-Up Email {num}"
+        open_attr = " open" if num == 1 else ""
+        lines.extend([
+            f"<details{open_attr}><summary><strong>{esc(label)} (Email {num})</strong> — "
+            f"{esc(email_data.get('subject'))}</summary>",
+            f"<p><strong>Subject:</strong> {esc(email_data.get('subject'))}</p>",
+        ])
+        if recipient:
+            lines.append(f"<p><strong>To (display only):</strong> {esc(recipient)}</p>")
+        services = email_data.get("services") or []
+        lines.append("<p><strong>Controller-selected services:</strong> "
+                     + esc(", ".join(services)) + "</p>")
+        lines.extend(["<pre>", esc(email_data.get("body")), "</pre></details>"])
+
     lines.extend(["<h2>Website evidence</h2>", "<ul>"])
     for fact in result.get("research", []):
         if isinstance(fact, dict):
@@ -64,20 +80,7 @@ def render_summary(result: dict) -> str:
         lines.append(f"<li><strong>{'PASS' if passed is True else 'FAIL'}</strong> — "
                      f"{esc(gate.replace('_', ' '))}</li>")
     lines.append("</ul>")
-    for email_data in result.get("emails", []):
-        lines.extend([
-            f"<details><summary>Email {int(email_data.get('number') or 0)} — "
-            f"{esc(email_data.get('subject'))}</summary>",
-            f"<p><strong>Subject:</strong> {esc(email_data.get('subject'))}</p>",
-        ])
-        if recipient:
-            lines.append(f"<p><strong>To (display only):</strong> {esc(recipient)}</p>")
-        services = email_data.get("services") or []
-        lines.append("<p><strong>Controller-selected services:</strong> "
-                     + esc(", ".join(services)) + "</p>")
-        lines.extend(["<pre>", esc(email_data.get("body")), "</pre></details>"])
     return "\n".join(lines) + "\n"
-
 
 def render_artifact(result: dict) -> str:
     """Wrap the escaped preview summary as a readable downloadable HTML draft."""

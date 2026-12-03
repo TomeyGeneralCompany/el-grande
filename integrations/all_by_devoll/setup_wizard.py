@@ -7,18 +7,18 @@ import readiness
 import trade_config
 
 STARTER_TEMPLATE = {
-    "OUTREACH_TEMPLATE_GREETING": "Hi, this is {sender} with {company}.",
+    "OUTREACH_TEMPLATE_GREETING": "Hi, this is {sender} from {company}.",
     "OUTREACH_TEMPLATE_INTRO": (
-        "We are a {tagline} based in {location}, and we provide {services}."
+        "We are a {tagline} based in {location}, serving the local area with {services}."
     ),
     "OUTREACH_TEMPLATE_RESEARCH_INTRO": (
-        "After looking at your website, we believe you would benefit from:"
+        "We were looking at your website, and we believe that we would be able to help you out with:"
     ),
     "OUTREACH_TEMPLATE_INVITATION": (
-        "If you would like to reach out to us for a quote, feel free to contact us in whichever way you deem most convenient: || {phone} || {email} || {website}"
+        "If any of this interests you, and you would like to get in touch with us, feel free to choose from our many options: || You can reply to this email ({email}) || Call us at {phone} || Or get a hold of us through our website at {website}"
     ),
     "OUTREACH_TEMPLATE_CLOSING": (
-        "Thank you for taking your time to read our message, and we look forward to hearing from you. Have a blessed day."
+        "Thank you, and have a blessed day."
     ),
     "OUTREACH_TEMPLATE_SUBJECTS": "a local service question | following up | closing the loop",
     "OUTREACH_REPLY_NOTE": (
@@ -95,7 +95,11 @@ def _preview_parts(merged):
     inv_tpl = str(merged.get("OUTREACH_TEMPLATE_INVITATION") or "")
     if not phone and "{phone}" in inv_tpl:
         if "||" in inv_tpl or "\n" in inv_tpl:
-            inv_tpl = inv_tpl.replace("{phone}", "")
+            sep = " || " if "||" in inv_tpl else "\n"
+            inv_tpl = sep.join(
+                part for part in re.split(r"\s*\|\|\s*|\r?\n", inv_tpl)
+                if "{phone}" not in part
+            )
         else:
             inv_tpl = re.sub(r",?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?", " ", inv_tpl, flags=re.IGNORECASE)
             inv_tpl = re.sub(r"\s+,", ",", inv_tpl)
@@ -206,11 +210,11 @@ def page(settings, error="", notice="", nonce=""):
             "var services=rawSrv.split(/[;\n]+/).map(function(s){var i=s.indexOf(':');return (i>=0?s.slice(i+1):s).trim();}).filter(Boolean).join(', ')||'your listed services';"
             "var subjs=val('OUTREACH_TEMPLATE_SUBJECTS','a local service question').split('|').map(function(s){return s.trim();}).filter(Boolean);"
             "set('pv-subject',subjs[0]||'a local service question');"
-            "set('pv-greeting',sub(val('OUTREACH_TEMPLATE_GREETING','Hi, this is {sender} with {company}.'),{business_name:'Oak Street Bistro',prospect_name:'Oak Street Bistro',sender:sender,title:title,company:company}));"
+            "set('pv-greeting',sub(val('OUTREACH_TEMPLATE_GREETING','Hi, this is {sender} from {company}.'),{business_name:'Oak Street Bistro',prospect_name:'Oak Street Bistro',sender:sender,title:title,company:company}));"
             "set('pv-intro',sub(val('OUTREACH_TEMPLATE_INTRO',''),{sender:sender,title:title,business_name:company,company:company,tagline:tagline,location:loc,services:services}).replace(/,\s*,/g,','));"
             "set('pv-research',sub(val('OUTREACH_TEMPLATE_RESEARCH_INTRO',''),{business_name:'Oak Street Bistro',prospect_name:'Oak Street Bistro',company:company}));"
             "var invTpl=val('OUTREACH_TEMPLATE_INVITATION','');"
-            "if(!phone&&invTpl.indexOf('{phone}')>=0){invTpl=(invTpl.indexOf('||')>=0||invTpl.indexOf('\n')>=0)?invTpl.split('{phone}').join(''):invTpl.replace(/,?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?/ig,' ').replace(/\s+,/g,',');}"
+            "if(!phone&&invTpl.indexOf('{phone}')>=0){invTpl=(invTpl.indexOf('||')>=0||invTpl.indexOf('\n')>=0)?invTpl.split(/\s*\|\|\s*|\r?\n/).filter(function(p){return p.indexOf('{phone}')<0;}).join(' || '):invTpl.replace(/,?\s*(?:or\s+)?(?:call|phone|at)?\s*\{phone\}\s*,?/ig,' ').replace(/\s+,/g,',');}"
             "var invRendered=(invTpl.indexOf('||')>=0||invTpl.indexOf('\n')>=0)?invTpl.split(/\s*\|\|\s*|\r?\n/).map(function(p){return sub(p,{email:email,phone:phone,website:website,business_name:company,company:company});}).filter(Boolean).join('\n'):sub(invTpl,{email:email,phone:phone,website:website,business_name:company,company:company});"
             "set('pv-invitation',invRendered);"
             "set('pv-closing',sub(val('OUTREACH_TEMPLATE_CLOSING',''),{sender:sender,title:title,business_name:company,company:company}));"

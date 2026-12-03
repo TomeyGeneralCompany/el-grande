@@ -101,11 +101,11 @@ jobs:
       OUTREACH_LOCATION: ${{ inputs.your_location }}
       OUTREACH_PHONE: ${{ inputs.your_phone }}
       OUTREACH_WHAT_YOU_SELL: ${{ inputs.what_you_sell }}
-      OUTREACH_TEMPLATE_GREETING: "Hi, this is {sender} with {company}."
-      OUTREACH_TEMPLATE_INTRO: "We are a {tagline} based in {location}, and we provide {services}."
-      OUTREACH_TEMPLATE_RESEARCH_INTRO: "After looking at your website, we believe you would benefit from:"
-      OUTREACH_TEMPLATE_INVITATION: "If you would like to reach out to us for a quote, feel free to contact us in whichever way you deem most convenient: || {phone} || {email} || {website}"
-      OUTREACH_TEMPLATE_CLOSING: "Thank you for taking your time to read our message, and we look forward to hearing from you. Have a blessed day."
+      OUTREACH_TEMPLATE_GREETING: "Hi, this is {sender} from {company}."
+      OUTREACH_TEMPLATE_INTRO: "We are a {tagline} based in {location}, serving the local area with {services}."
+      OUTREACH_TEMPLATE_RESEARCH_INTRO: "We were looking at your website, and we believe that we would be able to help you out with:"
+      OUTREACH_TEMPLATE_INVITATION: "If any of this interests you, and you would like to get in touch with us, feel free to choose from our many options: || You can reply to this email ({email}) || Call us at {phone} || Or get a hold of us through our website at {website}"
+      OUTREACH_TEMPLATE_CLOSING: "Thank you, and have a blessed day."
       EL_GRANDE_PAYMENT_URL: ${{ inputs.pay_now_url }}
       PREVIEW_WEBSITE: ${{ inputs.business_website }}
       PREVIEW_NAME: ${{ inputs.business_name }}
@@ -123,7 +123,51 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install --upgrade pip flask httpx dnspython python-dotenv reportlab
 
-      - name: Render sample customer desk emails (Quote, Invoice, Reminder — no send)
+      - name: Cache Ollama model weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama
+          key: ollama-model-${{ runner.os }}-${{ inputs.qwen_model }}
+
+      - name: Install and start local Ollama with Qwen model
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          ollama pull "$EL_GRANDE_QWEN_MODEL"
+
+      - name: Step 1 — Start El Grande Qwen controller and run First-Contact Outreach Email preview (no send)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/outreach:${{ github.workspace }}/integrations/all_by_devoll
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+          echo "::add-mask::$TOKEN"
+          export EL_GRANDE_CONTROLLER_TOKEN="$TOKEN"
+          export EL_GRANDE_CONTROLLER_DB="/tmp/qwen-controller.sqlite3"
+          python3 integrations/all_by_devoll/qwen_controller_server.py > /tmp/controller.log 2>&1 &
+          CTRL_PID=$!
+          trap 'kill "$CTRL_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if python3 -c 'from controller_client import controller_health; controller_health()' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          python3 -c 'from controller_client import controller_health; print("Controller ready:", controller_health())'
+
+          python3 outreach/tools/preview_proposal.py             --website "$PREVIEW_WEBSITE"             --name "$PREVIEW_NAME"             --category "$PREVIEW_CATEGORY"
+
+      - name: Step 2 — Render post-customer desk emails (Quote, Invoice, Reminder — no send)
         env:
           PYTHONPATH: ${{ github.workspace }}/integrations/all_by_devoll
         run: |
@@ -137,7 +181,7 @@ jobs:
               "OUTREACH_BUSINESS_NAME": os.environ.get("OUTREACH_BUSINESS_NAME") or "Tomey General Company",
               "OUTREACH_FROM_NAME": os.environ.get("OUTREACH_FROM_NAME") or "Isaiz Tomey",
               "OUTREACH_WEBSITE": os.environ.get("OUTREACH_WEBSITE") or "tomeygeneral.com",
-              "OUTREACH_PHONE": "(555) 234-5678",
+              "OUTREACH_PHONE": os.environ.get("OUTREACH_PHONE") or "(555) 234-5678",
               "OUTREACH_CONTACT_EMAIL": os.environ.get("OUTREACH_CONTACT_EMAIL") or "hello@tomeygeneral.com",
               "EL_GRANDE_PAYMENT_URL": os.environ.get("EL_GRANDE_PAYMENT_URL") or "",
           }
@@ -172,65 +216,21 @@ jobs:
 
           esc = lambda v: html.escape(str(v or ""), quote=True)
           out = [
-              "<h1>Sample Customer Desk Emails (No-Send Cloud Preview)</h1>",
-              "<p><em>Generated locally inside GitHub Actions with zero SMTP credentials — nothing was sent.</em></p>",
+              "<hr>",
+              "<h1>Step 2: After They Become a Customer — Sample Quote, Invoice &amp; Reminder Emails</h1>",
+              "<p><em>These customer desk emails are only used after a prospect books a job. Generated with zero SMTP credentials — nothing was sent.</em></p>",
           ]
           for title, subj, body in samples:
-              out.append(f"<details open><summary><strong>{esc(title)}</strong> — {esc(subj)}</summary>")
+              out.append(f"<details><summary><strong>{esc(title)}</strong> — {esc(subj)}</summary>")
               out.append(f"<p><strong>Subject:</strong> {esc(subj)}</p>")
               out.append(f"<pre>{esc(body)}</pre></details>")
-          out.append("<hr>")
 
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as fh:
                   fh.write("\n".join(out) + "\n")
-          print("Customer desk email previews written to Summary.")
+          print("Post-customer desk email previews written to Summary.")
           PY
-
-      - name: Cache Ollama model weights
-        uses: actions/cache@v4
-        with:
-          path: ~/.ollama
-          key: ollama-model-${{ runner.os }}-${{ inputs.qwen_model }}
-
-      - name: Install and start local Ollama with Qwen model
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          curl -fsSL https://ollama.com/install.sh | sh
-          ollama serve > /tmp/ollama.log 2>&1 &
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          ollama pull "$EL_GRANDE_QWEN_MODEL"
-
-      - name: Start El Grande Qwen controller and run AI outreach preview (no send)
-        env:
-          PYTHONPATH: ${{ github.workspace }}/outreach:${{ github.workspace }}/integrations/all_by_devoll
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-          echo "::add-mask::$TOKEN"
-          export EL_GRANDE_CONTROLLER_TOKEN="$TOKEN"
-          export EL_GRANDE_CONTROLLER_DB="/tmp/qwen-controller.sqlite3"
-          python3 integrations/all_by_devoll/qwen_controller_server.py > /tmp/controller.log 2>&1 &
-          CTRL_PID=$!
-          trap 'kill "$CTRL_PID" 2>/dev/null || true' EXIT
-
-          for i in $(seq 1 30); do
-            if python3 -c 'from controller_client import controller_health; controller_health()' >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          python3 -c 'from controller_client import controller_health; print("Controller ready:", controller_health())'
-
-          python3 outreach/tools/preview_proposal.py             --website "$PREVIEW_WEBSITE"             --name "$PREVIEW_NAME"             --category "$PREVIEW_CATEGORY"
 
       - name: Show local service logs on failure
         if: failure()
