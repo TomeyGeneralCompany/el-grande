@@ -42,6 +42,7 @@ import accountant_export
 import backup_manager
 import customer_comms
 import setup_wizard
+import email_templates
 import trade_config
 import pos_store
 import pos_receipt
@@ -1012,6 +1013,14 @@ class Handler(BaseHTTPRequestHandler):
              "script-src 'nonce-"+nonce+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.response_headers(code,"text/html; charset=utf-8",csp=csp)
         self.wfile.write(page.encode("utf-8"))
+    def _render_templates(self,settings,*,edit_id="",clone_id="",status="",error="",code=200):
+        nonce=secrets.token_urlsafe(16)
+        page=email_templates.render_page(
+            settings,edit_id=edit_id,clone_id=clone_id,status=status,error=error,nonce=nonce)
+        csp=("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
+             "script-src 'nonce-"+nonce+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.response_headers(code,"text/html; charset=utf-8",csp=csp)
+        self.wfile.write(page.encode("utf-8"))
     def _render_pos_html(self,page_html,nonce,code=200):
         csp=("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
              "script-src 'nonce-"+nonce+"'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -1282,6 +1291,15 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/settings":
             return self.response_text(office_settings.page(office_settings.existing(),
                                   parse_qs(urlsplit(self.path).query).get("status",[""])[0]))
+        if path=="/settings/templates":
+            q=parse_qs(urlsplit(self.path).query)
+            return self._render_templates(
+                office_settings.existing(),
+                edit_id=q.get("edit",[""])[0],
+                clone_id=q.get("clone",[""])[0],
+                status=q.get("status",[""])[0],
+                error=q.get("error",[""])[0],
+            )
         if path=="/health":
             return self.response_text(json.dumps({"ok":True,"database":str(DB),"connections":system_status()}),typ="application/json")
         match=re.fullmatch(r"/ticket/(\d+)/invoice\.pdf",path)
@@ -2127,6 +2145,55 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError,OSError):
                     return self.redirect("/settings?status=backup-failed")
                 return self.redirect("/settings?status=backup-saved")
+            if path=="/settings/templates/save":
+                try:
+                    saved_tpl=email_templates.save_template(data)
+                    status_flag="saved"
+                    if data.get("activate_now")=="1":
+                        email_templates.activate_template(saved_tpl["id"])
+                        status_flag="saved-activated"
+                        try:
+                            subprocess.run(
+                                ["systemctl","--user","restart","el-grande-outreach.service"],
+                                capture_output=True,text=True,timeout=15)
+                        except (OSError,subprocess.SubprocessError):
+                            pass
+                except PermissionError:
+                    raise
+                except (ValueError,OSError) as ex:
+                    return self._render_templates(
+                        office_settings.existing(),
+                        edit_id=data.get("id",""),
+                        error=str(ex),
+                        code=400,
+                    )
+                return self.redirect("/settings/templates?status="+status_flag)
+            if path=="/settings/templates/activate":
+                try:
+                    email_templates.activate_template(data.get("id",""))
+                    try:
+                        subprocess.run(
+                            ["systemctl","--user","restart","el-grande-outreach.service"],
+                            capture_output=True,text=True,timeout=15)
+                    except (OSError,subprocess.SubprocessError):
+                        pass
+                except PermissionError:
+                    raise
+                except (ValueError,OSError) as ex:
+                    return self._render_templates(office_settings.existing(),error=str(ex),code=400)
+                return self.redirect("/settings/templates?status=activated")
+            if path=="/settings/templates/duplicate":
+                try:
+                    copied=email_templates.duplicate_template(data.get("id",""))
+                except (ValueError,OSError) as ex:
+                    return self._render_templates(office_settings.existing(),error=str(ex),code=400)
+                return self.redirect("/settings/templates?status=duplicated&edit="+copied["id"]+"#template-editor")
+            if path=="/settings/templates/delete":
+                try:
+                    email_templates.delete_template(data.get("id",""))
+                except (ValueError,OSError) as ex:
+                    return self._render_templates(office_settings.existing(),error=str(ex),code=400)
+                return self.redirect("/settings/templates?status=deleted")
             if path=="/settings/save-outreach":
                 try:
                     saved=office_settings.save(data)

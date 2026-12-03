@@ -332,6 +332,7 @@ def page(settings, error="", notice="", nonce=""):
                     placeholder="Keep it practical, polite, and concise. Focus on minimizing downtime.", rows=2)
         + "</section>"
         "<section><h2>4. Email template for the model</h2>"
+        "<p class=\"hint\">The controller fills your greeting, company intro, transition, contact options, and closing verbatim. Qwen fills only the prospect company name and why your services fit based on their website. You can also save and switch multiple templates anytime in the <a href=\"/settings/templates\">Email Template Library</a>.</p>"
         "<p class=\"muted\">The controller fills these sections verbatim and asks Qwen to write only the personalized benefit paragraph between the research transition and contact invitation. Avoid quotes, backslashes, and percent signs.</p>"
         + _input(merged, "OUTREACH_TEMPLATE_GREETING", "Greeting line",
                  hint="Available placeholders: {business_name} or {prospect_name}")

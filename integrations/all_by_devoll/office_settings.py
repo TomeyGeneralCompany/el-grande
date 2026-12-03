@@ -435,7 +435,7 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
 .details summary:focus-visible{outline:3px solid #e3ac40;outline-offset:3px}
 .details[open] summary{margin-bottom:14px}.hint{font-size:13px;color:#647876}
 </style></head><body>
-<header>EL GRANDE</header><main><a href="/">← Back to dashboard</a> · <a href="/setup">Setup wizard</a> · <a href="/owner-vault">Owner Vault</a> · <a href="http://127.0.0.1:5050/prospects">Prospects &amp; Outreach</a><h1>Settings</h1>""" + (
+<header>EL GRANDE</header><main><a href="/">← Back to dashboard</a> · <a href="/setup">Setup wizard</a> · <a href="/settings/templates">Email Templates</a> · <a href="/owner-vault">Owner Vault</a> · <a href="http://127.0.0.1:5050/prospects">Prospects &amp; Outreach</a><h1>Settings</h1>""" + (
         '<p class="notice">'+escape(status_text)+'</p>' if status_text else ""
     )+"""
 <section><h2>Business Gmail</h2>

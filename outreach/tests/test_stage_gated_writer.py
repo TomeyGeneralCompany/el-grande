@@ -544,5 +544,97 @@ class WriterStageGateTests(unittest.TestCase):
                 ],
             )
 
+
+    def test_multi_service_intro_uses_and_and_prose_blocks_double_website_intro(self):
+        """Multi-service intro joins with 'and'; tailored_benefit rejects redundant website double-intro."""
+        template = {
+            "greeting": "Hi, this is {sender} from {company}.",
+            "intro": "We are a {tagline} based in {location}, serving the local area with {services}.",
+            "research_intro": "We were looking at your website, and we believe that we would be able to help you out with:",
+            "invitation": "Reach us at {email} or {website}",
+            "closing": "Thank you, and have a blessed day.",
+            "subjects": ["a local service question", "following up", "closing the loop"],
+            "model_instructions": "",
+        }
+        offer = {
+            "what_you_sell": "commercial property and retail support",
+            "services": {
+                "cleanouts": "cleanouts and removal of old stock and fixtures",
+                "routine_trash": "scheduled business trash pickup",
+                "snow_removal": "commercial snow plowing and winter lot clearing",
+            },
+            "service_keywords": {
+                "cleanouts": ["cleanout", "fixtures", "retail"],
+                "routine_trash": ["trash", "pickup"],
+                "snow_removal": ["snow", "plowing", "lot"],
+            },
+        }
+        lead = {
+            "id": 99,
+            "name": "360 Retail Holdings LLC",
+            "category": "Retail",
+            "website": "https://360retail.test",
+            "city": "Manistee",
+            "state": "MI",
+        }
+        site = (
+            "360 Retail Holdings LLC operates video production channels and focused retail "
+            "storefront operations across local properties."
+        )
+        attempts = []
+
+        def fake_qwen(*args, **kwargs):
+            attempts.append(kwargs.get("system_prompt", ""))
+            if len(attempts) == 1:
+                return {
+                    "text": (
+                        "Based on your website, your retail operations could use cleanouts and "
+                        "scheduled business trash pickup along with commercial snow plowing."
+                    )
+                }
+            return {
+                "text": (
+                    "For 360 Retail Holdings LLC, cleanouts and removal of old stock and fixtures "
+                    "could keep your retail storefront organized, scheduled business trash pickup "
+                    "could handle routine waste, and commercial snow plowing and winter lot clearing "
+                    "could keep your properties accessible all winter."
+                )
+            }
+
+        with (
+            patch.dict(llm_writer.OUTREACH_IDENTITY, {
+                "business_name": "Tomey General Company",
+                "from_name": "Isaiz Tomey",
+                "title": "Owner",
+                "tagline": "local service and repair company",
+                "location": "Manistee County, Michigan",
+                "phone": "",
+                "email": "hello@tomeygeneral.test",
+                "website": "tomeygeneral.test",
+            }, clear=False),
+            patch.dict(llm_writer.OUTREACH_OFFER, offer, clear=False),
+            patch.dict(llm_writer.OUTREACH_TEMPLATE, template, clear=False),
+            patch.object(llm_writer, "complete_json", side_effect=fake_qwen),
+        ):
+            diag = {}
+            raw = llm_writer.compose_emails(lead, site, diagnostics=diag)
+            self.assertIsNotNone(raw, f"compose failed: {diag}")
+            draft = __import__("json").loads(raw)
+            sec0 = draft["steps"][0]["sections"]
+            self.assertIn(
+                "cleanouts and removal of old stock and fixtures, scheduled business trash pickup, "
+                "and commercial snow plowing and winter lot clearing.",
+                sec0["business_intro"],
+            )
+            self.assertTrue(sec0["tailored_benefit"].startswith("For 360 Retail Holdings LLC,"))
+            # First attempt with redundant 'Based on your website,' was rejected and retried
+            self.assertGreaterEqual(len(attempts), 4)
+
+        # Ensure "video production" alone does not falsely trigger scrap_metal
+        research = llm_writer._make_research(lead, site)
+        matched_ids = [m["service_id"] for m in research["service_matches"]]
+        self.assertNotIn("scrap_metal", matched_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

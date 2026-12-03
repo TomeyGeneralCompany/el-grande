@@ -1,5 +1,6 @@
 """Rendered settings for the local prospecting and email outreach service."""
 import html
+import email_templates
 
 
 def _field(settings, key, label, kind="text", hint="", secret=False):
@@ -92,6 +93,9 @@ def section(settings):
         _textarea(settings, "OUTREACH_MODEL_INSTRUCTIONS", "Extra writing instructions for Qwen",
                   "Optional tone or style guidance for the personalized benefit paragraph.") +
         '<h3>Email template for the model</h3>' +
+        '<p class="hint"><strong>Active template:</strong> ' + html.escape(email_templates.active_template_name(settings)) +
+        ' &middot; <a href="/settings/templates">Manage &amp; add saved email templates</a> ' +
+        '(the controller fills your greeting, company intro, contact block, and closing; Qwen fills only the prospect name and tailored service fit).</p>' +
         _field(settings, "OUTREACH_TEMPLATE_GREETING", "Greeting line", "text",
                "Placeholders: {sender}, {company}, {business_name}, {prospect_name}") +
         _textarea(settings, "OUTREACH_TEMPLATE_INTRO", "Business introduction paragraph",

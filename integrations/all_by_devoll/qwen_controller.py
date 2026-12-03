@@ -962,8 +962,11 @@ class QwenController:
                     if plain_benefit_paragraph:
                         quotes_text = "\n".join(f"- {fact['quote']}" for fact in selected_facts)
                         required_services = []
+                        prospect_name = "your business"
                         try:
                             pkt = json.loads(row["source_text"] or "{}")
+                            if pkt.get("business_name"):
+                                prospect_name = str(pkt["business_name"]).strip()
                             for item in pkt.get("controller_selected_service_recommendations") or []:
                                 if isinstance(item, dict) and item.get("description"):
                                     required_services.append(str(item["description"]))
@@ -977,8 +980,11 @@ class QwenController:
                             )
                         user = (
                             f"{base_user}\n{quotes_text}{services_block}\n\n"
-                            "Write ONE smooth paragraph directly to the owner (using 'you'/'your') starting with "
-                            "'Based on your website,' that clearly names and connects EVERY service listed above:"
+                            "Write ONE smooth, natural paragraph (2 to 3 sentences) directly to the owner (using 'you'/'your') "
+                            f"starting directly with 'For {prospect_name},' that clearly names EVERY service listed above "
+                            "and explains why it fits their operations based on the facts above. "
+                            "Do NOT repeat 'Based on your website', do NOT summarize unrelated parts of their website back to them, "
+                            "and avoid robotic words like 'Additionally' or 'Lastly':"
                         )
                     else:
                         user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
@@ -1007,8 +1013,11 @@ class QwenController:
                     benefit_examples = [(
                         "Website facts about this business:\n"
                         "- Oak Street Bakery runs a busy neighborhood storefront and catering kitchen.\n\n"
-                        "Write the single email paragraph now, starting with 'Based on your website,':\n/no_think",
-                        "Based on your website, your busy bakery storefront and catering kitchen stay active with daily packaging and supplies, so scheduled business trash pickup and cleanouts for old stock or fixtures could help keep your workspace clear whenever useful.",
+                        "Services you MUST name and explain in this single paragraph (include ALL of them):\n"
+                        "- scheduled business trash pickup\n"
+                        "- low-cost cleanouts and removal of old stock and fixtures\n\n"
+                        "Write ONE smooth, natural paragraph (2 to 3 sentences) starting directly with 'For Oak Street Bakery,':\n/no_think",
+                        "For Oak Street Bakery, scheduled business trash pickup could take daily kitchen and storefront waste off your plate, while low-cost cleanouts and removal of old stock and fixtures could help keep your back room clear whenever you reorganize displays.",
                     )]
                     value = re.sub(
                         r"\s+", " ",

@@ -147,7 +147,12 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
         catalog = _service_catalog()
         listed = [configured_names.get(key, str(value))
                   for key, value in catalog.items()]
-        services_text = ", ".join(listed)
+        if len(listed) <= 1:
+            services_text = listed[0] if listed else ""
+        elif len(listed) == 2:
+            services_text = f"{listed[0]} and {listed[1]}"
+        else:
+            services_text = ", ".join(listed[:-1]) + ", and " + listed[-1]
         tagline = str(OUTREACH_IDENTITY.get("tagline") or "").strip() or "local service company"
         location = str(OUTREACH_IDENTITY.get("location") or "").strip() or "your area"
         what_you_sell = str(OUTREACH_OFFER.get("what_you_sell") or "").strip() or services_text
@@ -303,7 +308,7 @@ _SERVICE_FIT_TERMS = {
                        "business location", "operating location", "branch", "warehouse"),
     "scrap_metal": ("weld", "fabricat", "metal", "machine shop", "auto repair",
                     "collision", "construction", "demolition", "manufactur",
-                    "industrial", "steel", "machining", "production", "shop floor"),
+                    "industrial", "steel", "machining", "metalwork", "shop floor"),
     "construction_debris": ("construct", "roof", "remodel", "builder", "excavat",
                             "floor", "concrete", "carpenter", "plumb", "electric",
                             "hvac", "demolit", "property management", "renovation",
@@ -461,6 +466,9 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
     if _URL_RE.search(checked_text) or _EMAIL_RE.search(checked_text) or "[BOOK_LINK]" in checked_text:
         errors.append("contains an unconfigured URL, email address, or booking-link placeholder")
     if section == "tailored_benefit":
+        cleaned_lead_name = _clean(lead.get("name") or "")
+        if cleaned_lead_name:
+            checked_text = checked_text.replace(cleaned_lead_name, "")
         # Source-backed operational figures may be useful; price and contact
         # data are never part of the personalized benefit paragraph.
         price_claim = re.search(
@@ -553,7 +561,11 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
     elif section == "tailored_benefit":
         if re.match(r"^(?:we are given|we are writing|the task is|the controller|here is|sure,)", lower):
             errors.append(
-                "output only the customer-facing email paragraph starting with 'Based on your website,' with zero planning or meta-commentary"
+                "output only the customer-facing email paragraph starting with 'For <business name>,' with zero planning or meta-commentary"
+            )
+        if re.match(r"^(?:based on your website|after reviewing your website|from your website|looking at your website)\b", lower):
+            errors.append(
+                "do not repeat 'Based on your website' (the controller template already introduces it); start directly with 'For <prospect name>,' and explain how each service fits"
             )
         third_person = re.search(
             r"\b(?:the business|the company|their\s+(?:business|company|team|website|site|store|shop|storefront|operation|operations|facility|crew|fleet|vehicles|customers|projects|staff)|they\s+(?:operate|offer|provide|run|serve|have|are|build|manage|handle))\b",
@@ -639,16 +651,21 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         f"- {item['description']} (why it fits: {item['reason']})"
         for item in selected
     )
+    prospect_label = _clean(lead.get("name") or "your business")
     system = (
-        "You are writing one short, friendly email paragraph directly to a local business owner. "
-        "Start your reply immediately with 'Based on your website,' and write ONE smooth paragraph "
-        "of plain sentences addressing the reader directly as 'you' and 'your'. "
-        "Explain one practical way EACH listed service could help their specific operations using "
-        "only the website facts provided below. Use conditional wording like 'could' or 'whenever helpful'. "
+        "You are filling ONE short, natural email paragraph that sits immediately after the controller's "
+        "line 'We were looking at your website, and we believe that we would be able to help you out with:'. "
+        "Your ONLY job is to name the recipient company, name EVERY listed service below, and explain in "
+        "plain, neighborly English why each service is a practical fit for their operations using only the "
+        "verified website facts. "
+        f"Start your paragraph directly with 'For {prospect_label},' and address the owner as 'you' and 'your'. "
+        "Do NOT repeat 'Based on your website' or recite unrelated divisions or background from their About page back to them. "
+        "Write ONE smooth paragraph of 2 to 3 natural sentences without robotic transitions like 'Additionally,' or 'Lastly,'. "
+        "Use conditional wording like 'could' or 'whenever helpful'. "
         "Never invent prices, savings, numbers, phone numbers, emails, or URLs. "
         "Never use exclamation marks, em dashes, bullet points, numbered lists, or third-person words "
         "like 'the business' or 'the company'. Do not repeat the greeting, company intro, or sign-off.\n\n"
-        f"PROSPECT: {lead.get('name') or 'local business'} ({lead.get('category') or 'local business'})\n"
+        f"PROSPECT: {prospect_label} ({lead.get('category') or 'local business'})\n"
         f"CONTROLLER-SELECTED SERVICE PLAN:\n{service_bullets}"
     )
     extra_instructions = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
