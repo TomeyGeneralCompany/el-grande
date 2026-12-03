@@ -973,7 +973,7 @@ class QwenController:
                 if row["source_text"] and not selected_facts:
                     con.rollback(); raise ControllerError("WRITE blocked: no source evidence fits the configured Qwen context")
                 if plain_benefit_paragraph:
-                    value = _infer_text(system, user, output_tokens).strip()
+                    value = re.sub(r"\s+", " ", _infer_text(system, user, output_tokens)).strip()
                     used_evidence = fact_ids
                 else:
                     result = _infer(system,user,wrapper_schema,output_tokens)
