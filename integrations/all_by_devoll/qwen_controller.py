@@ -35,6 +35,7 @@ MAX_OUTPUT_TOKENS = 2048
 MAX_REVIEW_ATTEMPTS = 2
 NUM_CTX = int(os.getenv("EL_GRANDE_QWEN_NUM_CTX", "8192"))
 NUM_THREADS = max(1, int(os.getenv("EL_GRANDE_QWEN_NUM_THREADS", "4")))
+PLAIN_TEXT_INFERENCE_TIMEOUT_SECONDS = 180
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "outlead"}
@@ -428,7 +429,9 @@ def _infer_text(system: str, user: str, max_tokens: int,
                 examples: list[tuple[str, str]] | None = None) -> str:
     """Generate one plain-text paragraph without JSON formatting or repair calls."""
     endpoint = _ollama_endpoint()
-    inference_deadline = time.monotonic() + 600
+    # A stalled single-paragraph request must not monopolize the local model for ten minutes.
+    # The persisted WRITE checkpoint lets the client retry this exact paragraph once.
+    inference_deadline = time.monotonic() + PLAIN_TEXT_INFERENCE_TIMEOUT_SECONDS
     controlled_system = "/no_think\n" + system
     controlled_user = user + "\n/no_think"
     messages = [{"role": "system", "content": controlled_system}]
