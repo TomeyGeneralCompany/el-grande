@@ -192,8 +192,7 @@ class ControllerTests(unittest.TestCase):
             prefilled_facts=[{"quote": "Retail services and operating details.",
                               "fact": "The site describes retail services."}])
 
-        with patch.object(controller, "_infer", return_value={
-                "value": value, "evidence": ["c1f1"]}):
+        with patch.object(controller, "_infer_text", return_value=value):
             result = controller.QwenController().run(request)
 
         self.assertEqual(result["stage"], "COMPLETE")
