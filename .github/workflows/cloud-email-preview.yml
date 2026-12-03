@@ -70,11 +70,11 @@ on:
       qwen_model:
         description: Local Qwen model to run on GitHub cloud CPU
         required: false
-        default: "qwen3:4b"
+        default: "qwen2.5:3b"
         type: choice
         options:
-          - "qwen3:4b"
           - "qwen2.5:3b"
+          - "qwen3:4b"
           - "qwen2.5:1.5b"
 
 permissions:

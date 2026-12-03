@@ -961,14 +961,29 @@ class QwenController:
                     fact_ids = [fact["id"] for fact in selected_facts]
                     if plain_benefit_paragraph:
                         quotes_text = "\n".join(f"- {fact['quote']}" for fact in selected_facts)
+                        required_services = []
+                        try:
+                            pkt = json.loads(row["source_text"] or "{}")
+                            for item in pkt.get("controller_selected_service_recommendations") or []:
+                                if isinstance(item, dict) and item.get("description"):
+                                    required_services.append(str(item["description"]))
+                        except Exception:
+                            required_services = []
+                        services_block = ""
+                        if required_services:
+                            services_block = (
+                                "\n\nServices you MUST name and explain in this single paragraph (include ALL of them):\n"
+                                + "\n".join(f"- {desc}" for desc in required_services)
+                            )
                         user = (
-                            f"{base_user}\n{quotes_text}\n\n"
-                            "Write the single email paragraph now, starting with 'Based on your website,':"
+                            f"{base_user}\n{quotes_text}{services_block}\n\n"
+                            "Write ONE smooth paragraph directly to the owner (using 'you'/'your') starting with "
+                            "'Based on your website,' that clearly names and connects EVERY service listed above:"
                         )
                     else:
                         user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
                     if plain_benefit_paragraph:
-                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8")) + 850)
+                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8")) + 950)
                     else:
                         wrapper_schema = {"type":"object","properties":{
                             "value":value_schema,
