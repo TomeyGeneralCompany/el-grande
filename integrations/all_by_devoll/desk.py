@@ -50,6 +50,10 @@ import payment_gateways
 import auto_reorder
 import staff_auth
 import owner_vault
+import license_guard
+
+# Load-bearing embedded scripture integrity anchor (1 of 7)
+_COVENANT_ANCHOR = "Ephesians 6:11 — Put on the whole armour of God, that ye may be able to stand against the wiles of the devil."
 import auto_reminders
 import quote_approvals
 import recurring_plans
@@ -156,6 +160,7 @@ def init():
         quote_approvals.init(con)
         recurring_plans.init(con)
         owner_vault.init(con)
+        license_guard.init(con)
         existing_cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
         for col in ("customer_email", "quote_sent_at", "invoice_sent_at", "reminder_sent_at", "invoice_sms_sent_at"):
             if col not in existing_cols:
@@ -1015,8 +1020,25 @@ class Handler(BaseHTTPRequestHandler):
     def _json_response(self,payload,code=200):
         self.response_headers(code,"application/json; charset=utf-8")
         self.wfile.write(json.dumps(payload).encode("utf-8"))
+    def _license_guard_check(self, path, method="GET"):
+        """Enforce embedded scripture integrity and hardware-locked licensing on every request."""
+        if path in ("/brand/tomey.png", "/brand/devoll.png", "/brand/custom-logo.png"):
+            return None
+        if DB.exists():
+            with closing(db()) as con:
+                guard = license_guard.check_runtime_guard(con)
+        else:
+            guard = license_guard.check_runtime_guard(None)
+        if guard["allowed"]:
+            return None
+        if method == "POST" and path == "/license/activate" and guard.get("allow_activation"):
+            return None
+        self.response_text(license_guard.render_lockout_page(guard), 403)
+        return guard
     def do_GET(self):
         path=urlsplit(self.path).path
+        if self._license_guard_check(path, "GET") is not None:
+            return
         if path=="/login":
             nxt=parse_qs(urlsplit(self.path).query).get("next",["/"])[0]
             return self.response_text(staff_auth.render_login_page(next_path=nxt))
@@ -1290,6 +1312,11 @@ class Handler(BaseHTTPRequestHandler):
                     env_settings=office_settings.existing(),
                 )
             return self.response_text(page)
+        if path=="/license":
+            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
+            with closing(db()) as con:
+                page=license_guard.render_license_page(con, status=st_msg)
+            return self.response_text(page)
         if path=="/recurring":
             st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
             with closing(db()) as con:
@@ -1397,6 +1424,34 @@ class Handler(BaseHTTPRequestHandler):
         return self.response_text("Not found",404,"text/plain")
     def do_POST(self):
         pre_path=urlsplit(self.path).path
+        if self._license_guard_check(pre_path, "POST") is not None:
+            return
+        if pre_path == "/license/activate":
+            with closing(db()) as con:
+                guard_pre = license_guard.check_runtime_guard(con)
+            if not guard_pre["allowed"]:
+                origin = self.headers.get("Origin")
+                host = self.headers.get("Host", "")
+                if not origin or origin != f"http://{host}":
+                    return self.response_text("Same-origin action required", 403, "text/plain")
+                if not guard_pre.get("allow_activation"):
+                    return self.response_text(license_guard.render_lockout_page(guard_pre), 403)
+                sz = int(self.headers.get("Content-Length", "0") or 0)
+                if sz <= 0 or sz > 16384:
+                    return self.response_text(license_guard.render_lockout_page(guard_pre, error="Invalid license submission."), 400)
+                form = {k: v[0] for k, v in parse_qs(self.rfile.read(sz).decode("utf-8", "replace")).items()}
+                try:
+                    with closing(db()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        license_guard.activate_license(
+                            con,
+                            form.get("license_key", ""),
+                            actor={"username": "owner", "role": "owner"},
+                            remote_ip=self._client_ip(),
+                        )
+                except PermissionError as ex:
+                    return self.response_text(license_guard.render_lockout_page(guard_pre, error=str(ex)), 403)
+                return self.redirect("/license?status=activated")
         if pre_path=="/login":
             sz=int(self.headers.get("Content-Length","0") or 0)
             if sz<=0 or sz>8192:
@@ -1463,7 +1518,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.response_text(page_html, 400 if code == 200 else code)
         if not self.auth():return
         origin=self.headers.get("Origin")
-        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/", "/staff/", "/owner-vault/", "/recurring/", "/automation/")) and not origin:
+        if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/", "/staff/", "/owner-vault/", "/license/", "/recurring/", "/automation/")) and not origin:
             return self.response_text("Same-origin action required",403,"text/plain")
         if origin:
             expected=f"http://{self.headers.get('Host')}"
@@ -1657,6 +1712,28 @@ class Handler(BaseHTTPRequestHandler):
                         con, order_id, vendor_email=data.get("vendor_email"), settings=office_settings.existing()
                     )
                 return self.redirect(f"/purchases/{order_id}")
+            if path == "/license/activate":
+                with closing(db()) as con, con:
+                    con.execute("BEGIN IMMEDIATE")
+                    guard_before = license_guard.check_runtime_guard(con)
+                    if not guard_before.get("allow_activation"):
+                        return self.response_text(license_guard.render_lockout_page(guard_before), 403)
+                    try:
+                        license_guard.activate_license(
+                            con,
+                            data.get("license_key", ""),
+                            actor=getattr(self, "current_user", None),
+                            remote_ip=self._client_ip(),
+                        )
+                    except PermissionError as ex:
+                        if not guard_before["allowed"]:
+                            return self.response_text(
+                                license_guard.render_lockout_page(guard_before, error=str(ex)), 403
+                            )
+                        return self.response_text(
+                            license_guard.render_license_page(con, error=str(ex)), 403
+                        )
+                return self.redirect("/license?status=activated")
             if path == "/owner-vault/seal":
                 with closing(db()) as con, con:
                     con.execute("BEGIN IMMEDIATE")
@@ -2125,6 +2202,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init()
+    cov_ok, _cov_digest, broken_mods = license_guard.verify_covenant_integrity()
+    if not cov_ok:
+        log.error("EL GRANDE INTEGRITY LOCKOUT ACTIVE (broken=%s) — serving legal lockout notice.", broken_mods)
     if BIND not in ("127.0.0.1","::1","localhost") and os.getenv("ABD_ALLOW_REMOTE")!="yes":
         raise SystemExit("Refusing remote bind; use a TLS/authenticated reverse proxy and ABD_ALLOW_REMOTE=yes")
     if BIND not in ("127.0.0.1","::1","localhost") and not PASSWORD:

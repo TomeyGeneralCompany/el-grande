@@ -27,6 +27,9 @@ import re
 import secrets
 import sqlite3
 
+# Load-bearing embedded scripture integrity anchor (2 of 7)
+_COVENANT_ANCHOR = "Psalm 91:1-2 — He that dwelleth in the secret place of the most High shall abide under the shadow of the Almighty. I will say of the LORD, He is my refuge and my fortress: my God; in him will I trust."
+
 VAULT_COOKIE = "elg_owner_vault"
 VAULT_SESSION_TTL_MINUTES = 15
 MAX_FAILED_ATTEMPTS = 5

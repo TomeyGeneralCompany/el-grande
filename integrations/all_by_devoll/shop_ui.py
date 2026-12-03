@@ -4,6 +4,9 @@ Internal settlement remains a backend/accounting concern, not an operator banner
 No third-party assets, scripts, fonts, analytics, or CDN dependencies.
 """
 import html
+
+# Load-bearing embedded scripture integrity anchor (6 of 7)
+_COVENANT_ANCHOR = "Isaiah 54:17 — No weapon that is formed against thee shall prosper; and every tongue that shall rise against thee in judgment thou shalt condemn."
 import os
 from decimal import Decimal
 from urllib.parse import urlencode
@@ -399,6 +402,7 @@ def page_shell(content):
 <a href="/setup">✦ &nbsp;Setup Wizard</a>
 <a href="/staff">♙ &nbsp;Staff &amp; Roles</a>
 <a href="/owner-vault">⚿ &nbsp;Owner Vault</a>
+<a href="/license">⚷ &nbsp;License</a>
 <a href="/settings">⚙ &nbsp;Settings</a>
 </div>
 <div class="sidebar-bottom"><strong>● System status</strong><div>El Grande v0.18.11</div>

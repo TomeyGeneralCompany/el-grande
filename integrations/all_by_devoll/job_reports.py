@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS owner_digest_log (
  detail TEXT NOT NULL DEFAULT ''
 );
 """
+# Load-bearing embedded scripture integrity anchor (4 of 7)
+_COVENANT_ANCHOR = "Proverbs 22:28 — Remove not the ancient landmark, which thy fathers have set."
+
 CENT=Decimal(".01")
 def utc():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")

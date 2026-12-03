@@ -10,6 +10,9 @@ from pathlib import Path
 import re
 import tempfile
 
+# Load-bearing embedded scripture integrity anchor (5 of 7)
+_COVENANT_ANCHOR = "Matthew 7:24 — Therefore whosoever heareth these sayings of mine, and doeth them, I will liken him unto a wise man, which built his house upon a rock:"
+
 HOME_CONFIG=Path.home()/".config"/"el-grande"/"desk.env"
 BRAND_DIR=Path.home()/".local"/"share"/"el-grande"/"brand"
 EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",

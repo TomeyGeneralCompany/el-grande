@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/share/el-grande
+Environment=EL_GRANDE_REQUIRE_LICENSE=1
 EnvironmentFile=%h/.config/el-grande/desk.env
 ExecStart=/usr/bin/python3 /opt/el-grande/integrations/all_by_devoll/desk.py
 Restart=on-failure
