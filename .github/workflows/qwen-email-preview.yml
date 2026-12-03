@@ -1,6 +1,9 @@
 name: El Grande Qwen email preview
+run-name: El Grande email preview — ${{ github.event.pull_request.number && format('PR #{0}', github.event.pull_request.number) || (inputs.pull_request_number && format('PR #{0}', inputs.pull_request_number) || 'manual run') }}
 
 on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   workflow_dispatch:
     inputs:
       business_website:
@@ -21,7 +24,7 @@ on:
         required: false
         type: string
       pull_request_number:
-        description: PR to test; leave blank to test the newest merged or open PR
+        description: PR to preview; leave blank for the newest merged or open PR
         required: false
         type: string
 
@@ -30,66 +33,125 @@ permissions:
   pull-requests: read
 
 jobs:
-  preview:
-    # Uses the existing LOTUS-style runner on the laptop and its local Ollama.
-    runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 45
-    env:
-      # The preview must not read mailbox credentials or enter the send queue.
-      SMTP_EMAIL: ""
-      SMTP_APP_PASSWORD: ""
-      OUTREACH_AUTOSEND_ENABLED: "0"
-      PREVIEW_WEBSITE: ${{ inputs.business_website }}
-      PREVIEW_NAME: ${{ inputs.business_name }}
-      PREVIEW_CATEGORY: ${{ inputs.business_category }}
-      PREVIEW_RECIPIENT: ${{ inputs.recipient }}
-
+  prepare:
+    name: Prepare email preview
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.target.outputs.number }}
+      checkout_ref: ${{ steps.target.outputs.checkout_ref }}
+      website: ${{ steps.target.outputs.website }}
+      business_name: ${{ steps.target.outputs.business_name }}
+      business_category: ${{ steps.target.outputs.business_category }}
+      recipient: ${{ steps.target.outputs.recipient }}
     steps:
-      - name: Resolve the selected pull request
+      - name: Validate PR and choose preview inputs
         id: target
         uses: actions/github-script@v7
         env:
-          REQUESTED_PR: ${{ inputs.pull_request_number }}
+          INPUT_WEBSITE: ${{ inputs.business_website }}
+          INPUT_NAME: ${{ inputs.business_name }}
+          INPUT_CATEGORY: ${{ inputs.business_category }}
+          INPUT_RECIPIENT: ${{ inputs.recipient }}
+          INPUT_PR: ${{ inputs.pull_request_number }}
         with:
           script: |
-            const requested = (process.env.REQUESTED_PR || "").trim();
-            let pr;
-            if (requested) {
-              if (!/^\d+$/.test(requested)) throw new Error("Enter a numeric pull request number.");
-              const response = await github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: Number(requested),
-              });
-              pr = response.data;
-            } else {
-              const response = await github.rest.pulls.list({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                state: "all",
-                sort: "created",
-                direction: "desc",
-                per_page: 100,
-              });
-              pr = response.data.find(item => item.state === "open" || item.merged_at);
-              if (!pr) throw new Error("There is no merged or open pull request to preview.");
-            }
-            if (pr.state !== "open" && !pr.merged_at) {
-              throw new Error(`PR #${pr.number} is closed without being merged.`);
-            }
             const expectedRepo = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
-            if (pr.head.repo && pr.head.repo.full_name.toLowerCase() !== expectedRepo) {
-              throw new Error("The preview runner only checks out pull requests from this repository.");
+            let pr, website, name, category, recipient, checkoutRef;
+
+            if (context.eventName === "pull_request") {
+              pr = context.payload.pull_request;
+              if (pr.user.login.toLowerCase() !== context.repo.owner.toLowerCase()) {
+                throw new Error("The laptop Qwen runner accepts only pull requests opened by the repository owner.");
+              }
+              if (!pr.head.repo || pr.head.repo.full_name.toLowerCase() !== expectedRepo) {
+                throw new Error("The laptop Qwen runner accepts only branches from this repository.");
+              }
+              const body = pr.body || "";
+              const field = (label) => {
+                const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                const match = body.match(new RegExp(`^\\s*(?:[-*]\\s*)?${escaped}:\\s*(.*?)\\s*$`, "im"));
+                return match ? match[1].trim() : "";
+              };
+              website = field("Email preview website");
+              name = field("Email preview business name");
+              category = field("Email preview category") || "local business";
+              recipient = field("Email preview recipient (display only)");
+              if (!website || website.includes("<")) {
+                throw new Error("Set `Email preview website: https://...` in the pull request description.");
+              }
+              // The PR event's merge ref makes this check run against the
+              // proposed change integrated with the current base branch.
+              checkoutRef = context.sha;
+            } else {
+              const requested = (process.env.INPUT_PR || "").trim();
+              if (requested) {
+                if (!/^\\d+$/.test(requested)) throw new Error("Enter a numeric pull request number.");
+                const response = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: Number(requested),
+                });
+                pr = response.data;
+              } else {
+                const response = await github.rest.pulls.list({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: "all",
+                  sort: "created",
+                  direction: "desc",
+                  per_page: 100,
+                });
+                pr = response.data.find(item => item.state === "open" || item.merged_at);
+                if (!pr) throw new Error("There is no merged or open pull request to preview.");
+              }
+              if (pr.state !== "open" && !pr.merged_at) {
+                throw new Error(`PR #${pr.number} is closed without being merged.`);
+              }
+              if (pr.head.repo && pr.head.repo.full_name.toLowerCase() !== expectedRepo) {
+                throw new Error("The laptop Qwen runner only checks out pull requests from this repository.");
+              }
+              website = (process.env.INPUT_WEBSITE || "").trim();
+              name = (process.env.INPUT_NAME || "").trim();
+              category = (process.env.INPUT_CATEGORY || "local business").trim();
+              recipient = (process.env.INPUT_RECIPIENT || "").trim();
+              checkoutRef = pr.head.sha;
+            }
+
+            let parsed;
+            try { parsed = new URL(website); }
+            catch { throw new Error("Enter a complete public website URL beginning with https:// or http://."); }
+            if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+              throw new Error("The preview website must be a public http:// or https:// URL.");
             }
             core.setOutput("number", String(pr.number));
-            core.setOutput("sha", pr.head.sha);
-            core.setOutput("title", pr.title);
-            core.notice(`Testing PR #${pr.number}: ${pr.title} (${pr.head.sha.slice(0, 12)})`);
+            core.setOutput("checkout_ref", checkoutRef);
+            core.setOutput("website", website);
+            core.setOutput("business_name", name);
+            core.setOutput("business_category", category);
+            core.setOutput("recipient", recipient);
+            core.notice(`Previewing PR #${pr.number}: ${website}`);
 
-      - name: Check out the pull request under test
+  preview:
+    name: Preview emails with local Qwen
+    needs: prepare
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 45
+    env:
+      SMTP_EMAIL: ""
+      SMTP_APP_PASSWORD: ""
+      OUTREACH_AUTOSEND_ENABLED: "0"
+      PREVIEW_WEBSITE: ${{ needs.prepare.outputs.website }}
+      PREVIEW_NAME: ${{ needs.prepare.outputs.business_name }}
+      PREVIEW_CATEGORY: ${{ needs.prepare.outputs.business_category }}
+      PREVIEW_RECIPIENT: ${{ needs.prepare.outputs.recipient }}
+      OUTLEAD_HOME: ${{ runner.temp }}/el-grande-preview-data
+
+    steps:
+      - name: Check out the PR version under test
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.target.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
 
       - name: Load preview identity settings
         shell: bash
@@ -123,14 +185,12 @@ jobs:
                   key = key.strip()
                   if key in keys:
                       values[key] = value.strip()
-
-          # Only public sender identity and writing configuration enter the
-          # preview process. SMTP credentials are never read into the job.
+          # Only public sender/template values are exported. Password fields
+          # are neither exported nor passed to the checkout code.
           values["OUTREACH_CONTACT_EMAIL"] = (
               values.get("OUTREACH_CONTACT_EMAIL") or values.get("SMTP_EMAIL", "")
           )
-          allowed = sorted(key for key in keys
-                           if key != "SMTP_EMAIL" and key in values)
+          allowed = sorted(key for key in keys if key != "SMTP_EMAIL" and key in values)
           if "OUTREACH_CONTACT_EMAIL" not in allowed:
               allowed.append("OUTREACH_CONTACT_EMAIL")
           with open(sys.argv[2], "a", encoding="utf-8") as output:
@@ -143,17 +203,15 @@ jobs:
                       output.write(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
           PY
 
-      - name: Run the preview with this PR's controller and local Qwen
+      - name: Run the PR controller with local Qwen
         env:
           PYTHONPATH: ${{ github.workspace }}/outreach:${{ github.workspace }}/integrations/all_by_devoll
         shell: bash
         run: |
           set -Eeuo pipefail
-          mkdir -p "$RUNNER_TEMP/el-grande-preview-data"
-          mkdir -p "$RUNNER_TEMP/el-grande-preview-home"
+          mkdir -p "$RUNNER_TEMP/el-grande-preview-data" "$RUNNER_TEMP/el-grande-preview-home"
           export HOME="$RUNNER_TEMP/el-grande-preview-home"
           export OUTLEAD_HOME="$RUNNER_TEMP/el-grande-preview-data"
-
           if ! curl -fsS --max-time 5 http://127.0.0.1:11434/api/tags >/dev/null; then
             echo "Local Ollama is not responding on the laptop runner." >&2
             exit 1
@@ -170,24 +228,16 @@ jobs:
           controller_log="$RUNNER_TEMP/el-grande-preview-controller.log"
           /usr/bin/python3 integrations/all_by_devoll/qwen_controller_server.py >"$controller_log" 2>&1 &
           controller_pid=$!
-          cleanup() {
-            kill "$controller_pid" 2>/dev/null || true
-            wait "$controller_pid" 2>/dev/null || true
-          }
+          cleanup() { kill "$controller_pid" 2>/dev/null || true; wait "$controller_pid" 2>/dev/null || true; }
           trap cleanup EXIT
-
           for attempt in $(seq 1 30); do
             if /usr/bin/python3 -c 'from controller_client import controller_health; controller_health()' >/dev/null 2>&1; then
               break
             fi
-            if ! kill -0 "$controller_pid" 2>/dev/null; then
-              cat "$controller_log" >&2
-              exit 1
-            fi
+            if ! kill -0 "$controller_pid" 2>/dev/null; then cat "$controller_log" >&2; exit 1; fi
             sleep 1
           done
           /usr/bin/python3 -c 'from controller_client import controller_health; print("Local Qwen controller ready:", controller_health())'
-
           /usr/bin/python3 outreach/tools/preview_proposal.py \
             --website "$PREVIEW_WEBSITE" \
             --name "$PREVIEW_NAME" \
@@ -199,7 +249,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: el-grande-email-preview-pr-${{ steps.target.outputs.number }}-${{ github.run_id }}
+          name: el-grande-email-preview-pr-${{ needs.prepare.outputs.pr_number }}-${{ github.run_id }}
           path: ${{ runner.temp }}/el-grande-preview.html
           if-no-files-found: error
           retention-days: 30
