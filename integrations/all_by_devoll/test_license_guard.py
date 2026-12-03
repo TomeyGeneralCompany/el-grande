@@ -280,5 +280,181 @@ class LicenseGuardTests(unittest.TestCase):
         self.assertIn("'ok': True", r3.stdout)
 
 
+    def test_incident_webhook_ssrf_guard_dedup_and_appeal_email(self):
+        # SSRF & HTTPS-only validation blocks non-HTTPS and private/metadata hosts
+        for bad_url in (
+            "http://example.com/hook",
+            "https://127.0.0.1/hook",
+            "https://localhost/hook",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.5/hook",
+        ):
+            with self.assertRaises(ValueError):
+                license_guard._validate_public_https_url(bad_url)
+
+        mid_a = license_guard.machine_id()
+        key_a = license_guard.mint_license_key(
+            self.vendor_seed.hex(),
+            target_machine_id=mid_a,
+            licensee="Original Buyer LLC",
+            order_id="ORD-LEAK-77",
+        )
+        with closing(desk.db()) as con, con:
+            license_guard.activate_license(con, key_a)
+
+        # Simulate flash-drive copy to Machine B -> hardware mismatch lockout
+        license_guard._collect_hardware_signals = lambda: dict(self.hw_machine_b)
+        sent_webhooks = []
+        os.environ["EL_GRANDE_INCIDENT_WEBHOOK_URL"] = "https://license.tomeygeneral.com/v1/license-incident"
+
+        with closing(desk.db()) as con, con:
+            guard = license_guard.check_runtime_guard(con)
+            self.assertEqual(guard["code"], "ERR-HW-MISMATCH")
+
+            # First dispatch sends webhook with Machine ID + copied original buyer/order info
+            inc1 = license_guard.dispatch_lockout_incident(
+                con,
+                guard,
+                async_send=False,
+                post_fn=lambda url, payload: (sent_webhooks.append((url, payload)) or True, "webhook_http_200"),
+            )
+            # Second dispatch same day is deduplicated (no webhook spam)
+            inc2 = license_guard.dispatch_lockout_incident(
+                con,
+                guard,
+                async_send=False,
+                post_fn=lambda url, payload: (sent_webhooks.append((url, payload)) or True, "webhook_http_200"),
+            )
+            self.assertEqual(inc1, inc2)
+            self.assertEqual(len(sent_webhooks), 1)
+            payload = sent_webhooks[0][1]
+            self.assertEqual(payload["event"], "lockout_incident")
+            self.assertEqual(payload["lockout_code"], "ERR-HW-MISMATCH")
+            self.assertEqual(payload["copied_license"]["licensee"], "Original Buyer LLC")
+            self.assertEqual(payload["copied_license"]["order_id"], "ORD-LEAK-77")
+            self.assertEqual(payload["copied_license"]["licensed_machine_id"], mid_a)
+            # Strictly license metadata only — no customer/ticket/shop records
+            self.assertNotIn("tickets", payload)
+            self.assertNotIn("invoices", payload)
+
+            # Appeal submission via email fallback when webhook is unset
+            os.environ.pop("EL_GRANDE_INCIDENT_WEBHOOK_URL", None)
+            emailed_appeals = []
+            res = license_guard.submit_lockout_appeal(
+                con,
+                guard,
+                contact_name="Original Buyer",
+                contact_info="buyer@shop.com / 231-555-0101",
+                order_number="ORD-LEAK-77",
+                explanation="Motherboard died and we installed a replacement board.",
+                email_fn=lambda pld: (emailed_appeals.append(pld) or True, "email_sent"),
+            )
+            self.assertTrue(res["delivered"])
+            self.assertEqual(res["incident_id"], inc1)
+            self.assertEqual(len(emailed_appeals), 1)
+            self.assertEqual(emailed_appeals[0]["event"], "lockout_appeal")
+            self.assertEqual(emailed_appeals[0]["appeal"]["order_number"], "ORD-LEAK-77")
+
+    def test_http_appeal_route_and_standalone_vendor_receiver(self):
+        # Test HTTP POST /license/appeal directly from lockout screen
+        os.environ["EL_GRANDE_REQUIRE_LICENSE"] = "1"
+        os.environ.pop("EL_GRANDE_INCIDENT_WEBHOOK_URL", None)
+
+        server = desk.ThreadingHTTPServer(("127.0.0.1", 0), desk.Handler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            body = urlencode({
+                "contact_name": "Sam Mechanic",
+                "contact_info": "555-888-1234",
+                "order_number": "ORD-442",
+                "explanation": "Swapped SSD after drive failure.",
+            }).encode("utf-8")
+            conn.request(
+                "POST",
+                "/license/appeal",
+                body=body,
+                headers={
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            resp = conn.getresponse()
+            html_out = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertIn("Appeal Recorded:", html_out)
+            self.assertIn("INC-", html_out)
+            self.assertIn("Disclosure:", html_out)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # Test standalone vendor receiver tool end-to-end (SQLite + vendor alert email)
+        tools_dir = str(Path(__file__).resolve().parents[2] / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import license_incident_receiver as receiver
+
+        vendor_db = self.root / "vendor_incidents.db"
+        alert_emails = []
+        r_srv = desk.ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            receiver.make_handler(
+                vendor_db,
+                email_fn=lambda to, subj, body: alert_emails.append((to, subj, body)),
+            ),
+        )
+        r_port = r_srv.server_address[1]
+        rt = threading.Thread(target=r_srv.serve_forever, daemon=True)
+        rt.start()
+        try:
+            import json
+            payload = license_guard.build_incident_payload(
+                {
+                    "code": "ERR-HW-MISMATCH",
+                    "reason": "Copied to another PC",
+                    "machine_id": "ELG-HW-AAAA-BBBB-CCCC-DDDD",
+                    "license": {
+                        "machine_id": "ELG-HW-1111-2222-3333-4444",
+                        "licensee": "Leaked Shop",
+                        "order_id": "ORD-888",
+                    },
+                },
+                event="lockout_appeal",
+                appeal={
+                    "contact_name": "Caller Name",
+                    "contact_info": "555-333-9999",
+                    "order_number": "ORD-888",
+                    "explanation": "New PC migration",
+                },
+            )
+            c = http.client.HTTPConnection("127.0.0.1", r_port, timeout=10)
+            c.request(
+                "POST",
+                "/v1/license-incident",
+                body=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Forwarded-For": "203.0.113.42",
+                },
+            )
+            r = c.getresponse()
+            r_data = json.loads(r.read().decode("utf-8"))
+            c.close()
+            self.assertEqual(r.status, 200)
+            self.assertTrue(r_data["ok"])
+            self.assertEqual(len(alert_emails), 1)
+            self.assertIn("203.0.113.42", alert_emails[0][2])
+            self.assertIn("ORD-888", alert_emails[0][2])
+            self.assertIn("Leaked Shop", alert_emails[0][2])
+            self.assertIn("New PC migration", alert_emails[0][2])
+        finally:
+            r_srv.shutdown()
+            r_srv.server_close()
+
 if __name__ == "__main__":
     unittest.main()

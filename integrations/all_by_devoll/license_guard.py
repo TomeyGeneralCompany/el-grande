@@ -36,9 +36,14 @@ import importlib
 import json
 import os
 from pathlib import Path
+import ipaddress
 import platform
 import re
+import socket
 import sys
+import threading
+from urllib.parse import urlsplit
+import urllib.request
 import uuid
 
 # Load-bearing embedded scripture anchor (7 of 7)
@@ -76,6 +81,8 @@ DEFAULT_PURCHASE_URL = "https://tomeygeneral.com/el-grande"
 DEFAULT_LICENSE_PRICE = "$99.99 one-time payment (no subscription)"
 DEFAULT_SUPPORT_PHONE = "(231) 555-0199"
 DEFAULT_SUPPORT_EMAIL = "tomeygeneral@gmail.com"
+DEFAULT_INCIDENT_WEBHOOK_URL = ""  # Set to your HTTPS receiver (e.g. https://license.tomeygeneral.com/v1/license-incident)
+APP_VERSION = "0.18.15"
 
 LICENSE_FILE_DEFAULT = Path.home() / ".config" / "el-grande" / "license.key"
 
@@ -88,6 +95,18 @@ CREATE TABLE IF NOT EXISTS software_license(
     order_id TEXT NOT NULL DEFAULT '',
     issued_at TEXT NOT NULL DEFAULT '',
     activated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS license_incidents(
+    incident_id TEXT PRIMARY KEY,
+    lockout_code TEXT NOT NULL,
+    machine_id TEXT NOT NULL,
+    copied_machine_id TEXT NOT NULL DEFAULT '',
+    copied_licensee TEXT NOT NULL DEFAULT '',
+    copied_order_id TEXT NOT NULL DEFAULT '',
+    reported_at TEXT NOT NULL DEFAULT '',
+    report_status TEXT NOT NULL DEFAULT '',
+    appeal_submitted_at TEXT NOT NULL DEFAULT '',
+    appeal_detail TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -717,7 +736,295 @@ def _support_email() -> str:
     return os.getenv("EL_GRANDE_SUPPORT_EMAIL", "").strip() or DEFAULT_SUPPORT_EMAIL
 
 
-def render_lockout_page(guard_result: dict, *, error: str = "") -> str:
+def _incident_webhook_url() -> str:
+    return os.getenv("EL_GRANDE_INCIDENT_WEBHOOK_URL", "").strip() or DEFAULT_INCIDENT_WEBHOOK_URL
+
+
+def _validate_public_https_url(url: str) -> str:
+    """Validate an HTTPS incident webhook URL and block private/loopback/metadata hosts."""
+    raw = str(url or "").strip()
+    if not raw or len(raw) > 500 or any(ch.isspace() for ch in raw):
+        raise ValueError("Invalid incident webhook URL")
+    parsed = urlsplit(raw)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("Incident webhook URL must use https://")
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        raise ValueError("Incident webhook URL cannot target localhost")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise ValueError("Incident webhook URL cannot target private or link-local IP addresses")
+    except ValueError as exc:
+        if "cannot target" in str(exc):
+            raise
+        # Hostname — resolve if possible and block private/metadata IP resolution
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+            for info in infos:
+                resolved = ipaddress.ip_address(info[4][0])
+                if (
+                    resolved.is_private
+                    or resolved.is_loopback
+                    or resolved.is_link_local
+                    or resolved.is_reserved
+                    or resolved.is_multicast
+                ):
+                    raise ValueError("Incident webhook host resolved to non-public address")
+        except socket.gaierror:
+            pass
+    return raw
+
+
+def compute_incident_id(guard_result: dict, *, utc_day: str | None = None) -> str:
+    """Generate a deterministic daily Case/Incident ID (INC-YYYYMMDD-XXXXXXXX)."""
+    day = utc_day or datetime.now(timezone.utc).strftime("%Y%m%d")
+    code = str(guard_result.get("code") or "ERR-UNLICENSED")
+    mid = str(guard_result.get("machine_id") or "UNKNOWN")
+    lic = guard_result.get("license") or {}
+    orig_order = str(lic.get("order_id") or lic.get("machine_id") or "")
+    digest = hashlib.sha256(f"{day}|{code}|{mid}|{orig_order}".encode("utf-8")).hexdigest()[:8].upper()
+    return f"INC-{day}-{digest}"
+
+
+def build_incident_payload(
+    guard_result: dict,
+    *,
+    event: str = "lockout_incident",
+    incident_id: str | None = None,
+    appeal: dict | None = None,
+) -> dict:
+    """Build a strictly license-metadata-only payload (NEVER includes shop or customer data)."""
+    lic = guard_result.get("license") or {}
+    inc_id = incident_id or compute_incident_id(guard_result)
+    payload = {
+        "event": str(event),
+        "incident_id": inc_id,
+        "lockout_code": str(guard_result.get("code") or "ERR-UNLICENSED"),
+        "lockout_reason": str(guard_result.get("reason") or "")[:300],
+        "machine_id": str(guard_result.get("machine_id") or ""),
+        "copied_license": {
+            "licensed_machine_id": str(lic.get("machine_id") or ""),
+            "licensee": str(lic.get("licensee") or ""),
+            "order_id": str(lic.get("order_id") or ""),
+            "issued_at": str(lic.get("issued_at") or ""),
+        },
+        "app_version": APP_VERSION,
+        "os_platform": platform.system(),
+        "os_arch": platform.machine(),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    if appeal:
+        payload["appeal"] = {
+            "contact_name": str(appeal.get("contact_name") or "")[:120],
+            "contact_info": str(appeal.get("contact_info") or "")[:160],
+            "order_number": str(appeal.get("order_number") or "")[:80],
+            "explanation": str(appeal.get("explanation") or "")[:1000],
+        }
+    return payload
+
+
+def _post_webhook_json(url: str, payload: dict, *, timeout: int = 6) -> tuple[bool, str]:
+    """Send a JSON incident/appeal report to the vendor HTTPS receiver."""
+    safe_url = _validate_public_https_url(url)
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    req = urllib.request.Request(
+        safe_url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": f"ElGrande/{APP_VERSION}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", 200)
+        return (200 <= int(status) < 300), f"webhook_http_{status}"
+
+
+def _send_incident_email_fallback(payload: dict) -> tuple[bool, str]:
+    """Optional fallback when SMTP is configured locally and no HTTPS webhook URL is set."""
+    support_to = _support_email()
+    if not support_to or "@" not in support_to:
+        return False, "no_support_email"
+    try:
+        import job_reports
+        subject = f"[El Grande {payload['event']}] {payload['incident_id']} ({payload['lockout_code']})"
+        body = json.dumps(payload, indent=2, sort_keys=True)
+        job_reports.send_report(support_to, subject, body)
+        return True, "email_sent"
+    except Exception as exc:
+        return False, f"email_unavailable:{str(exc)[:120]}"
+
+
+def dispatch_lockout_incident(
+    con,
+    guard_result: dict,
+    *,
+    async_send: bool = True,
+    post_fn=None,
+    email_fn=None,
+) -> str:
+    """Record and (once per daily Incident ID) dispatch a disclosed lockout notice to the vendor.
+
+    Only sends license/hardware/incident metadata — never customer tickets, invoices, or shop data.
+    Never blocks or breaks the lockout screen if the computer is offline or firewalled.
+    """
+    inc_id = compute_incident_id(guard_result)
+    lic = guard_result.get("license") or {}
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    already_reported = False
+    if con is not None:
+        try:
+            init(con)
+            row = con.execute(
+                "SELECT reported_at FROM license_incidents WHERE incident_id = ?",
+                (inc_id,),
+            ).fetchone()
+            if row and str(row["reported_at"] or "").strip():
+                already_reported = True
+            else:
+                con.execute(
+                    """INSERT INTO license_incidents(
+                           incident_id, lockout_code, machine_id,
+                           copied_machine_id, copied_licensee, copied_order_id,
+                           reported_at, report_status
+                       ) VALUES(?, ?, ?, ?, ?, ?, ?, 'queued')
+                       ON CONFLICT(incident_id) DO NOTHING""",
+                    (
+                        inc_id,
+                        str(guard_result.get("code") or ""),
+                        str(guard_result.get("machine_id") or ""),
+                        str(lic.get("machine_id") or ""),
+                        str(lic.get("licensee") or ""),
+                        str(lic.get("order_id") or ""),
+                        now,
+                    ),
+                )
+        except Exception:
+            pass
+
+    if already_reported:
+        return inc_id
+
+    payload = build_incident_payload(guard_result, event="lockout_incident", incident_id=inc_id)
+    webhook_url = _incident_webhook_url()
+
+    def _deliver():
+        status_note = "offline_or_unconfigured"
+        try:
+            if webhook_url:
+                sender = post_fn or _post_webhook_json
+                ok, st = sender(webhook_url, payload)
+                status_note = st if ok else f"webhook_failed:{st}"
+            elif email_fn is not None:
+                ok, st = email_fn(payload)
+                status_note = st if ok else f"email_failed:{st}"
+            else:
+                ok, st = _send_incident_email_fallback(payload)
+                status_note = st
+        except Exception as exc:
+            status_note = f"delivery_skipped:{str(exc)[:120]}"
+        if con is not None and not async_send:
+            try:
+                con.execute(
+                    "UPDATE license_incidents SET report_status = ? WHERE incident_id = ?",
+                    (status_note[:160], inc_id),
+                )
+            except Exception:
+                pass
+
+    if async_send:
+        threading.Thread(target=_deliver, daemon=True).start()
+    else:
+        _deliver()
+    return inc_id
+
+
+def submit_lockout_appeal(
+    con,
+    guard_result: dict,
+    *,
+    contact_name: str,
+    contact_info: str,
+    order_number: str = "",
+    explanation: str = "",
+    post_fn=None,
+    email_fn=None,
+) -> dict:
+    """Validate and transmit a customer's lockout appeal / hardware transfer request."""
+    name = str(contact_name or "").strip()[:120]
+    contact = str(contact_info or "").strip()[:160]
+    order = str(order_number or "").strip()[:80]
+    note = str(explanation or "").strip()[:1000]
+    if not name or not contact:
+        raise ValueError("Please enter your name and a phone number or email address so we can reach you.")
+    if not note:
+        raise ValueError("Please briefly describe what happened (for example: replaced motherboard, reinstalled OS, or suspected bug).")
+
+    inc_id = compute_incident_id(guard_result)
+    appeal_data = {
+        "contact_name": name,
+        "contact_info": contact,
+        "order_number": order,
+        "explanation": note,
+    }
+    payload = build_incident_payload(
+        guard_result,
+        event="lockout_appeal",
+        incident_id=inc_id,
+        appeal=appeal_data,
+    )
+    delivered = False
+    channel = "recorded_locally"
+    webhook_url = _incident_webhook_url()
+    try:
+        if webhook_url:
+            sender = post_fn or _post_webhook_json
+            ok, st = sender(webhook_url, payload)
+            delivered = bool(ok)
+            channel = st
+        else:
+            sender_email = email_fn or _send_incident_email_fallback
+            ok, st = sender_email(payload)
+            delivered = bool(ok)
+            channel = st
+    except Exception as exc:
+        delivered = False
+        channel = f"offline:{str(exc)[:120]}"
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    lic = guard_result.get("license") or {}
+    if con is not None:
+        init(con)
+        con.execute(
+            """INSERT INTO license_incidents(
+                   incident_id, lockout_code, machine_id,
+                   copied_machine_id, copied_licensee, copied_order_id,
+                   reported_at, report_status, appeal_submitted_at, appeal_detail
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(incident_id) DO UPDATE SET
+                   appeal_submitted_at = excluded.appeal_submitted_at,
+                   appeal_detail = excluded.appeal_detail,
+                   report_status = excluded.report_status""",
+            (
+                inc_id,
+                str(guard_result.get("code") or ""),
+                str(guard_result.get("machine_id") or ""),
+                str(lic.get("machine_id") or ""),
+                str(lic.get("licensee") or ""),
+                str(lic.get("order_id") or ""),
+                now,
+                channel[:160],
+                now,
+                f"{name} ({contact}) order={order}: {note}"[:500],
+            ),
+        )
+    return {"incident_id": inc_id, "delivered": delivered, "channel": channel}
+
+
+def render_lockout_page(guard_result: dict, *, error: str = "", appeal_notice: str = "", incident_id: str = "") -> str:
     """Render the full-screen Pirated / Unlicensed Software Legal Lockout Notice."""
     esc = html.escape
     code = str(guard_result.get("code") or "ERR-UNLICENSED")
@@ -727,6 +1034,9 @@ def render_lockout_page(guard_result: dict, *, error: str = "") -> str:
     purchase_url = _purchase_url()
     phone = _support_phone()
     email = _support_email()
+    inc_id = str(incident_id or compute_incident_id(guard_result))
+    lic_info = guard_result.get("license") or {}
+    prefill_order = str(lic_info.get("order_id") or "")
 
     is_piracy_tamper = code in ("ERR-INTEGRITY-ANCHOR", "ERR-HW-MISMATCH", "ERR-LICENSE-FORGED")
     headline = (
@@ -744,8 +1054,14 @@ def render_lockout_page(guard_result: dict, *, error: str = "") -> str:
     )
 
     err_box = (
-        f'<div class="alert"><strong>Activation rejected:</strong> {esc(error)}</div>'
+        f'<div class="alert"><strong>Notice:</strong> {esc(error)}</div>'
         if error
+        else ""
+    )
+    appeal_ok_box = (
+        f'<div style="background:#14532d;border:1px solid #22c55e;color:#dcfce7;padding:12px 14px;border-radius:8px;margin:12px 0">'
+        f'<strong>Appeal Recorded:</strong> {esc(appeal_notice)}</div>'
+        if appeal_notice
         else ""
     )
 
@@ -792,11 +1108,13 @@ def render_lockout_page(guard_result: dict, *, error: str = "") -> str:
         ".alert{background:#991b1b;color:#fff;padding:10px 14px;border-radius:8px;margin:12px 0}"
         ".meta{font-size:13px;color:#94a3b8;margin-top:14px}"
         "</style></head><body><div class='wrap'>"
-        f"<span class='badge'>LOCKOUT CODE: {esc(code)}</span>"
+        f"<span class='badge'>LOCKOUT CODE: {esc(code)}</span> "
+        f"<span class='badge' style='background:#334155'>INCIDENT ID: {esc(inc_id)}</span>"
         f"<h1>{esc(headline)}</h1>"
         f"<p>{esc(intro_copy)}</p>"
         f"<div class='reason'><strong>Lockout Detail:</strong> {esc(reason)}</div>"
         + err_box
+        + appeal_ok_box
         + "<div class='laws'><h2>Applicable Copyright &amp; Software Protection Laws</h2>"
         "<p style='margin:0;color:#cbd5e1;font-size:14px'>Obtaining, copying, transferring without authorization, or tampering with this software violates federal copyright and anti-circumvention statutes, including:</p>"
         "<ul>"
@@ -811,13 +1129,21 @@ def render_lockout_page(guard_result: dict, *, error: str = "") -> str:
         f"<p style='font-size:13px;color:#94a3b8;word-break:break-all'>{esc(purchase_url)}</p>"
         f"<a class='cta' href='{esc(purchase_url)}' target='_blank' rel='noopener noreferrer'>Purchase Official License</a></div>"
         "<div class='box'><h2>Not a Pirated Copy? Appeal / Hardware Transfer</h2>"
-        "<p style='font-size:14px;color:#cbd5e1'>If you purchased El Grande legitimately or replaced your computer's motherboard or hard drive, contact us and we will review your case individually:</p>"
+        "<p style='font-size:14px;color:#cbd5e1'>If you hit a bug, purchased El Grande legitimately, or upgraded your computer hardware, call us or submit an appeal below and we will review your case individually:</p>"
         f"<p style='font-size:15px'><strong>Phone:</strong> {esc(phone)}<br>"
         f"<strong>Email:</strong> {esc(email)}</p>"
-        f"<p style='font-size:13px;color:#94a3b8'>Please have your order number, Lockout Code (<code>{esc(code)}</code>), and Machine ID ready.</p></div>"
+        f"<p style='font-size:13px;color:#94a3b8'>Reference Incident ID <code>{esc(inc_id)}</code>, Lockout Code <code>{esc(code)}</code>, and your Machine ID.</p></div>"
         "</div>"
+        + '<div class="box"><h2>Submit an Appeal / Request Review Online</h2>'
+        + '<p style="font-size:14px;color:#cbd5e1">Send your Machine ID and Incident ID directly to our support team for individual case review or a fresh copy:</p>'
+        + '<form method="post" action="/license/appeal">'
+        + '<input name="contact_name" type="text" required placeholder="Your name or business name" style="width:100%;box-sizing:border-box;padding:9px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;margin:6px 0">'
+        + '<input name="contact_info" type="text" required placeholder="Best phone number or email to reach you" style="width:100%;box-sizing:border-box;padding:9px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;margin:6px 0">'
+        + f'<input name="order_number" type="text" value="{esc(prefill_order)}" placeholder="Original order number (optional)" style="width:100%;box-sizing:border-box;padding:9px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;margin:6px 0">'
+        + '<textarea name="explanation" rows="2" required placeholder="Briefly explain what happened (e.g., replaced motherboard, reinstalled OS, or suspected bug)"></textarea>'
+        + '<button type="submit" style="background:#d97706">Submit Case Appeal</button></form></div>'
         + activation_section
-        + f"<p class='meta'>Machine ID: <code>{esc(mid)}</code> &middot; Tomey General Company LLC</p>"
+        + f"<p class='meta'>Disclosure: For license verification and appeal tracking, this Incident ID (<code>{esc(inc_id)}</code>), Lockout Code (<code>{esc(code)}</code>), Machine ID (<code>{esc(mid)}</code>), and license identifier (no customer or shop records) are logged with Tomey General Company LLC.</p>"
         "</div></body></html>"
     )
 

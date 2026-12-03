@@ -1024,16 +1024,27 @@ class Handler(BaseHTTPRequestHandler):
         """Enforce embedded scripture integrity and hardware-locked licensing on every request."""
         if path in ("/brand/tomey.png", "/brand/devoll.png", "/brand/custom-logo.png"):
             return None
+        inc_id = ""
         if DB.exists():
-            with closing(db()) as con:
+            with closing(db()) as con, con:
                 guard = license_guard.check_runtime_guard(con)
+                if not guard["allowed"]:
+                    if method == "POST" and path == "/license/appeal":
+                        return None
+                    if method == "POST" and path == "/license/activate" and guard.get("allow_activation"):
+                        return None
+                    inc_id = license_guard.dispatch_lockout_incident(con, guard, async_send=True)
         else:
             guard = license_guard.check_runtime_guard(None)
+            if not guard["allowed"]:
+                if method == "POST" and path == "/license/appeal":
+                    return None
+                if method == "POST" and path == "/license/activate" and guard.get("allow_activation"):
+                    return None
+                inc_id = license_guard.dispatch_lockout_incident(None, guard, async_send=True)
         if guard["allowed"]:
             return None
-        if method == "POST" and path == "/license/activate" and guard.get("allow_activation"):
-            return None
-        self.response_text(license_guard.render_lockout_page(guard), 403)
+        self.response_text(license_guard.render_lockout_page(guard, incident_id=inc_id), 403)
         return guard
     def do_GET(self):
         path=urlsplit(self.path).path
@@ -1426,6 +1437,38 @@ class Handler(BaseHTTPRequestHandler):
         pre_path=urlsplit(self.path).path
         if self._license_guard_check(pre_path, "POST") is not None:
             return
+        if pre_path == "/license/appeal":
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            if not origin or origin != f"http://{host}":
+                return self.response_text("Same-origin action required", 403, "text/plain")
+            sz = int(self.headers.get("Content-Length", "0") or 0)
+            if sz <= 0 or sz > 16384:
+                return self.response_text("Invalid appeal submission", 400, "text/plain")
+            form = {k: v[0] for k, v in parse_qs(self.rfile.read(sz).decode("utf-8", "replace")).items()}
+            with closing(db()) as con, con:
+                guard_pre = license_guard.check_runtime_guard(con)
+                try:
+                    res = license_guard.submit_lockout_appeal(
+                        con,
+                        guard_pre,
+                        contact_name=form.get("contact_name", ""),
+                        contact_info=form.get("contact_info", ""),
+                        order_number=form.get("order_number", ""),
+                        explanation=form.get("explanation", ""),
+                    )
+                except ValueError as ex:
+                    return self.response_text(
+                        license_guard.render_lockout_page(guard_pre, error=str(ex)), 400
+                    )
+            if res["delivered"]:
+                msg = f"Your appeal has been sent to Tomey General Company LLC under Reference {res['incident_id']}. We will review your case individually."
+            else:
+                msg = f"Your appeal was saved locally under Reference {res['incident_id']}, but this computer could not reach the internet right now. Please call us with Reference {res['incident_id']} and your Machine ID."
+            return self.response_text(
+                license_guard.render_lockout_page(guard_pre, appeal_notice=msg, incident_id=res["incident_id"]),
+                200,
+            )
         if pre_path == "/license/activate":
             with closing(db()) as con:
                 guard_pre = license_guard.check_runtime_guard(con)
