@@ -440,5 +440,109 @@ class WriterStageGateTests(unittest.TestCase):
                 "Thank you for taking your time to read our message, and we look forward to hearing from you. Have a blessed day.",
             )
 
+    def test_first_contact_outreach_template_with_and_without_phone(self):
+        """Verify the default first-contact outreach structure and clean phone omission."""
+        template = {
+            "greeting": "Hi, this is {sender} from {company}.",
+            "business_intro": "We are a {tagline} based in {location}, serving the local area with {services}.",
+            "research_intro": "We were looking at your website, and we believe that we would be able to help you out with:",
+            "invitation": (
+                "If any of this interests you, and you would like to get in touch with us, "
+                "feel free to choose from our many options: || "
+                "You can reply to this email ({email}) || "
+                "Call us at {phone} || "
+                "Or get a hold of us through our website at {website}"
+            ),
+            "closing": "Thank you, and have a blessed day.",
+            "subjects": ["a local service question", "following up", "closing the loop"],
+            "model_instructions": "",
+        }
+        offer = {
+            "what_you_sell": "commercial maintenance and hauling",
+            "services": {"roof_debris": "construction debris hauling"},
+            "service_keywords": {"roof_debris": ["roof", "debris", "crew", "hauling"]},
+        }
+        lead = dict(LEAD)
+        site = SOURCE
+
+        def fake_qwen(*args, **kwargs):
+            return {
+                "text": (
+                    "Construction debris hauling could support your roofing crew on local residential "
+                    "projects by keeping job sites clear as tear-off work wraps up."
+                )
+            }
+
+        with (
+            patch.dict(llm_writer.OUTREACH_IDENTITY, {
+                "business_name": "Tomey General Company",
+                "from_name": "Isaiz Tomey",
+                "title": "Owner",
+                "tagline": "local service and repair company",
+                "location": "Manistee County, Michigan",
+                "phone": "(555) 234-5678",
+                "email": "hello@tomeygeneral.test",
+                "website": "tomeygeneral.test",
+            }, clear=False),
+            patch.dict(llm_writer.OUTREACH_OFFER, offer, clear=False),
+            patch.dict(llm_writer.OUTREACH_TEMPLATE, template, clear=False),
+            patch.object(llm_writer, "complete_json", side_effect=fake_qwen),
+        ):
+            diag = {}
+            raw = llm_writer.compose_emails(lead, site, diagnostics=diag)
+            self.assertIsNotNone(raw, f"first contact template failed: {diag}")
+            draft = __import__("json").loads(raw)
+            self.assertTrue(llm_writer.validate_saved_draft(lead, draft, site))
+            sec0 = draft["steps"][0]["sections"]
+            self.assertEqual(sec0["greeting"], "Hi, this is Isaiz Tomey from Tomey General Company.")
+            self.assertEqual(
+                sec0["business_intro"],
+                "We are a local service and repair company based in Manistee County, Michigan, "
+                "serving the local area with construction debris hauling.",
+            )
+            self.assertEqual(
+                sec0["research_intro"],
+                "We were looking at your website, and we believe that we would be able to help you out with:",
+            )
+            self.assertEqual(
+                sec0["invitation"].splitlines(),
+                [
+                    "If any of this interests you, and you would like to get in touch with us, feel free to choose from our many options:",
+                    "You can reply to this email (hello@tomeygeneral.test)",
+                    "Call us at (555) 234-5678",
+                    "Or get a hold of us through our website at https://tomeygeneral.test",
+                ],
+            )
+            self.assertEqual(sec0["closing"], "Thank you, and have a blessed day.")
+
+        # When phone is empty, the entire "Call us at {phone}" line is omitted cleanly.
+        with (
+            patch.dict(llm_writer.OUTREACH_IDENTITY, {
+                "business_name": "Tomey General Company",
+                "from_name": "Isaiz Tomey",
+                "title": "Owner",
+                "tagline": "local service and repair company",
+                "location": "Manistee County, Michigan",
+                "phone": "",
+                "email": "hello@tomeygeneral.test",
+                "website": "tomeygeneral.test",
+            }, clear=False),
+            patch.dict(llm_writer.OUTREACH_OFFER, offer, clear=False),
+            patch.dict(llm_writer.OUTREACH_TEMPLATE, template, clear=False),
+            patch.object(llm_writer, "complete_json", side_effect=fake_qwen),
+        ):
+            diag = {}
+            raw_no_phone = llm_writer.compose_emails(lead, site, diagnostics=diag)
+            self.assertIsNotNone(raw_no_phone, f"no-phone template failed: {diag}")
+            inv_lines = __import__("json").loads(raw_no_phone)["steps"][0]["sections"]["invitation"].splitlines()
+            self.assertEqual(
+                inv_lines,
+                [
+                    "If any of this interests you, and you would like to get in touch with us, feel free to choose from our many options:",
+                    "You can reply to this email (hello@tomeygeneral.test)",
+                    "Or get a hold of us through our website at https://tomeygeneral.test",
+                ],
+            )
+
 if __name__ == "__main__":
     unittest.main()

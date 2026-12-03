@@ -28,28 +28,43 @@ from controller_client import controller_health  # noqa: E402
 
 
 def render_summary(result: dict) -> str:
-    """Create a GitHub Actions summary with untrusted content HTML-escaped."""
+    """Format the controller preview as an HTML-escaped GitHub job summary."""
     esc = lambda value: html.escape(str(value or ""), quote=True)
+    recipient = str(result.get("recipient") or "").strip()
+    recipient_source = str(result.get("recipient_source") or "").strip()
+    recipient_source_url = str(result.get("recipient_source_url") or "").strip()
     lines = [
-        "<h1>El Grande website email preview</h1>",
-        "<p><strong>Preview engine:</strong> Laptop's local Qwen controller.</p>",
-        f"<p><strong>Business:</strong> {esc(result.get('name'))}<br>",
-        f"<strong>Website:</strong> {esc(result.get('website'))}</p>",
+        "<h1>Step 1: First-Contact Outreach Email Preview (No Send)</h1>",
+        f"<p><strong>Prospect Business:</strong> {esc(result.get('name'))}</p>",
+        f"<p><strong>Scanned Website:</strong> {esc(result.get('website'))}</p>",
     ]
-    recipient = result.get("recipient")
     if recipient:
-        recipient_source = result.get("recipient_source")
-        source_url = result.get("recipient_source_url")
         if recipient_source == "provided":
-            source_label = " (manual preview override)"
-        elif source_url:
-            source_label = (f' (found on <a href="{esc(source_url)}" '
-                            f'target="_blank" rel="noreferrer">source page</a>)')
+            source_label = " (display-only preview override)"
+        elif recipient_source_url:
+            source_label = f" (found on {esc(recipient_source_url)})"
         else:
             source_label = " (found on the website)" if recipient_source else ""
         lines.append(f"<p><strong>Recipient:</strong> {esc(recipient)}{source_label}</p>")
     else:
         lines.append("<p><strong>Recipient:</strong> no public email found on the scanned site</p>")
+
+    for idx, email_data in enumerate(result.get("emails", [])):
+        num = int(email_data.get("number") or (idx + 1))
+        label = "First-Contact Email" if num == 1 else f"Follow-Up Email {num}"
+        open_attr = " open" if num == 1 else ""
+        lines.extend([
+            f"<details{open_attr}><summary><strong>{esc(label)} (Email {num})</strong> — "
+            f"{esc(email_data.get('subject'))}</summary>",
+            f"<p><strong>Subject:</strong> {esc(email_data.get('subject'))}</p>",
+        ])
+        if recipient:
+            lines.append(f"<p><strong>To (display only):</strong> {esc(recipient)}</p>")
+        services = email_data.get("services") or []
+        lines.append("<p><strong>Controller-selected services:</strong> "
+                     + esc(", ".join(services)) + "</p>")
+        lines.extend(["<pre>", esc(email_data.get("body")), "</pre></details>"])
+
     lines.extend(["<h2>Website evidence</h2>", "<ul>"])
     for fact in result.get("research", []):
         if isinstance(fact, dict):
@@ -64,20 +79,7 @@ def render_summary(result: dict) -> str:
         lines.append(f"<li><strong>{'PASS' if passed is True else 'FAIL'}</strong> — "
                      f"{esc(gate.replace('_', ' '))}</li>")
     lines.append("</ul>")
-    for email_data in result.get("emails", []):
-        lines.extend([
-            f"<details><summary>Email {int(email_data.get('number') or 0)} — "
-            f"{esc(email_data.get('subject'))}</summary>",
-            f"<p><strong>Subject:</strong> {esc(email_data.get('subject'))}</p>",
-        ])
-        if recipient:
-            lines.append(f"<p><strong>To (display only):</strong> {esc(recipient)}</p>")
-        services = email_data.get("services") or []
-        lines.append("<p><strong>Controller-selected services:</strong> "
-                     + esc(", ".join(services)) + "</p>")
-        lines.extend(["<pre>", esc(email_data.get("body")), "</pre></details>"])
     return "\n".join(lines) + "\n"
-
 
 def generate_preview(website: str, name: str = "", category: str = "",
                      recipient: str = "") -> dict:

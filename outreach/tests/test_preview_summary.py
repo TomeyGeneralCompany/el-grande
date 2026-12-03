@@ -25,5 +25,20 @@ class PreviewSummaryTests(unittest.TestCase):
         self.assertNotIn("No email was sent", summary)
 
 
+    def test_first_contact_email_is_expanded_and_appears_first(self):
+        summary = render_summary({
+            "name": "Harbor Bakery",
+            "website": "https://harborbakery.test",
+            "research": [{"quote": "Fresh bread daily."}],
+            "service_fits": [],
+            "gates": {"all_paragraphs_passed_sequential_gate": True},
+            "emails": [
+                {"number": 1, "subject": "a local service question", "body": "Hi, this is Isaiz from Tomey General Company."},
+                {"number": 2, "subject": "following up", "body": "Follow-up copy."},
+            ],
+        })
+        self.assertIn("<details open><summary><strong>First-Contact Email (Email 1)</strong>", summary)
+        self.assertLess(summary.index("First-Contact Email (Email 1)"), summary.index("Website evidence"))
+
 if __name__ == "__main__":
     unittest.main()

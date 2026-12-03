@@ -66,7 +66,11 @@ jobs:
                   "OUTREACH_BUSINESS_NAME", "OUTREACH_PHONE",
                   "OUTREACH_CONTACT_EMAIL", "OUTREACH_WEBSITE",
                   "OUTREACH_REPLY_NOTE", "OUTREACH_WHAT_YOU_SELL",
-                  "OUTREACH_ANGLE", "SMTP_EMAIL",
+                  "OUTREACH_ANGLE", "OUTREACH_TAGLINE", "OUTREACH_LOCATION",
+                  "OUTREACH_SERVICES", "OUTREACH_TEMPLATE_GREETING",
+                  "OUTREACH_TEMPLATE_INTRO", "OUTREACH_TEMPLATE_RESEARCH_INTRO",
+                  "OUTREACH_TEMPLATE_INVITATION", "OUTREACH_TEMPLATE_CLOSING",
+                  "OUTREACH_TEMPLATE_SUBJECTS", "SMTP_EMAIL",
               ):
                   if key in values:
                       output.write(key + "=" + values[key] + "\n")
