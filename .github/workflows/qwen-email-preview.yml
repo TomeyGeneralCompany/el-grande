@@ -258,3 +258,20 @@ jobs:
         if: failure()
         shell: bash
         run: tail -n 80 "$RUNNER_TEMP/el-grande-preview-controller.log" 2>/dev/null || true
+
+  merge-gate:
+    name: Enforce email preview before merge
+    if: always()
+    needs: [prepare, preview]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require valid inputs and all three gated drafts
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          PREVIEW_RESULT: ${{ needs.preview.result }}
+        run: |
+          if [[ "$PREPARE_RESULT" != "success" || "$PREVIEW_RESULT" != "success" ]]; then
+            echo "Email preview merge gate failed: prepare=$PREPARE_RESULT preview=$PREVIEW_RESULT" >&2
+            exit 1
+          fi
+          echo "All three no-send email previews passed their controller gates."
