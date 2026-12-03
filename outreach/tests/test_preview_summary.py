@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tools.preview_proposal import render_summary
+from tools.preview_proposal import render_artifact, render_summary
 
 
 class PreviewSummaryTests(unittest.TestCase):
@@ -21,8 +21,19 @@ class PreviewSummaryTests(unittest.TestCase):
         self.assertNotIn("<script>", summary)
         self.assertNotIn("<img src=x", summary)
         self.assertIn("&lt;script&gt;", summary)
-        self.assertIn("no public email found on the scanned site", summary)
+        self.assertIn("No contact information provided on the website", summary)
         self.assertNotIn("No email was sent", summary)
+
+    def test_artifact_contains_drafts_and_is_a_standalone_html_document(self):
+        artifact = render_artifact({
+            "name": "Example Business",
+            "website": "https://example.test",
+            "emails": [{"number": 1, "subject": "A subject", "body": "Draft body"}],
+        })
+        self.assertIn("<!doctype html>", artifact)
+        self.assertIn("Preview drafts only. This file does not send or queue email.", artifact)
+        self.assertIn("No contact information provided on the website", artifact)
+        self.assertIn("Draft body", artifact)
 
 
 if __name__ == "__main__":

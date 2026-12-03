@@ -32,7 +32,7 @@ def render_summary(result: dict) -> str:
     esc = lambda value: html.escape(str(value or ""), quote=True)
     lines = [
         "<h1>El Grande website email preview</h1>",
-        "<p><strong>Preview engine:</strong> Laptop's local Qwen controller.</p>",
+        "<p><strong>Preview engine:</strong> Laptop runner's local Qwen with this pull request's controller.</p>",
         f"<p><strong>Business:</strong> {esc(result.get('name'))}<br>",
         f"<strong>Website:</strong> {esc(result.get('website'))}</p>",
     ]
@@ -49,7 +49,7 @@ def render_summary(result: dict) -> str:
             source_label = " (found on the website)" if recipient_source else ""
         lines.append(f"<p><strong>Recipient:</strong> {esc(recipient)}{source_label}</p>")
     else:
-        lines.append("<p><strong>Recipient:</strong> no public email found on the scanned site</p>")
+        lines.append("<p><strong>Recipient:</strong> No contact information provided on the website; no recipient is set.</p>")
     lines.extend(["<h2>Website evidence</h2>", "<ul>"])
     for fact in result.get("research", []):
         if isinstance(fact, dict):
@@ -79,6 +79,23 @@ def render_summary(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_artifact(result: dict) -> str:
+    """Wrap the escaped preview summary as a readable downloadable HTML draft."""
+    content = render_summary(result)
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>El Grande email preview drafts</title>
+<style>
+body{max-width:900px;margin:32px auto;padding:0 20px;font:16px/1.55 system-ui,sans-serif;color:#202522}
+h1,h2{color:#164c48}details{border:1px solid #ccd5d0;border-radius:8px;padding:14px;margin:14px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f5;padding:16px;border-radius:6px}
+li{margin:6px 0}
+</style></head><body>
+<p><strong>Preview drafts only. This file does not send or queue email.</strong></p>
+""" + content + "</body></html>\n"
+
+
 def generate_preview(website: str, name: str = "", category: str = "",
                      recipient: str = "") -> dict:
     """Invoke the same local endpoint as the installed UI; it never sends."""
@@ -104,10 +121,16 @@ def main() -> int:
     parser.add_argument("--name", default="")
     parser.add_argument("--category", default="")
     parser.add_argument("--recipient", default="")
+    parser.add_argument("--output", default="",
+                        help="Optional path for a downloadable standalone HTML preview")
     args = parser.parse_args()
     try:
-        summary = render_summary(generate_preview(
-            args.website, args.name, args.category, args.recipient))
+        result = generate_preview(args.website, args.name, args.category, args.recipient)
+        summary = render_summary(result)
+        if args.output:
+            output_path = Path(args.output)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(render_artifact(result), encoding="utf-8")
     except Exception as exc:
         print(f"Website email preview failed: {exc}",
               file=sys.stderr)
