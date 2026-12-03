@@ -663,8 +663,10 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "evidence supplied by the controller. Use enough plain-language detail to make "
         "the reason clear without adding unsupported claims. "
         "STYLE: courteous, plain language, no exclamation marks, no em dash, "
-        "no markdown. Write ONE single continuous paragraph with NO line breaks, "
-        "NO newlines, NO blank lines, and NO bullet points."
+        "no markdown. Write ONE single continuous paragraph of smooth prose sentences "
+        "with NO line breaks, NO blank lines, NO bullet points, NO numbered lists "
+        "(never write 1., 2., 3.), and NO digits anywhere. Always address the reader "
+        "directly as you/your (never they, their, them, the business, or the company)."
     )
     extra_instructions = str(OUTREACH_TEMPLATE.get("model_instructions") or "").strip()
     if extra_instructions:
@@ -673,13 +675,16 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "text": {"type": "string"}},
         "required": ["text"], "additionalProperties": False}
     last_errors = []
+    seen_errors: list[str] = []
     for attempt in range(3):
         retry_note = ""
-        if last_errors:
+        if seen_errors:
             retry_note = (
                 "\n\nREWRITE THE PARAGRAPH. Your previous attempt failed the "
-                "controller checks: " + "; ".join(last_errors) + ". "
-                "Correct every listed issue while following the original request."
+                "controller checks: " + "; ".join(seen_errors) + ". "
+                "Correct EVERY listed issue at the same time (no digits or numbered "
+                "lists, no third-person pronouns like they/their/them/the business, "
+                "one single continuous paragraph) while following the original request."
             )
         operation = f"write_outreach_{section}"
         system_prompt = system + retry_note
@@ -712,6 +717,8 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 if "multiple paragraphs" in reason.lower():
                     hint = "write ONE single continuous paragraph with NO line breaks, NO blank lines, and NO bullet points"
                 last_errors = [hint]
+                if hint not in seen_errors:
+                    seen_errors.append(hint)
                 continue
             if diagnostics is not None:
                 diagnostics.update({"section": section, "reason": reason, "attempt": attempt + 1})
@@ -721,6 +728,9 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
             section, text, lead=lead, research=research, service=service)
         if not last_errors:
             return text
+        for err in last_errors:
+            if err not in seen_errors:
+                seen_errors.append(err)
         log.warning("Qwen %s paragraph failed controller gate for %r: %s",
                     section, lead.get("name"), "; ".join(last_errors))
     if diagnostics is not None:
