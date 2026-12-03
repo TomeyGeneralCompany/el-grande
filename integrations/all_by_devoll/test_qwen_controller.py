@@ -96,6 +96,49 @@ class ControllerTests(unittest.TestCase):
                 (request.task_id,)).fetchall()
         self.assertEqual([row["event"] for row in events], ["controller_accepted"])
 
+    def test_benefit_paragraph_uses_plain_text_and_controller_attaches_evidence(self):
+        quote = "Our fleet includes 12 service trucks."
+        schema = {"type": "object", "properties": {"body": {
+            "type": "string", "minLength": 1}}, "required": ["body"],
+            "additionalProperties": False}
+        request = controller.TaskRequest(
+            task_id="test:plain-benefit", service="outlead",
+            operation="write_outreach_tailored_benefit",
+            system_prompt="Write one supported benefit paragraph.",
+            source_text=json.dumps({"quote": quote}), output_schema=schema,
+            max_output_tokens=256, paragraph_plan={"/body": {"count": 1}},
+            prefilled_facts=[{"quote": quote, "fact": "The fleet includes 12 service trucks."}])
+
+        with patch.object(controller, "_infer_text",
+                          return_value="Your fleet of 12 trucks could benefit from vehicle maintenance.") as plain_infer, \
+             patch.object(controller, "_infer") as json_infer:
+            result = controller.QwenController().run(request)
+
+        self.assertEqual(result["stage"], "COMPLETE")
+        self.assertIn("12 trucks", result["result"]["body"])
+        plain_infer.assert_called_once()
+        json_infer.assert_not_called()
+        with controller._connect() as con:
+            evidence = json.loads(con.execute(
+                "SELECT unit_evidence_json FROM qwen_controller_tasks WHERE task_id=?",
+                (request.task_id,)).fetchone()[0])
+        self.assertEqual(evidence, [{"unit_index": 0, "evidence": ["c1f1"]}])
+
+    def test_plain_text_inference_omits_format_and_json_recovery(self):
+        response = io.BytesIO(json.dumps({
+            "message": {"content": "A single local service paragraph."}
+        }).encode())
+        with patch.object(controller, "_ollama_endpoint",
+                           return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+
+        self.assertEqual(result, "A single local service paragraph.")
+        self.assertEqual(urlopen.call_count, 1)
+        sent = json.loads(urlopen.call_args.args[0].data)
+        self.assertNotIn("format", sent)
+        self.assertEqual(sent["options"]["num_predict"], 256)
+
     def test_reclaims_orphaned_lease_from_a_previous_controller_instance(self):
         schema = {"type": "object", "properties": {"answer": {"type": "string"}},
                   "required": ["answer"], "additionalProperties": False}
