@@ -488,10 +488,7 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         output_numbers = normalize_numbers(checked_text)
         unsupported_numbers = sorted(output_numbers - cited_numbers)
         if unsupported_numbers:
-            shown = ", ".join(unsupported_numbers[:5])
-            errors.append(
-                f"contains a numerical detail not present in verified website evidence ({shown})"
-            )
+            errors.append("contains a numerical detail not present in verified website evidence")
     elif re.search(r"\d|[$€£%]", checked_text):
         errors.append("contains a number or price-like claim")
     banned = next((term for term in (
@@ -555,7 +552,9 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
             errors.append("must introduce the website-based researched service fit")
     elif section == "tailored_benefit":
         third_person = re.search(
-            r"\b(?:their|they|them|the business|the company)\b", lower)
+            r"\b(?:the business|the company|their\s+(?:business|company|team|website|site|store|shop|storefront|operation|operations|facility|crew|fleet|vehicles|customers|projects|staff)|they\s+(?:operate|offer|provide|run|serve|have|are|build|manage|handle))\b",
+            lower,
+        )
         if third_person:
             errors.append(
                 "address the reader directly as you/your instead of referring to them in the third person")
@@ -684,7 +683,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         retry_note = ""
         if seen_errors:
             retry_note = (
-                "\n\nREWRITE THE PARAGRAPH. Your previous attempt failed the "
+                f"\n\nREWRITE THE PARAGRAPH (attempt {attempt + 1} of 3). Your previous attempt failed the "
                 "controller checks: " + "; ".join(seen_errors) + ". "
                 "Correct EVERY listed issue at the same time (no digits or numbered "
                 "lists, no third-person pronouns like they/their/them/the business, "
