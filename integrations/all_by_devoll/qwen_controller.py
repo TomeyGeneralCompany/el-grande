@@ -424,7 +424,8 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     return parsed
 
 
-def _infer_text(system: str, user: str, max_tokens: int) -> str:
+def _infer_text(system: str, user: str, max_tokens: int,
+                examples: list[tuple[str, str]] | None = None) -> str:
     """Generate one plain-text paragraph without JSON formatting or repair calls."""
     endpoint = _ollama_endpoint()
     inference_deadline = time.monotonic() + 600
@@ -434,7 +435,12 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
         + "\n\nWrite ONLY the final customer-facing paragraph immediately. "
         "Do NOT narrate, plan, restate the prompt, or write scratchpad notes. /no_think"
     )
-    prompt_bytes = len(controlled_system.encode("utf-8")) + len(controlled_user.encode("utf-8"))
+    messages = [{"role": "system", "content": controlled_system}]
+    for ex_user, ex_assistant in (examples or ()):
+        messages.append({"role": "user", "content": ex_user})
+        messages.append({"role": "assistant", "content": ex_assistant})
+    messages.append({"role": "user", "content": controlled_user})
+    prompt_bytes = sum(len(m["content"].encode("utf-8")) for m in messages)
     available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
     if available_output < 32:
         raise ControllerError(
@@ -443,10 +449,7 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
     output_tokens = min(max_tokens, MAX_OUTPUT_TOKENS, available_output)
     payload = {
         "model": MODEL,
-        "messages": [
-            {"role": "system", "content": controlled_system},
-            {"role": "user", "content": controlled_user},
-        ],
+        "messages": messages,
         "stream": False,
         "think": False,
         "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
@@ -957,7 +960,7 @@ class QwenController:
                     fact_ids = [fact["id"] for fact in selected_facts]
                     user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
                     if plain_benefit_paragraph:
-                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8")))
+                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8")) + 850)
                     else:
                         wrapper_schema = {"type":"object","properties":{
                             "value":value_schema,
@@ -978,7 +981,18 @@ class QwenController:
                 if row["source_text"] and not selected_facts:
                     con.rollback(); raise ControllerError("WRITE blocked: no source evidence fits the configured Qwen context")
                 if plain_benefit_paragraph:
-                    value = re.sub(r"\s+", " ", _infer_text(system, user, output_tokens)).strip()
+                    benefit_examples = [(
+                        "Operation: write_outreach_tailored_benefit\n"
+                        "Current field task: Write paragraph 1 of 1 for field /text. Return only the paragraph as plain text, with no JSON wrapper.\n"
+                        "Accepted evidence records:\n"
+                        '[{"id":"c1f1","quote":"Oak Street Bakery runs a busy neighborhood storefront and catering kitchen.","fact":"Operates a retail bakery storefront and kitchen."}]\n\n'
+                        "Write ONLY the final customer-facing paragraph immediately. /no_think",
+                        "Based on your website, your busy bakery storefront and catering kitchen stay active with daily packaging and supplies, so scheduled business trash pickup and cleanouts for old stock or fixtures could help keep your workspace clear whenever useful.",
+                    )]
+                    value = re.sub(
+                        r"\s+", " ",
+                        _infer_text(system, user, output_tokens, examples=benefit_examples),
+                    ).strip()
                     used_evidence = fact_ids
                 else:
                     result = _infer(system,user,wrapper_schema,output_tokens)
