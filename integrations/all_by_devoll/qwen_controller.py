@@ -430,11 +430,7 @@ def _infer_text(system: str, user: str, max_tokens: int,
     endpoint = _ollama_endpoint()
     inference_deadline = time.monotonic() + 600
     controlled_system = "/no_think\n" + system
-    controlled_user = (
-        user
-        + "\n\nWrite ONLY the final customer-facing paragraph immediately. "
-        "Do NOT narrate, plan, restate the prompt, or write scratchpad notes. /no_think"
-    )
+    controlled_user = user + "\n/no_think"
     messages = [{"role": "system", "content": controlled_system}]
     for ex_user, ex_assistant in (examples or ()):
         messages.append({"role": "user", "content": ex_user})
@@ -453,7 +449,7 @@ def _infer_text(system: str, user: str, max_tokens: int,
         "stream": False,
         "think": False,
         "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
-                    "num_thread": NUM_THREADS},
+                    "num_thread": NUM_THREADS, "temperature": 0.3},
     }
     request = urllib.request.Request(
         endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -934,7 +930,7 @@ class QwenController:
                     task = f"Fill field ${pointer}. " + str(unit["spec"].get("description", "Return the value for this field."))
                 system = row["system_prompt"] + "\n\nWRITE stage: complete only the one current field/paragraph described by the controller. Use only the accepted evidence supplied below for source facts. Do not add fields, continue to another paragraph, or claim task completion."
                 if plain_benefit_paragraph:
-                    system += " Return only the paragraph text; the controller attaches the retained evidence records."
+                    system = row["system_prompt"]
                 else:
                     system += " Return the IDs of the evidence records that support your output."
                 if row["source_text"] and not _read_fact_ids(notes):
@@ -944,11 +940,16 @@ class QwenController:
                     prior_value = prior_value[-1200:]
                 output_tokens = min(row["max_output_tokens"], MAX_OUTPUT_TOKENS)
                 feedback = row["review_feedback"]
-                base_user = (f"Operation: {row['operation']}\nCurrent field task: {task}\n"
-                             f"Prior text for this field: {prior_value or ''}\n")
-                if feedback:
-                    base_user += "Controller review feedback for this retry: " + feedback + "\n"
-                base_user += "Accepted evidence records:"
+                if plain_benefit_paragraph:
+                    base_user = "Website facts about this business:"
+                    if feedback:
+                        base_user = f"Fix this issue from the previous draft: {feedback}\n\n" + base_user
+                else:
+                    base_user = (f"Operation: {row['operation']}\nCurrent field task: {task}\n"
+                                 f"Prior text for this field: {prior_value or ''}\n")
+                    if feedback:
+                        base_user += "Controller review feedback for this retry: " + feedback + "\n"
+                    base_user += "Accepted evidence records:"
                 selected_facts = _select_facts(
                     notes, f"{row['operation']} {pointer} {task} {row['system_prompt']}", NUM_CTX)
 
@@ -958,7 +959,14 @@ class QwenController:
                 # fact even when the compact WRITE packet fit the model context.
                 while True:
                     fact_ids = [fact["id"] for fact in selected_facts]
-                    user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
+                    if plain_benefit_paragraph:
+                        quotes_text = "\n".join(f"- {fact['quote']}" for fact in selected_facts)
+                        user = (
+                            f"{base_user}\n{quotes_text}\n\n"
+                            "Write the single email paragraph now, starting with 'Based on your website,':"
+                        )
+                    else:
+                        user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
                     if plain_benefit_paragraph:
                         prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8")) + 850)
                     else:
@@ -982,11 +990,9 @@ class QwenController:
                     con.rollback(); raise ControllerError("WRITE blocked: no source evidence fits the configured Qwen context")
                 if plain_benefit_paragraph:
                     benefit_examples = [(
-                        "Operation: write_outreach_tailored_benefit\n"
-                        "Current field task: Write paragraph 1 of 1 for field /text. Return only the paragraph as plain text, with no JSON wrapper.\n"
-                        "Accepted evidence records:\n"
-                        '[{"id":"c1f1","quote":"Oak Street Bakery runs a busy neighborhood storefront and catering kitchen.","fact":"Operates a retail bakery storefront and kitchen."}]\n\n'
-                        "Write ONLY the final customer-facing paragraph immediately. /no_think",
+                        "Website facts about this business:\n"
+                        "- Oak Street Bakery runs a busy neighborhood storefront and catering kitchen.\n\n"
+                        "Write the single email paragraph now, starting with 'Based on your website,':\n/no_think",
                         "Based on your website, your busy bakery storefront and catering kitchen stay active with daily packaging and supplies, so scheduled business trash pickup and cleanouts for old stock or fixtures could help keep your workspace clear whenever useful.",
                     )]
                     value = re.sub(

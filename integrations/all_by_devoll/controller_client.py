@@ -217,7 +217,8 @@ def controller_health(timeout: int = 5) -> dict:
                 raise ControllerUnavailable("Controller health returned invalid object")
             if result.get("protocol_version") != 1:
                 raise ControllerUnavailable("Controller protocol mismatch: install the current El Grande package")
-            if result.get("ok") is not True or result.get("model") != "qwen3:4b":
+            expected_model = (os.getenv("EL_GRANDE_QWEN_MODEL", "qwen3:4b") or "qwen3:4b").strip()
+            if result.get("ok") is not True or result.get("model") != expected_model:
                 raise ControllerUnavailable("Required local Qwen model is not ready")
             return result
         time.sleep(_TRANSIENT_RETRY_DELAYS[attempt])
