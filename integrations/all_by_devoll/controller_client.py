@@ -104,9 +104,25 @@ def _advance_once(url: str, payload: dict, headers: dict[str, str],
                 delay = 0.5 * (2 ** attempt)
                 attempt += 1
             else:
-                inference_timeout = any(marker in detail.casefold() for marker in
+                detail_lower = detail.casefold()
+                inference_timeout = any(marker in detail_lower for marker in
                                         ("timed out", "inference budget expired"))
-                if (exc.code in {502, 503, 504}
+                plain_text_timeout = (
+                    exc.code == 503
+                    and "plain-text request failed" in detail_lower
+                    and "timed out" in detail_lower
+                )
+                if plain_text_timeout and attempt == 0:
+                    # The server retains the current WRITE unit on inference
+                    # timeout. Retry that same task ID once; it does not repeat
+                    # READ or advance to another paragraph.
+                    delay = 1
+                    attempt += 1
+                    print(
+                        "Qwen paragraph inference timed out; retrying the same WRITE checkpoint once.",
+                        flush=True,
+                    )
+                elif (exc.code in {502, 503, 504}
                         and not (exc.code == 503 and inference_timeout)
                         and attempt < len(_TRANSIENT_RETRY_DELAYS)):
                     delay = _TRANSIENT_RETRY_DELAYS[attempt]
