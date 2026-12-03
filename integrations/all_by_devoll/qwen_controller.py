@@ -917,13 +917,13 @@ class QwenController:
                     and "paragraph" in unit
                 )
                 if "paragraph" in unit:
-                    task = (f"Write paragraph \${unit['paragraph']+1} of \${unit['count']} for field \${pointer}. "
+                    task = (f"Write paragraph ${unit['paragraph']+1} of ${unit['count']} for field ${pointer}. "
                             "Use as much detail as needed to explain the point clearly. "
                             + ("Return only the paragraph as plain text, with no JSON wrapper."
                                if plain_benefit_paragraph
                                else "Return just this paragraph as value."))
                 else:
-                    task = f"Fill field \${pointer}. " + str(unit["spec"].get("description", "Return the value for this field."))
+                    task = f"Fill field ${pointer}. " + str(unit["spec"].get("description", "Return the value for this field."))
                 system = row["system_prompt"] + "\n\nWRITE stage: complete only the one current field/paragraph described by the controller. Use only the accepted evidence supplied below for source facts. Do not add fields, continue to another paragraph, or claim task completion."
                 if plain_benefit_paragraph:
                     system += " Return only the paragraph text; the controller attaches the retained evidence records."
