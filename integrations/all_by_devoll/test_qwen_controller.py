@@ -578,15 +578,53 @@ class ControllerTests(unittest.TestCase):
         )
 
 
+    def test_plain_text_prefills_qwen3_required_opening_via_raw_generate(self):
+        chunks = [
+            {"response": " scheduled business trash pickup", "done": False},
+            {"response": " could handle your daily kitchen waste smoothly.", "done": False},
+            {"response": "", "done": True, "done_reason": "stop", "eval_count": 14},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "MODEL", "qwen3:4b"),              patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"),              patch.object(controller, "_loaded_model_context", return_value=8192),              patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            result = controller._infer_text(
+                "Write one paragraph. Begin 'For Oak Street Bakery,' and speak directly.",
+                "Use these facts.",
+                256,
+            )
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could handle your daily kitchen waste smoothly.",
+        )
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:11434/api/generate")
+        sent = json.loads(req.data)
+        self.assertTrue(sent["raw"])
+        self.assertTrue(sent["stream"])
+        self.assertTrue(
+            sent["prompt"].endswith("<|im_start|>assistant\n<think>\n\n</think>\n\nFor Oak Street Bakery,")
+        )
+        self.assertIn("\n\n", sent["options"]["stop"])
+
     def test_plain_text_skips_meta_planning_paragraph_and_captures_real_paragraph(self):
         chunks = [
             {"message": {"content": "Okay, the user wants me to write a short benefit paragraph for Oak Street Bakery."}, "done": False},
             {"message": {"content": "\n\nFor Oak Street Bakery, scheduled business trash pickup could handle daily kitchen waste smoothly."}, "done": False},
             {"message": {"content": "\n\nExtra trailing note that should be ignored."}, "done": False},
         ]
-        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
-        with patch.object(controller, "_ollama_endpoint",
-                          return_value="http://127.0.0.1:11434/api/chat"),              patch.object(controller, "_loaded_model_context", return_value=None),              patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+        chat_response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req)
+            if req.full_url.endswith("/api/generate"):
+                raise controller.urllib.error.HTTPError(
+                    req.full_url, 404, "Not Found", {}, io.BytesIO(b"not found")
+                )
+            return chat_response
+
+        with patch.object(controller, "MODEL", "qwen3:4b"),              patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"),              patch.object(controller, "_loaded_model_context", return_value=None),              patch.object(controller.urllib.request, "urlopen", side_effect=fake_urlopen):
             result = controller._infer_text(
                 "Write one paragraph. Begin 'For Oak Street Bakery,' and speak directly.",
                 "Use these facts.",
@@ -596,7 +634,11 @@ class ControllerTests(unittest.TestCase):
             result,
             "For Oak Street Bakery, scheduled business trash pickup could handle daily kitchen waste smoothly.",
         )
-        sent = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual([c.full_url for c in calls], [
+            "http://127.0.0.1:11434/api/generate",
+            "http://127.0.0.1:11434/api/chat",
+        ])
+        sent = json.loads(calls[1].data)
         self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user"])
 
 class ControllerServerSecurityTests(unittest.TestCase):

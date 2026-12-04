@@ -392,7 +392,7 @@ def _extract_clean_paragraph(text: str, *, required_prefix: str = "") -> str:
     cleaned = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.DOTALL | re.IGNORECASE).strip()
     if not cleaned:
         return ""
-    parts = [p.strip() for p in re.split(r"\r?\n\s*\r?\n", cleaned) if p.strip()]
+    parts = [re.sub(r"\s*\r?\n\s*", " ", p).strip() for p in re.split(r"\r?\n\s*\r?\n", cleaned) if p.strip()]
     if required_prefix:
         pref_low = required_prefix.lower()
         for part in parts:
@@ -401,11 +401,11 @@ def _extract_clean_paragraph(text: str, *, required_prefix: str = "") -> str:
         idx = cleaned.lower().find(pref_low)
         if idx >= 0:
             tail = cleaned[idx:].strip()
-            return re.split(r"\r?\n\s*\r?\n", tail)[0].strip()
+            return re.sub(r"\s*\r?\n\s*", " ", re.split(r"\r?\n\s*\r?\n", tail)[0]).strip()
     non_meta = [p for p in parts if not _is_meta_preamble(p)]
     if non_meta:
         return non_meta[0]
-    return parts[0] if parts else cleaned
+    return parts[0] if parts else re.sub(r"\s*\r?\n\s*", " ", cleaned).strip()
 
 
 def _read_ollama_chat_stream(
@@ -437,9 +437,12 @@ def _read_ollama_chat_stream(
         chunk = json.loads(line)
         if chunk.get("error"):
             raise TransientControllerError("Local Ollama returned a stream error")
-        message = chunk.get("message", {})
-        if message.get("content"):
-            answer.append(message["content"])
+        message = chunk.get("message") if isinstance(chunk.get("message"), dict) else {}
+        delta = message.get("content")
+        if not delta and isinstance(chunk.get("response"), str):
+            delta = chunk["response"]
+        if delta:
+            answer.append(delta)
             if stop_on_paragraph_break:
                 joined = "".join(answer)
                 visible = re.sub(r"<think>.*?</think>", "", joined, flags=re.DOTALL | re.IGNORECASE)
@@ -708,7 +711,7 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
         context = loaded_ctx
     else:
         context = compact_ctx
-    payload = {
+    chat_payload = {
         "model": MODEL,
         "messages": messages,
         "stream": True,
@@ -716,27 +719,91 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
         "options": {"num_ctx": context, "num_predict": output_tokens,
                     "num_thread": NUM_THREADS, "temperature": 0.3},
     }
+    # On Qwen3, /api/chat with think=False can still spend its entire output budget
+    # writing chain-of-thought planning into `content`. When a required opening
+    # prefix is specified (e.g. `For Business Name,`), prefill the assistant turn
+    # directly after an empty </think> block via /api/generate (raw=True) so Qwen3
+    # continues straight into the customer-facing sentence.
+    use_qwen3_prefill = bool(
+        required_prefix
+        and MODEL.lower().startswith("qwen3")
+        and endpoint.rstrip("/").endswith("/api/chat")
+    )
+    used_prefill = False
     first_pass_tokens = min(output_tokens, OUTREACH_FIRST_PASS_TOKENS)
-    try:
-        with _ollama_slot("outreach paragraph") as deadline:
-            payload["options"]["num_predict"] = first_pass_tokens
-            body = _post_ollama_json(
-                endpoint,
-                payload,
-                label="outreach paragraph",
+
+    def _run_paragraph_call(
+        call_endpoint: str,
+        call_payload: dict,
+        *,
+        deadline: float,
+        stream_prefix: str,
+    ) -> dict:
+        call_payload["options"]["num_predict"] = first_pass_tokens
+        result = _post_ollama_json(
+            call_endpoint,
+            call_payload,
+            label="outreach paragraph",
+            deadline=deadline,
+            stop_on_paragraph_break=True,
+            required_prefix=stream_prefix,
+        )
+        if result.get("done_reason") == "length" and first_pass_tokens < output_tokens:
+            call_payload["options"]["num_predict"] = output_tokens
+            result = _post_ollama_json(
+                call_endpoint,
+                call_payload,
+                label="outreach paragraph at full limit",
                 deadline=deadline,
                 stop_on_paragraph_break=True,
-                required_prefix=required_prefix,
+                required_prefix=stream_prefix,
             )
-            if body.get("done_reason") == "length" and first_pass_tokens < output_tokens:
-                payload["options"]["num_predict"] = output_tokens
-                body = _post_ollama_json(
+        return result
+
+    try:
+        with _ollama_slot("outreach paragraph") as deadline:
+            body = None
+            if use_qwen3_prefill:
+                generate_endpoint = endpoint.rstrip("/")[:-len("/api/chat")] + "/api/generate"
+                raw_prompt = (
+                    f"<|im_start|>system\n{system}<|im_end|>\n"
+                    f"<|im_start|>user\n{user}<|im_end|>\n"
+                    f"<|im_start|>assistant\n<think>\n\n</think>\n\n{required_prefix}"
+                )
+                prefill_payload = {
+                    "model": MODEL,
+                    "prompt": raw_prompt,
+                    "raw": True,
+                    "stream": True,
+                    "options": {
+                        "num_ctx": context,
+                        "num_predict": first_pass_tokens,
+                        "num_thread": NUM_THREADS,
+                        "temperature": 0.3,
+                        "stop": ["<|im_end|>", "<|endoftext|>", "\n\n"],
+                    },
+                }
+                try:
+                    body = _run_paragraph_call(
+                        generate_endpoint,
+                        prefill_payload,
+                        deadline=deadline,
+                        stream_prefix="",
+                    )
+                    used_prefill = True
+                except urllib.error.HTTPError as exc:
+                    if exc.code not in {400, 404, 422}:
+                        raise
+                    print(
+                        f"Qwen raw prefill unavailable (HTTP {exc.code}); falling back to /api/chat",
+                        flush=True,
+                    )
+            if body is None:
+                body = _run_paragraph_call(
                     endpoint,
-                    payload,
-                    label="outreach paragraph at full limit",
+                    chat_payload,
                     deadline=deadline,
-                    stop_on_paragraph_break=True,
-                    required_prefix=required_prefix,
+                    stream_prefix=required_prefix,
                 )
     except urllib.error.HTTPError as exc:
         detail = exc.read(1200).decode("utf-8", "replace").strip()
@@ -749,6 +816,14 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
             f"Local Qwen plain-text request failed ({exc}); controller checkpoint retained") from exc
 
     raw_message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
+    if used_prefill and isinstance(raw_message, str):
+        cont = raw_message.lstrip()
+        if cont.lower().startswith(required_prefix.lower()):
+            raw_message = cont
+        elif cont:
+            raw_message = f"{required_prefix} {cont}"
+        else:
+            raw_message = ""
     if body.get("done_reason") == "length":
         candidate = _extract_clean_paragraph(raw_message, required_prefix=required_prefix)
         last_dot = candidate.rfind(".")
