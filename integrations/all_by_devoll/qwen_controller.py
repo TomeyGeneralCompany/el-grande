@@ -311,6 +311,42 @@ def _ollama_slot(label: str):
         yield started + OLLAMA_INFERENCE_TIMEOUT_SECONDS
 
 
+def _read_ollama_chat_stream(response, *, label: str, started: float, deadline: float) -> dict:
+    """Assemble a completed chat reply and report progress without logging draft text."""
+    answer = []
+    reasoning_chunks = 0
+    first_chunk = True
+    next_log = started + 30
+    for line in response:
+        now = time.monotonic()
+        if now >= deadline:
+            raise TransientControllerError(
+                "Local Qwen inference budget expired; controller checkpoint retained")
+        if not line.strip():
+            continue
+        chunk = json.loads(line)
+        if chunk.get("error"):
+            raise TransientControllerError("Local Ollama returned a stream error")
+        message = chunk.get("message", {})
+        if message.get("content"):
+            answer.append(message["content"])
+        if message.get("thinking"):
+            reasoning_chunks += 1
+        if first_chunk or now >= next_log:
+            print(
+                f"Qwen stream progress: task={label} elapsed_ms={int((now - started) * 1000)} "
+                f"answer_chunks={len(answer)} reasoning_chunks={reasoning_chunks}",
+                flush=True,
+            )
+            first_chunk = False
+            next_log = now + 30
+        if chunk.get("done") is True:
+            chunk["message"] = {"content": "".join(answer)}
+            return chunk
+    raise TransientControllerError(
+        "Local Ollama stream closed before completion; controller checkpoint retained")
+
+
 def _post_ollama_json(endpoint: str, payload: dict, *, label: str, deadline: float) -> dict:
     request = urllib.request.Request(
         endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -327,7 +363,10 @@ def _post_ollama_json(endpoint: str, payload: dict, *, label: str, deadline: flo
     )
     try:
         with urllib.request.urlopen(request, timeout=remaining) as response:
-            body = json.load(response)
+            if payload.get("stream"):
+                body = _read_ollama_chat_stream(response, label=label, started=started, deadline=deadline)
+            else:
+                body = json.load(response)
     except urllib.error.HTTPError:
         raise
     except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
@@ -342,7 +381,9 @@ def _post_ollama_json(endpoint: str, payload: dict, *, label: str, deadline: flo
         raise ControllerError("Local Ollama returned an invalid response")
     print(
         f"Qwen inference finished: task={label} elapsed_ms={int((time.monotonic() - started) * 1000)} "
+        f"load_ns={body.get('load_duration', '?')} "
         f"prompt_tokens={body.get('prompt_eval_count', '?')} "
+        f"prompt_ns={body.get('prompt_eval_duration', '?')} "
         f"generated_tokens={body.get('eval_count', '?')} "
         f"generation_ns={body.get('eval_duration', '?')} "
         f"reason={body.get('done_reason', '?')}",
@@ -510,7 +551,7 @@ def _infer_text(system: str, user: str, max_tokens: int,
     payload = {
         "model": MODEL,
         "messages": messages,
-        "stream": False,
+        "stream": True,
         "think": False,
         "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
                     "num_thread": NUM_THREADS, "temperature": 0.3},

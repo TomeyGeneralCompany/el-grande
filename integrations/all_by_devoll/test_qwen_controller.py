@@ -126,9 +126,13 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(evidence, [{"unit_index": 0, "evidence": ["c1f1"]}])
 
     def test_plain_text_inference_omits_format_and_json_recovery(self):
-        response = io.BytesIO(json.dumps({
-            "message": {"content": "A single local service paragraph."}
-        }).encode())
+        chunks = [
+            {"message": {"thinking": "hidden"}, "done": False},
+            {"message": {"content": "A single local "}, "done": False},
+            {"message": {"content": "service paragraph."}, "done": False},
+            {"message": {"content": ""}, "done": True, "done_reason": "stop"},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(chunk).encode() + b"\n" for chunk in chunks))
         with patch.object(controller, "_ollama_endpoint",
                            return_value="http://127.0.0.1:11434/api/chat"), \
              patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
@@ -140,7 +144,14 @@ class ControllerTests(unittest.TestCase):
         self.assertLessEqual(urlopen.call_args.kwargs["timeout"], 600)
         sent = json.loads(urlopen.call_args.args[0].data)
         self.assertNotIn("format", sent)
+        self.assertTrue(sent["stream"])
         self.assertEqual(sent["options"]["num_predict"], 256)
+
+    def test_plain_text_rejects_partial_stream_without_completion(self):
+        response = io.BytesIO(b'{"message":{"content":"partial"},"done":false}\n')
+        with patch.object(controller.urllib.request, "urlopen", return_value=response):
+            with self.assertRaisesRegex(controller.TransientControllerError, "stream closed"):
+                controller._infer_text("Write one paragraph.", "Use these facts.", 256)
 
     def test_model_gate_has_a_separate_queue_budget_and_releases_os_lock(self):
         lock_path = controller._ollama_lock_path()
