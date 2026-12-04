@@ -21,7 +21,7 @@ from storage import store
 
 bp = Blueprint("prospects", __name__)
 
-from webui.theme import EL_GRANDE_CSS as _NAV_CSS, nav_bar as _nav_bar
+from webui.theme import EL_GRANDE_CSS as _NAV_CSS, nav_bar as _nav_bar, shell_close, shell_open
 
 
 def _business_label() -> str:
@@ -53,14 +53,16 @@ def email_drafts_page():
 <meta name="theme-color" content="#e09915">
 <title>Qwen controller gates | El Grande</title><style>
 """ + _NAV_CSS + """
-</style>""" + _nav_bar("drafts") + """<header><h1>Qwen controller gates</h1>
-<p>The controller assesses source facts and service fit, then fills your configured template with the
-greeting, sender introduction, """ + biz + """ service summary, research transition, contact invitation,
-closing thanks, and signature. Qwen receives only the bounded packet and writes the
-business-specific service-benefit paragraph. Each section must pass in order. A complete sequence enters the automatic send queue;
-there is no per-message approval step. Sending still follows your mailbox setup, campaign switch,
-daily cap, reply pause, and opt-out rules.</p>
-<a href="/prospects">Back to prospects</a></header><main>"""+cards+"""</main></html>""",
+</style><body>""" + shell_open(
+        "drafts",
+        "Qwen controller gates",
+        "The controller assesses source facts and service fit, then fills your configured template with the "
+        "greeting, sender introduction, " + biz + " service summary, research transition, contact invitation, "
+        "closing thanks, and signature. Qwen receives only the bounded packet and writes the "
+        "business-specific service-benefit paragraph. Each section must pass in order. A complete sequence enters the automatic send queue; "
+        "there is no per-message approval step. Sending still follows your mailbox setup, campaign switch, "
+        'daily cap, reply pause, and opt-out rules. <a href="/prospects">Back to prospects</a>',
+    ) + cards + shell_close() + """</body></html>""",
                     mimetype="text/html")
 
 
@@ -614,10 +616,11 @@ def _page(rows, total, emails, phones, summary=None, recent_runs=None):
 <meta name="theme-color" content="#e09915">
 <title>Prospects | El Grande</title><style>
 """ + _NAV_CSS + """
-header, main { max-width: 1460px; }
-</style>""" + _nav_bar("prospects") + """<header><h1>""" + html.escape(_prospects_heading()) + """</h1>
-<div>Imported CSV lists, saved contacts, and local discoveries · stored in local SQLite</div></header>
-<main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
+</style><body>""" + shell_open(
+        "prospects",
+        _prospects_heading(),
+        "Imported CSV lists, saved contacts, and local discoveries · stored in local SQLite",
+    ) + """<div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
 <div class="card"><strong>"""+str((summary or {}).get("with_website", 0))+"""</strong>websites logged</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
 <div class="card"><strong>"""+str((summary or {}).get("pending_scan", 0))+"""</strong>waiting to scan</div>
@@ -667,7 +670,7 @@ No per-message approval is required; the campaign timer respects the daily cap, 
 <p id="status" class="hint" aria-live="polite"></p></section>
 <div class="table"><table><thead><tr><th>Business</th><th>Area</th><th>Source</th><th>Website</th><th>Public email</th>
 <th>Public phone</th><th>Service focus</th><th>Email check</th><th>Location</th></tr></thead>
-<tbody>"""+rows+"""</tbody></table></div></main>
+<tbody>"""+rows+"""</tbody></table></div>""" + shell_close() + """
 <script>async function startJob(id,url,message){const b=document.getElementById(id);
 const s=document.getElementById('status');b.disabled=true;s.textContent=message;
 try{const r=await fetch(url,{method:'POST'});const d=await r.json();
@@ -765,4 +768,4 @@ function testLiveSend(mode){
     status.textContent=error.message||'Could not complete live email test.';
   }).finally(()=>{fullBtn.disabled=false;quickBtn.disabled=false;});
 }
-</script></html>"""
+</script></body></html>"""

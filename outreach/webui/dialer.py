@@ -10,7 +10,7 @@ from flask import Blueprint, Response, jsonify, request
 
 from dialer import bridge
 from storage import store
-from webui.theme import EL_GRANDE_CSS, nav_bar as _nav_bar
+from webui.theme import EL_GRANDE_CSS, shell_close, shell_open
 
 bp = Blueprint("dialer", __name__)
 
@@ -154,12 +154,11 @@ def dialer_page():
 <title>Power Dialer &amp; Live Bridge | El Grande</title>
 <style>
 """ + EL_GRANDE_CSS + """
-</style>""" + _nav_bar("dialer") + """
-<header>
-  <h1>Power Dialer &amp; Live Bridge</h1>
-  <p>Work down your compiled prospect list one live call at a time. Twilio dials through your business number and bridges straight to your phone — keeping you on the line, running light on your laptop, with zero robocalls and no public server required.</p>
-</header>
-<main>
+</style><body>""" + shell_open(
+        "dialer",
+        "Power Dialer & Live Bridge",
+        "Work down your compiled prospect list one live call at a time. Twilio dials through your business number and bridges straight to your phone — keeping you on the line, running light on your laptop, with zero robocalls and no public server required.",
+    ) + """
   <div class="banner" id="config-banner">
     <strong>Bridge status:</strong>
     <span id="config-detail">""" + html.escape(ready_detail) + """</span>
@@ -273,7 +272,7 @@ def dialer_page():
       <div class="queue-list" id="queue-list"></div>
     </aside>
   </div>
-</main>
+""" + shell_close() + """
 <script>
 const FOCUS_LEAD = """ + json.dumps(focus_lead).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026") + """;
 let state = {
@@ -600,5 +599,6 @@ document.querySelectorAll('.disp-btn').forEach(btn => {
 
 loadQueue().catch(err => setStatus(err.message));
 </script>
+</body>
 </html>"""
     return Response(page, mimetype="text/html")

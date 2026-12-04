@@ -96,6 +96,24 @@ def theme_css():
     return Response(EL_GRANDE_CSS, mimetype="text/css")
 
 
+@app.route("/brand/logo.png")
+def brand_logo():
+    try:
+        import office_settings
+        custom = office_settings.custom_logo_path()
+        if custom and Path(custom).is_file():
+            return send_file(custom)
+    except Exception:
+        pass
+    for candidate in (
+        BASE.parent / "integrations" / "all_by_devoll" / "brand" / "tomey.png",
+        Path("/opt/el-grande/integrations/all_by_devoll/brand/tomey.png"),
+    ):
+        if candidate.is_file():
+            return send_file(candidate, mimetype="image/png")
+    return Response(status=404)
+
+
 @app.route("/")
 def index():
     return send_file(HERE / "index.html")

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
-VERS="${1:-0.18.21}"
+VERS="${1:-0.18.22}"
 OUT="$ROOT/artifacts"
 PKG="$ROOT/build/el-grande-package"
 rm -rf "$PKG"
@@ -52,7 +52,7 @@ if [ "$1" = configure ] && [ -n "${2:-}" ]; then
         user=$(getent passwd "$uid" | cut -d: -f1)
         [ -n "$user" ] || continue
         runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" systemctl --user daemon-reload || continue
-        runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" systemctl --user try-restart el-grande-qwen-controller.service || echo "El Grande controller restart failed for $user" >&2
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" systemctl --user try-restart el-grande-desk.service el-grande-outreach.service el-grande-qwen-controller.service || echo "El Grande service restart failed for $user" >&2
     done
 fi
 exit 0

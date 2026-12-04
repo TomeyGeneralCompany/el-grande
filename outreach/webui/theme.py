@@ -1,11 +1,15 @@
-"""Shared El Grande gold-and-teal branding for Outreach & Prospects screens.
+"""Shared El Grande dashboard shell & gold-and-teal branding for Outreach screens.
 
-Presentation only: mirrors integrations/all_by_devoll/mavis_theme.py so
-Prospects, Power Dialer, Email Drafts, Campaigns, Discovery, and Run Log
-share the exact same gold (#e09915), teal (#00beb6 / #00c4bf), crisp white,
-and red parent-mark (#c9031e) house style as the rest of El Grande.
+Matches integrations/all_by_devoll/shop_ui.py + mavis_theme.py pixel-for-pixel:
+same two-column sidebar layout, red parent-company logo card (#c9031e with
+#00c4bf border), vertical teal sidebar links (#00beb6), gold page canvas
+(#e09915), giant EL GRANDE header with vertical white bar, and teal panels.
 """
 from __future__ import annotations
+
+import html
+
+APP_VERSION = "0.18.22"
 
 EL_GRANDE_CSS = r"""
 :root {
@@ -33,12 +37,12 @@ body {
   font-size: 16px;
   line-height: 1.45;
 }
-a, a:visited { color: #fff; text-decoration: underline; text-underline-offset: 2px; }
-a:hover { color: #fff; opacity: .92; }
+a, a:visited { color: #fff; }
+a:hover { color: #fff; text-decoration: underline; }
 h1, h2, h3, h4, th, label, b, strong, summary, small { color: #fff; }
-h1 { margin: 0 0 6px; font-size: 32px; font-weight: 800; line-height: 1.15; letter-spacing: 0; }
-h2 { margin: 0 0 10px; font-size: 21px; font-weight: 750; line-height: 1.2; }
-h3 { margin: 0 0 8px; font-size: 17px; font-weight: 700; line-height: 1.25; }
+h1 { margin: 0 0 6px; font-size: 30px; font-weight: 800; line-height: 1.15; letter-spacing: 0; }
+h2 { margin: 0 0 12px; font-size: 26px; font-weight: 750; line-height: 1.2; }
+h3 { margin: 0 0 8px; font-size: 18px; font-weight: 700; line-height: 1.25; }
 code {
   background: rgba(0, 118, 114, .65);
   color: #fff;
@@ -53,89 +57,141 @@ hr.eg-rule {
   margin: 16px 0;
 }
 
-/* Top El Grande navigation bar */
-.eg-nav {
-  background: #e09915;
-  border-bottom: 1px solid rgba(255,255,255,.85);
-  padding: 12px 20px;
+/* Exact El Grande two-column dashboard layout (mirrors mavis_theme.py + shop_ui.py) */
+.dashboard-layout {
+  display: grid;
+  grid-template-columns: 233px minmax(0, 1fr);
+  gap: 22px;
+  max-width: 1462px;
+  margin: auto;
+  padding: 12px 15px 36px;
+}
+.sidebar { min-width: 0; padding: 0; }
+.sidebar-brand {
+  border-radius: 15px;
+  border: 3px solid #00c4bf;
+  background: #c9031e;
+  height: 145px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  font-size: 14px;
-}
-.eg-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  margin-right: 10px;
-  text-decoration: none;
-  color: #fff;
-}
-.eg-brand:hover { text-decoration: none; opacity: 1; }
-.eg-mark {
-  width: 38px;
-  height: 38px;
-  flex: 0 0 38px;
-  display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid #fff;
-  border-radius: 50%;
-  background: #c9031e;
-  color: #fff;
-  font-family: Georgia, serif;
-  font-weight: 700;
-  font-size: 14px;
-  letter-spacing: .04em;
-  box-shadow: 0 0 0 2px #00c4bf inset;
+  margin-bottom: 19px;
+  text-decoration: none;
 }
-.eg-nav strong {
-  color: #fff;
-  font-size: 20px;
-  font-weight: 800;
-  letter-spacing: .02em;
+.sidebar-brand img {
+  width: 128px;
+  height: 128px;
+  object-fit: contain;
 }
-.eg-nav a:not(.eg-brand) {
+.sidebar-links {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.sidebar-links a {
   background: #00beb6;
   color: #fff;
-  text-decoration: none;
-  padding: 8px 13px;
-  border-radius: 9px;
+  display: block;
+  border-radius: 13px;
+  font-size: 18px;
   font-weight: 700;
-  border: 1px solid rgba(255,255,255,.45);
-  transition: background .12s ease;
+  padding: 16px 19px;
+  text-decoration: none;
 }
-.eg-nav a:not(.eg-brand):hover {
+.sidebar-links a:hover {
   background: #009f99;
   text-decoration: none;
 }
-.eg-nav a:not(.eg-brand).active {
+.sidebar-links a.active {
+  background: #00948e;
+  box-shadow: 0 0 0 2px #fff inset;
+}
+.sidebar-bottom {
+  border-top: 3px solid #00c4bf;
+  margin: 50px 10px 0;
+  padding-top: 18px;
+  color: #fff;
+  line-height: 1.5;
+}
+.dashboard-workspace { min-width: 0; }
+.dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 145px;
+}
+.dashboard-title {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  min-width: 0;
+}
+.dashboard-title .separator {
+  height: 100px;
+  border-left: 3px solid #fff;
+  flex: none;
+}
+.dashboard-title strong {
+  font-size: 64px;
+  line-height: 1.05;
+  letter-spacing: 0;
+  font-weight: 800;
+  display: block;
+}
+.dashboard-title small {
+  display: block;
+  font-size: 17px;
+  color: #fff;
+}
+.dashboard-header-rule {
+  border: 0;
+  border-bottom: 1px solid rgba(255,255,255,.8);
+  margin: 0 0 21px;
+}
+.dashboard-main {
+  margin: 0;
+  padding: 0;
+  max-width: none;
+}
+
+/* Outreach section sub-tabs inside workspace */
+.outreach-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+.outreach-subnav a {
+  background: #00beb6;
+  color: #fff;
+  text-decoration: none;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  border: 1px solid rgba(255,255,255,.55);
+}
+.outreach-subnav a:hover {
+  background: #009f99;
+  text-decoration: none;
+}
+.outreach-subnav a.active {
   background: #008e87;
   border-color: #fff;
   box-shadow: 0 0 0 1px #fff inset;
 }
 
-/* Page header & main shell */
-header, main {
-  max-width: 1280px;
-  margin: 0 auto;
+/* Section header banner inside workspace */
+.page-intro {
+  background: #00beb6;
+  border-radius: 10px;
   padding: 20px;
+  margin: 0 0 16px;
 }
-header {
-  background: #e09915;
-  color: #fff;
-  border-bottom: 1px solid rgba(255,255,255,.75);
-  padding-top: 22px;
-  padding-bottom: 18px;
-}
-header p, header div {
+.page-intro p, .page-intro div {
   margin: 4px 0 0;
   color: #fff;
-}
-main {
-  padding-top: 20px;
-  padding-bottom: 36px;
 }
 .muted, .hint {
   color: rgba(255,255,255,.92);
@@ -144,17 +200,17 @@ main {
 
 /* Teal panels, cards, stats, banners */
 .cards, .stats {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 14px;
-  flex-wrap: wrap;
-  margin: 0 0 18px;
+  margin: 0 0 16px;
 }
 .card, section, .stat, .draft, .banner {
   background: #00beb6;
   color: #fff;
   border: 0;
   border-radius: 10px;
-  padding: 18px 20px;
+  padding: 20px;
   box-shadow: none;
 }
 section, .card, .draft {
@@ -162,9 +218,7 @@ section, .card, .draft {
 }
 .cards .card, .stats .stat {
   margin: 0;
-  min-width: 145px;
-  flex: 1 1 150px;
-  padding: 16px 18px;
+  padding: 18px;
 }
 .card strong, .stat strong {
   display: block;
@@ -173,16 +227,14 @@ section, .card, .draft {
   color: #fff;
 }
 section > strong {
-  font-size: 19px;
+  font-size: 22px;
+  display: block;
+  margin-bottom: 6px;
 }
 .banner {
   margin-bottom: 16px;
   border: 1px solid rgba(255,255,255,.65);
   background: #00a9a2;
-}
-.banner.warn {
-  background: #009e9a;
-  border-color: #fff;
 }
 .subcard {
   background: #009e9a;
@@ -195,11 +247,11 @@ section > strong {
 /* Grids & rows */
 .grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(300px, .85fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(290px, .85fr);
   gap: 18px;
   align-items: start;
 }
-@media (max-width: 900px) {
+@media (max-width: 1040px) {
   .grid { grid-template-columns: 1fr; }
 }
 .row, .actions {
@@ -224,7 +276,7 @@ label {
   color: #fff;
 }
 
-/* Buttons */
+/* Buttons (exact mavis_theme.py teal + white border) */
 button, .btn, .action, button[type=submit] {
   background: #00a9a2;
   color: #fff;
@@ -300,7 +352,7 @@ textarea.csv-box {
 .table {
   background: #00beb6;
   border-radius: 10px;
-  padding: 6px 12px 12px;
+  padding: 8px 14px 14px;
   overflow: auto;
   max-height: 68vh;
   margin-top: 16px;
@@ -459,36 +511,122 @@ pre.log {
   color: #fff;
 }
 
-@media (max-width: 640px) {
-  h1 { font-size: 25px; }
-  .eg-nav { padding: 10px 14px; gap: 7px; }
-  .eg-nav a:not(.eg-brand) { padding: 6px 10px; font-size: 13px; }
-  header, main { padding: 14px; }
-  .card, section, .stat, .draft, .banner { padding: 14px; }
+/* Exact mavis_theme.py responsive breakpoints */
+@media (max-width: 1120px) {
+  .dashboard-layout { grid-template-columns: 190px minmax(0, 1fr); }
+  .dashboard-title strong { font-size: 46px; }
+  .dashboard-title small { font-size: 14px; }
+  .sidebar-brand { height: 127px; }
+  .sidebar-brand img { width: 112px; height: 112px; }
+  .sidebar-links a { font-size: 15px; padding: 13px; }
+}
+@media (max-width: 800px) {
+  .dashboard-layout { display: block; }
+  .sidebar-brand { display: none; }
+  .sidebar-links { flex-direction: row; flex-wrap: wrap; margin: 8px 0 15px; gap: 7px; }
+  .sidebar-links a { font-size: 13px; padding: 9px 12px; }
+  .sidebar-bottom { display: none; }
+  .dashboard-header { min-height: 110px; }
+  .dashboard-title strong { font-size: 34px; }
+  .dashboard-title small { font-size: 11px; }
+  h2 { font-size: 22px; }
+}
+@media (max-width: 560px) {
+  .dashboard-header { align-items: flex-start; padding-top: 10px; }
+  .dashboard-title .separator { height: 70px; }
+  .dashboard-title { gap: 9px; }
+  .dashboard-title strong { font-size: 25px; }
 }
 """
 
 
-def nav_bar(active: str) -> str:
+def _sidebar_html(active: str) -> str:
+    sidebar_active = "dialer" if active == "dialer" else "prospects"
     links = [
-        ("dashboard", "http://127.0.0.1:8765/", "← Dashboard"),
+        ("dashboard", "http://127.0.0.1:8765/#dashboard", "⌂ &nbsp;Dashboard"),
+        ("jobs", "http://127.0.0.1:8765/#jobs", "⚒ &nbsp;Jobs"),
+        ("calendar", "http://127.0.0.1:8765/#calendar", "▦ &nbsp;Calendar"),
+        ("pos", "http://127.0.0.1:8765/pos", "▦ &nbsp;Point of Sale"),
+        ("inventory", "http://127.0.0.1:8765/inventory", "Inventory"),
+        ("purchases", "http://127.0.0.1:8765/purchases", "Purchase orders"),
+        ("work-orders", "http://127.0.0.1:8765/work-orders", "Work orders"),
+        ("recurring", "http://127.0.0.1:8765/recurring", "↻ &nbsp;Recurring Plans"),
+        ("customers", "http://127.0.0.1:8765/#jobs", "♙ &nbsp;Customers"),
+        ("invoices", "http://127.0.0.1:8765/#jobs", "▤ &nbsp;Invoices"),
+        ("bank", "http://127.0.0.1:8765/bank", "$ &nbsp;Money &amp; Banks"),
+        ("safe", "http://127.0.0.1:8765/bank#cash-count", "▣ &nbsp;Safe Count"),
+        ("prospects", "/prospects", "◎ &nbsp;Prospects &amp; Outreach"),
+        ("dialer", "/dialer", "☎ &nbsp;Power Dialer"),
+        ("reports", "http://127.0.0.1:8765/reports/accountant", "▥ &nbsp;Reports &amp; Tax Export"),
+        ("setup", "http://127.0.0.1:8765/setup", "✦ &nbsp;Setup Wizard"),
+        ("staff", "http://127.0.0.1:8765/staff", "♙ &nbsp;Staff &amp; Roles"),
+        ("vault", "http://127.0.0.1:8765/owner-vault", "⚿ &nbsp;Owner Vault"),
+        ("license", "http://127.0.0.1:8765/license", "⚷ &nbsp;License"),
+        ("settings", "http://127.0.0.1:8765/settings", "⚙ &nbsp;Settings"),
+    ]
+    nav_items = "".join(
+        f'<a href="{href}"' + (' class="active"' if key == sidebar_active else "") + f">{label}</a>"
+        for key, href, label in links
+    )
+    return (
+        '<aside class="sidebar">'
+        '<a href="http://127.0.0.1:8765/#dashboard" class="sidebar-brand" aria-label="Tomey General Company LLC">'
+        '<img src="/brand/logo.png" alt="Tomey General Company LLC logo">'
+        '</a>'
+        f'<div class="sidebar-links">{nav_items}</div>'
+        '<div class="sidebar-bottom">'
+        '<strong>● System status</strong>'
+        f'<div>El Grande v{APP_VERSION}</div>'
+        '<a href="http://127.0.0.1:8765/health">View connection status</a>'
+        '</div>'
+        '</aside>'
+    )
+
+
+def _subnav_html(active: str) -> str:
+    tabs = [
         ("prospects", "/prospects", "Prospects"),
+        ("discovery", "/", "Lead Discovery"),
         ("dialer", "/dialer", "Power Dialer"),
         ("drafts", "/email-drafts", "Email Drafts"),
         ("outreach", "/outreach", "Campaigns"),
         ("terminal", "/terminal", "Run Log"),
-        ("setup", "http://127.0.0.1:8765/setup", "Setup Wizard"),
         ("templates", "http://127.0.0.1:8765/settings/templates", "Email Templates"),
-        ("settings", "http://127.0.0.1:8765/settings", "Settings"),
     ]
     items = "".join(
         f'<a href="{href}"' + (' class="active"' if key == active else "") + f">{label}</a>"
-        for key, href, label in links
+        for key, href, label in tabs
     )
-    brand = (
-        '<a href="http://127.0.0.1:8765/" class="eg-brand" aria-label="El Grande Dashboard">'
-        '<span class="eg-mark" aria-hidden="true">EG</span>'
-        '<strong>EL GRANDE</strong>'
-        '</a>'
+    return f'<nav class="outreach-subnav" aria-label="Outreach tools">{items}</nav>'
+
+
+def shell_open(active: str, heading: str = "", subtitle_html: str = "") -> str:
+    intro = ""
+    if heading:
+        sub = f"<div>{subtitle_html}</div>" if subtitle_html else ""
+        intro = f'<div class="page-intro"><h1>{html.escape(heading)}</h1>{sub}</div>'
+    return (
+        '<div class="dashboard-layout">'
+        + _sidebar_html(active)
+        + '<div class="dashboard-workspace">'
+        '<div class="dashboard-header">'
+        '<div class="dashboard-title">'
+        '<span class="separator"></span>'
+        '<div><strong>EL GRANDE</strong>'
+        '<small>Operations, outreach, and local AI workspace</small></div>'
+        '</div>'
+        '</div>'
+        '<hr class="dashboard-header-rule">'
+        '<main class="dashboard-main">'
+        + _subnav_html(active)
+        + intro
     )
-    return f'<nav class="eg-nav" aria-label="El Grande navigation">{brand}{items}</nav>'
+
+
+def shell_close() -> str:
+    return "</main></div></div>"
+
+
+def nav_bar(active: str) -> str:
+    """Backward-compatible helper returning the El Grande sidebar + workspace opener."""
+    return shell_open(active)
