@@ -28,9 +28,25 @@ TEMPLATE_FIELD_MAP = (
     ("subjects", "OUTREACH_TEMPLATE_SUBJECTS"),
     ("model_instructions", "OUTREACH_MODEL_INSTRUCTIONS"),
     ("reply_note", "OUTREACH_REPLY_NOTE"),
+    ("qwen_prefix", "OUTREACH_TEMPLATE_QWEN_PREFIX"),
 )
 
 _FORBIDDEN_CHARS = ("'", '"', "\\", "%")
+_MULTILINE_FIELDS = frozenset(("intro", "invitation", "closing"))
+_BARE_QWEN_TAGS = frozenset((
+    "qwen",
+    "qwen_paragraph",
+    "qwen paragraph",
+    "qwen_benefit",
+    "qwen benefit",
+    "benefit",
+    "tailored_benefit",
+    "tailored benefit",
+    "ai",
+    "ai_paragraph",
+    "ai paragraph",
+))
+_BRACKET_SLOT_RE = re.compile(r"\[([^\[\]]+)\]")
 
 BUILTIN_TEMPLATES: tuple[dict, ...] = (
     {
@@ -52,6 +68,7 @@ BUILTIN_TEMPLATES: tuple[dict, ...] = (
         "subjects": "a local service question | following up | closing the loop",
         "model_instructions": "",
         "reply_note": "Not a fit? Just reply UNSUBSCRIBE and we will remove your address immediately.",
+        "qwen_prefix": "For {prospect_name},",
         "builtin": True,
     },
     {
@@ -72,6 +89,7 @@ BUILTIN_TEMPLATES: tuple[dict, ...] = (
         "subjects": "local support for your crew | quick follow-up | here whenever you need a hand",
         "model_instructions": "Focus on practical job-site, shop, or fleet support in plain, direct language.",
         "reply_note": "Not a fit? Just reply UNSUBSCRIBE and we will remove your address immediately.",
+        "qwen_prefix": "For {prospect_name},",
         "builtin": True,
     },
     {
@@ -92,6 +110,7 @@ BUILTIN_TEMPLATES: tuple[dict, ...] = (
         "subjects": "local help for your storefront | checking back in | closing the loop",
         "model_instructions": "Keep the tone warm and emphasize reliable scheduling that will not disrupt customers or staff.",
         "reply_note": "Not a fit? Just reply UNSUBSCRIBE and we will remove your address immediately.",
+        "qwen_prefix": "For {prospect_name},",
         "builtin": True,
     },
     {
@@ -112,6 +131,7 @@ BUILTIN_TEMPLATES: tuple[dict, ...] = (
         "subjects": "local vendor support for your properties | following up on vendor info | closing the loop",
         "model_instructions": "Highlight dependable upkeep, clear scheduling, and single-point local reliability for facilities.",
         "reply_note": "Not a fit? Just reply UNSUBSCRIBE and we will remove your address immediately.",
+        "qwen_prefix": "For {prospect_name},",
         "builtin": True,
     },
     {
@@ -132,6 +152,7 @@ BUILTIN_TEMPLATES: tuple[dict, ...] = (
         "subjects": "quick hello from a local neighbor | following up | closing the loop",
         "model_instructions": "Keep the paragraph extra brief (two short sentences) and conversational.",
         "reply_note": "Not a fit? Just reply UNSUBSCRIBE and we will remove your address immediately.",
+        "qwen_prefix": "For {prospect_name},",
         "builtin": True,
     },
 )
@@ -145,11 +166,19 @@ def _store_path() -> Path:
 
 def _normalize_text(field: str, value: str) -> str:
     raw = str(value or "").strip()
-    if field == "invitation":
+    if field in _MULTILINE_FIELDS:
         raw = re.sub(r"\s*[\r\n]+\s*", " || ", raw).strip()
     else:
         raw = re.sub(r"\s*[\r\n]+\s*", " ", raw).strip()
     return raw
+
+
+def _to_multiline(value: str) -> str:
+    return "\n".join(
+        part.strip()
+        for part in re.split(r"\s*\|\|\s*|\r?\n", str(value or ""))
+        if part.strip()
+    )
 
 
 def _validate_field(field: str, value: str, *, required: bool = False) -> str:
@@ -158,7 +187,7 @@ def _validate_field(field: str, value: str, *, required: bool = False) -> str:
         raise ValueError(f"Template {field.replace('_', ' ')} is required")
     if any(ch in clean for ch in _FORBIDDEN_CHARS):
         raise ValueError("Template text cannot contain quotes, backslashes, or percent signs")
-    max_len = 320 if field == "reply_note" else 800
+    max_len = 160 if field == "qwen_prefix" else (320 if field == "reply_note" else 800)
     if len(clean) > max_len:
         raise ValueError(f"Template {field.replace('_', ' ')} is too long (max {max_len} characters)")
     return clean
@@ -226,6 +255,10 @@ def _matches_settings(tpl: dict, settings: dict) -> bool:
     for field, env_key in TEMPLATE_FIELD_MAP[:6]:
         if _normalize_text(field, settings.get(env_key, "")) != _normalize_text(field, tpl.get(field, "")):
             return False
+    cur_prefix = _normalize_text("qwen_prefix", settings.get("OUTREACH_TEMPLATE_QWEN_PREFIX", ""))
+    tpl_prefix = _normalize_text("qwen_prefix", tpl.get("qwen_prefix", ""))
+    if cur_prefix and tpl_prefix and cur_prefix != tpl_prefix:
+        return False
     return True
 
 
@@ -264,6 +297,115 @@ def get_template(template_id: str) -> dict | None:
     return None
 
 
+def _parse_qwen_slot(slot_text: str) -> tuple[str, str]:
+    """Extract (qwen_prefix, model_instructions) from a [bracketed] Qwen slot."""
+    clean = re.sub(r"\s+", " ", str(slot_text or "")).strip()
+    if not clean or clean.lower() in _BARE_QWEN_TAGS:
+        return "For {prospect_name},", ""
+    if "|" in clean:
+        left, right = clean.split("|", 1)
+        prefix = left.strip() or "For {prospect_name},"
+        return prefix, right.strip()
+    lead_match = re.match(r"^([^,:]{2,120}[,:])\s*(.*)$", clean)
+    if lead_match:
+        candidate = lead_match.group(1).strip()
+        rest = lead_match.group(2).strip()
+        if "{prospect_name}" in candidate or "{business_name}" in candidate or candidate.lower().startswith("for "):
+            return candidate, rest
+    if "{prospect_name}" in clean and len(clean) <= 120:
+        return clean, ""
+    return "For {prospect_name},", clean
+
+
+def parse_bracketed_template(raw_text: str) -> dict:
+    """Parse a full email template with one [bracketed] Qwen slot into structured fields.
+
+    Everything outside the single ``[...]`` block stays locked verbatim for the
+    deterministic controller; the text inside ``[...]`` configures Qwen's
+    assistant-prefilled opening prefix and optional writing instructions.
+    """
+    text = str(raw_text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise ValueError("Paste or upload an email template with one [bracketed] paragraph for Qwen.")
+
+    matches = [
+        m for m in _BRACKET_SLOT_RE.finditer(text)
+        if m.group(1).strip().upper() != "BOOK_LINK"
+    ]
+    if not matches:
+        raise ValueError(
+            "Include exactly one [bracketed] paragraph slot where Qwen should write "
+            "(for example: [For {prospect_name}, explain how our services fit their website])."
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            "Use only one [bracketed] slot for Qwen. Everything outside those brackets is filled verbatim by the controller."
+        )
+
+    slot = matches[0]
+    before = text[:slot.start()].strip()
+    after = text[slot.end():].strip()
+    qwen_prefix, model_instructions = _parse_qwen_slot(slot.group(1))
+
+    before_paras = [p.strip() for p in re.split(r"\n\s*\n+", before) if p.strip()]
+    if len(before_paras) == 1:
+        lines = [ln.strip() for ln in before_paras[0].splitlines() if ln.strip()]
+        if len(lines) < 2:
+            raise ValueError(
+                "Include both a greeting line and a company introduction paragraph above the [bracketed] Qwen slot."
+            )
+        greeting = lines[0]
+        intro = " || ".join(lines[1:])
+        research_intro = ""
+    elif len(before_paras) == 2:
+        greeting = re.sub(r"\s*\n+\s*", " ", before_paras[0]).strip()
+        intro = _normalize_text("intro", before_paras[1])
+        research_intro = ""
+    elif len(before_paras) >= 3:
+        greeting = re.sub(r"\s*\n+\s*", " ", before_paras[0]).strip()
+        intro = " || ".join(_normalize_text("intro", p) for p in before_paras[1:-1] if p.strip())
+        research_intro = re.sub(r"\s*\n+\s*", " ", before_paras[-1]).strip()
+    else:
+        raise ValueError(
+            "Include a greeting line and a company introduction paragraph above the [bracketed] Qwen slot."
+        )
+
+    after_paras = [p.strip() for p in re.split(r"\n\s*\n+", after) if p.strip()]
+    if not after_paras:
+        raise ValueError("Include a closing paragraph below the [bracketed] Qwen slot.")
+    if len(after_paras) == 1:
+        invitation = ""
+        closing = _normalize_text("closing", after_paras[0])
+    else:
+        invitation = " || ".join(_normalize_text("invitation", p) for p in after_paras[:-1] if p.strip())
+        closing = _normalize_text("closing", after_paras[-1])
+
+    return {
+        "greeting": greeting,
+        "intro": intro,
+        "research_intro": research_intro,
+        "invitation": invitation,
+        "closing": closing,
+        "qwen_prefix": qwen_prefix,
+        "model_instructions": model_instructions,
+    }
+
+
+def import_bracketed_template(payload: dict) -> dict:
+    """Parse an uploaded or pasted bracketed template and save it to the library."""
+    parsed = parse_bracketed_template(str(payload.get("bracketed_text") or ""))
+    merged = {
+        "id": payload.get("id", ""),
+        "name": payload.get("name", ""),
+        "category": payload.get("category") or "Uploaded Template",
+        "description": payload.get("description") or "Imported bracketed template (controller-locked outside [Qwen] slot).",
+        "subjects": payload.get("subjects", ""),
+        "reply_note": payload.get("reply_note", ""),
+        **parsed,
+    }
+    return save_template(merged)
+
+
 def save_template(payload: dict) -> dict:
     """Validate and create or update a custom email template."""
     name = re.sub(r"\s+", " ", str(payload.get("name") or "")).strip()
@@ -277,7 +419,7 @@ def save_template(payload: dict) -> dict:
         raise ValueError("Template description must be 200 characters or fewer")
 
     validated = {}
-    required_fields = {"greeting", "intro", "research_intro", "invitation", "closing"}
+    required_fields = {"greeting", "intro", "closing"}
     for field, _ in TEMPLATE_FIELD_MAP:
         validated[field] = _validate_field(
             field, payload.get(field, ""), required=(field in required_fields)
@@ -404,40 +546,51 @@ def render_preview_parts(tpl: dict, settings: dict) -> dict:
             out = out.replace("{" + k + "}", v)
         return out.strip()
 
+    def sub_lines(text: str, mapping: dict[str, str]) -> str:
+        lines = [
+            sub(part, mapping)
+            for part in re.split(r"\s*\|\|\s*|\r?\n", str(text or ""))
+            if part.strip()
+        ]
+        return "\n".join(lines)
+
     subjects = [s.strip() for s in str(tpl.get("subjects") or "").split("|") if s.strip()]
     greeting = sub(tpl.get("greeting", ""), {
         "sender": sender, "title": title, "company": company,
         "business_name": prospect, "prospect_name": prospect,
     })
-    intro = re.sub(r",\s*,", ",", sub(tpl.get("intro", ""), {
+    intro = re.sub(r",\s*,", ",", sub_lines(tpl.get("intro", ""), {
         "sender": sender, "title": title, "company": company, "business_name": company,
         "tagline": tagline, "location": location, "services": services,
     }))
     research_intro = sub(tpl.get("research_intro", ""), {
         "company": company, "business_name": prospect, "prospect_name": prospect,
     })
-    inv_lines = [
-        sub(part, {
-            "email": email, "phone": phone, "website": website,
-            "company": company, "business_name": company,
-        })
-        for part in re.split(r"\s*\|\|\s*|\r?\n", str(tpl.get("invitation") or ""))
-        if part.strip()
-    ]
-    closing = sub(tpl.get("closing", ""), {
-        "sender": sender, "title": title, "company": company, "business_name": company,
+    invitation = sub_lines(tpl.get("invitation", ""), {
+        "email": email, "phone": phone, "website": website,
+        "company": company, "business_name": company,
     })
+    closing = sub_lines(tpl.get("closing", ""), {
+        "sender": sender, "title": title, "company": company, "business_name": company,
+        "email": email, "phone": phone, "website": website,
+    })
+    raw_prefix = str(tpl.get("qwen_prefix") or "").strip() or "For {prospect_name},"
+    qwen_prefix = sub(raw_prefix, {
+        "prospect_name": prospect, "business_name": prospect,
+        "company": company, "sender": sender, "title": title,
+    }) or f"For {prospect},"
     return {
         "subject": subjects[0] if subjects else "a local service question",
         "greeting": greeting,
         "intro": intro,
         "research_intro": research_intro,
+        "qwen_prefix": qwen_prefix,
         "qwen_sample": (
-            f"For {prospect}, scheduled business trash pickup could take routine storefront "
+            f"{qwen_prefix} scheduled business trash pickup could take routine storefront "
             "and back-room waste off your plate, and cleanouts for old stock or fixtures could "
             "help keep your aisles and storage areas organized whenever displays change."
         ),
-        "invitation": "\n".join(inv_lines),
+        "invitation": invitation,
         "closing": closing,
         "reply_note": str(tpl.get("reply_note") or "").strip(),
     }
@@ -495,11 +648,9 @@ def render_page(
         editor_seed["category"] = "Custom"
         editor_seed["description"] = ""
 
-    invitation_multiline = "\n".join(
-        part.strip()
-        for part in re.split(r"\s*\|\|\s*", str(editor_seed.get("invitation") or ""))
-        if part.strip()
-    )
+    intro_multiline = _to_multiline(editor_seed.get("intro", ""))
+    invitation_multiline = _to_multiline(editor_seed.get("invitation", ""))
+    closing_multiline = _to_multiline(editor_seed.get("closing", ""))
     preview = render_preview_parts(editor_seed, settings)
 
     cards_html = []
@@ -536,13 +687,24 @@ def render_page(
                 f'<button type="submit">Use as active template</button></form>'
             )
         )
+        transition_line = (
+            f'<p class="small"><strong>Transition:</strong> {esc(tpl["research_intro"])}</p>'
+            if tpl.get("research_intro")
+            else ""
+        )
+        prefix_line = (
+            f'<p class="small"><strong>Qwen opening:</strong> {esc(tpl["qwen_prefix"])}</p>'
+            if tpl.get("qwen_prefix")
+            else ""
+        )
         cards_html.append(
             '<article class="tpl-card">'
             f'<div class="tpl-head"><h3>{esc(tpl["name"])}</h3><div class="tpl-badges">{"".join(badges)}</div></div>'
             f'{desc}'
             f'<p class="small"><strong>Greeting:</strong> {esc(tpl["greeting"])}</p>'
-            f'<p class="small"><strong>Transition:</strong> {esc(tpl["research_intro"])}</p>'
-            f'<p class="small"><strong>Closing:</strong> {esc(tpl["closing"])}</p>'
+            f'{transition_line}'
+            f'{prefix_line}'
+            f'<p class="small"><strong>Closing:</strong> {esc(tpl["closing"].replace(" || ", " / "))}</p>'
             '<div class="tpl-actions">'
             f'{activate_btn}'
             f'<a class="action-link" href="{edit_href}">{edit_label}</a>'
@@ -570,27 +732,47 @@ def render_page(
         site_val = "https://" + site_val
     website_js = json.dumps(site_val)
 
+    bracket_placeholder = (
+        "Hi, this is {sender}, {title} of {company}.\n\n"
+        "Write your company story, values, and what your team handles here.\n\n"
+        "[For {prospect_name}, write two brief sentences connecting our services to their website.]\n\n"
+        "Well, we thank you for your time and we hope to hear back from you soon. Have a blessed day,\n"
+        "{sender}\n"
+        "{title}, {company}"
+    )
+
     script_tag = f'<script nonce="{esc(nonce)}">' if nonce else "<script>"
     preview_script = (
         script_tag + "(function(){"
         f"var cfg={{sender:{sender_js},title:{title_js},company:{company_js},tagline:{tagline_js},"
         f"location:{location_js},services:{services_js},phone:{phone_js},email:{email_js},website:{website_js}}};"
-        "function val(n){var e=document.querySelector('[name="'+n+'"]');return e?e.value.trim():'';}"
-        "function sub(s,m){return String(s||'').replace(/\{([a-z_]+)\}/g,function(a,k){return m[k]!==undefined?m[k]:a;});}"
+        "function val(n){var e=document.querySelector('#template-editor [name=\"'+n+'\"]');return e?e.value.trim():'';}"
+        "function sub(s,m){return String(s||'').replace(/\\{([a-z_]+)\\}/g,function(a,k){return m[k]!==undefined?m[k]:a;});}"
+        "function subLines(s,m){return String(s||'').split(/\\s*\\|\\|\\s*|\\r?\\n/).map(function(p){return sub(p,m).trim();}).filter(Boolean).join('\\n');}"
         "function set(id,t){var e=document.getElementById(id);if(e)e.textContent=t;}"
         "function refresh(){"
         "var subjs=val('subjects').split('|').map(function(s){return s.trim();}).filter(Boolean);"
         "set('pv-subject',subjs[0]||'a local service question');"
         "set('pv-greeting',sub(val('greeting'),{sender:cfg.sender,title:cfg.title,company:cfg.company,business_name:'Oak Street Hardware',prospect_name:'Oak Street Hardware'}));"
-        "set('pv-intro',sub(val('intro'),{sender:cfg.sender,title:cfg.title,company:cfg.company,business_name:cfg.company,tagline:cfg.tagline,location:cfg.location,services:cfg.services}).replace(/,\s*,/g,','));"
+        "set('pv-intro',subLines(val('intro'),{sender:cfg.sender,title:cfg.title,company:cfg.company,business_name:cfg.company,tagline:cfg.tagline,location:cfg.location,services:cfg.services}).replace(/,\\s*,/g,','));"
         "set('pv-research',sub(val('research_intro'),{company:cfg.company,business_name:'Oak Street Hardware',prospect_name:'Oak Street Hardware'}));"
-        "var invLines=val('invitation').split(/\s*\|\|\s*|\r?\n/).map(function(p){return sub(p,{email:cfg.email,phone:cfg.phone,website:cfg.website,company:cfg.company,business_name:cfg.company}).trim();}).filter(Boolean);"
-        "set('pv-invitation',invLines.join('\n'));"
-        "set('pv-closing',sub(val('closing'),{sender:cfg.sender,title:cfg.title,company:cfg.company,business_name:cfg.company}));"
+        "var pfx=sub(val('qwen_prefix')||'For {prospect_name},',{prospect_name:'Oak Street Hardware',business_name:'Oak Street Hardware',company:cfg.company,sender:cfg.sender,title:cfg.title})||'For Oak Street Hardware,';"
+        "set('pv-qwen',pfx+' scheduled business trash pickup could take routine storefront and back-room waste off your plate, and cleanouts for old stock or fixtures could help keep your aisles and storage areas organized whenever displays change.');"
+        "set('pv-invitation',subLines(val('invitation'),{email:cfg.email,phone:cfg.phone,website:cfg.website,company:cfg.company,business_name:cfg.company}));"
+        "set('pv-closing',subLines(val('closing'),{sender:cfg.sender,title:cfg.title,company:cfg.company,business_name:cfg.company,email:cfg.email,phone:cfg.phone,website:cfg.website}));"
         "set('pv-reply',val('reply_note'));"
         "}"
-        "['greeting','intro','research_intro','invitation','closing','subjects','reply_note'].forEach(function(n){"
-        "var e=document.querySelector('[name="'+n+'"]');if(e)e.addEventListener('input',refresh);});"
+        "['greeting','intro','research_intro','qwen_prefix','invitation','closing','subjects','reply_note'].forEach(function(n){"
+        "var e=document.querySelector('#template-editor [name=\"'+n+'\"]');if(e)e.addEventListener('input',refresh);});"
+        "var fIn=document.getElementById('bracket-file');"
+        "var fTxt=document.getElementById('bracket-text');"
+        "var fName=document.getElementById('bracket-name');"
+        "if(fIn&&fTxt){fIn.addEventListener('change',function(){"
+        "var file=fIn.files&&fIn.files[0];if(!file)return;"
+        "var rd=new FileReader();"
+        "rd.onload=function(){fTxt.value=String(rd.result||'');if(fName&&!fName.value.trim()){fName.value=file.name.replace(/\\.[^.]+$/,'').replace(/[_-]+/g,' ').trim().slice(0,80);}};"
+        "rd.readAsText(file);"
+        "});}"
         "refresh();"
         "})();</script>"
     )
@@ -605,7 +787,7 @@ header{{padding:22px max(24px,calc((100% - 1040px)/2));font-weight:700;font-size
 main{{max-width:1040px;margin:24px auto;padding:0 20px 40px}}
 section{{border-radius:12px;padding:22px;margin:18px 0}}
 label{{display:block;font-weight:600;font-size:13px;margin:12px 0 4px}}
-input[type=text],textarea{{display:block;width:100%;border-radius:8px;padding:10px;font:inherit}}
+input[type=text],input[type=file],textarea{{display:block;width:100%;border-radius:8px;padding:10px;font:inherit}}
 textarea{{min-height:76px;resize:vertical}}
 button,.action-link{{border-radius:8px;padding:9px 15px;cursor:pointer;font-weight:700;text-decoration:none;display:inline-block}}
 .tpl-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;margin-top:14px}}
@@ -634,9 +816,38 @@ button,.action-link{{border-radius:8px;padding:9px 15px;cursor:pointer;font-weig
 {notice_html}
 <section>
 <h2>How the controller and Qwen split each email</h2>
-<p><strong>Controller fills automatically:</strong> your greeting, your business and service-area introduction, the transition line, your contact options, and your closing/opt-out.</p>
-<p><strong>Qwen fills ONLY one slot:</strong> the recipient&rsquo;s company name, which of your services could help them, and why they are a good fit based on verified evidence from their website.</p>
-<p class="small">Save as many templates as you need for different industries or offers, and switch your active template with one click.</p>
+<p><strong>Controller fills automatically:</strong> your greeting, your company introduction and values, optional transition and contact lines, and your full closing with name and title.</p>
+<p><strong>Qwen fills ONLY one slot:</strong> the single <code>[bracketed]</code> paragraph, locked to its opening prefix and grounded strictly in verified website evidence.</p>
+<p class="small">Upload a <code>.txt</code>/<code>.md</code> template below or edit any section by hand, and switch active templates with one click.</p>
+</section>
+
+<section id="bracket-import">
+<h2>Upload or paste a bracketed email template</h2>
+<p class="small">Write your full email exactly as you want it sent, and put <strong>one</strong> <code>[...]</code> bracketed paragraph where Qwen should write. Everything outside the brackets is locked verbatim by the controller. Inside the brackets you can put <code>[QWEN]</code>, <code>[For {{prospect_name}}, keep it brief]</code>, or <code>[Custom opening, | extra instructions]</code>.</p>
+<form method="post" action="/settings/templates/import">
+<div class="fields-2">
+<label>Template name *
+<input id="bracket-name" name="name" type="text" maxlength="80" required placeholder="e.g. Tomey General Company Intro">
+</label>
+<label>Category / industry
+<input name="category" type="text" maxlength="60" placeholder="e.g. Holding Company, Local Services" value="Uploaded Template">
+</label>
+</div>
+<label>Upload a .txt or .md template file (optional — loads into the box below)
+<input id="bracket-file" type="file" accept=".txt,.md,text/plain">
+</label>
+<label>Full email template with one [bracketed] Qwen paragraph *
+<textarea id="bracket-text" name="bracketed_text" rows="10" required placeholder="{esc(bracket_placeholder)}"></textarea>
+<small>Use blank lines between paragraphs. Multi-line closings (name, title, company) keep their line breaks automatically. Avoid quotes, apostrophes, backslashes, or percent signs.</small>
+</label>
+<label>3-step email subject lines (optional, separated by |)
+<input name="subjects" type="text" maxlength="800" placeholder="introduction from our team | quick follow-up | closing the loop">
+</label>
+<label class="check-row"><input type="checkbox" name="activate_now" value="1" checked> Set as active outreach template immediately after importing</label>
+<div class="tpl-actions">
+<button type="submit">Import &amp; save bracketed template</button>
+</div>
+</form>
 </section>
 
 <section>
@@ -662,22 +873,27 @@ button,.action-link{{border-radius:8px;padding:9px 15px;cursor:pointer;font-weig
 </label>
 <label>1. Greeting line (controller-filled) *
 <input name="greeting" type="text" maxlength="800" required value="{esc(editor_seed.get('greeting', ''))}">
-<small>Placeholders: {{sender}}, {{company}}, {{prospect_name}}</small>
+<small>Placeholders: {{sender}}, {{title}}, {{company}}, {{prospect_name}}</small>
 </label>
-<label>2. Company &amp; service-area introduction (controller-filled) *
-<textarea name="intro" maxlength="800" required>{esc(editor_seed.get('intro', ''))}</textarea>
-<small>Placeholders: {{sender}}, {{title}}, {{company}}, {{tagline}}, {{location}}, {{services}}</small>
+<label>2. Company &amp; values introduction (controller-filled) *
+<textarea name="intro" maxlength="800" required>{esc(intro_multiline)}</textarea>
+<small>Placeholders: {{sender}}, {{title}}, {{company}}, {{tagline}}, {{location}}, {{services}}. Line breaks are preserved.</small>
 </label>
-<label>3. Transition into Qwen service-fit paragraph (controller-filled) *
-<textarea name="research_intro" maxlength="800" required>{esc(editor_seed.get('research_intro', ''))}</textarea>
+<label>3. Optional transition line before Qwen paragraph (controller-filled)
+<textarea name="research_intro" maxlength="800" placeholder="Leave blank if your company intro flows straight into Qwen's paragraph.">{esc(editor_seed.get('research_intro', ''))}</textarea>
 <small>Example: We were looking at your website, and we believe that we would be able to help you out with:</small>
 </label>
-<label>4. Contact options / call to action (controller-filled) *
-<textarea name="invitation" maxlength="800" required>{esc(invitation_multiline)}</textarea>
+<label>4. Qwen opening prefix (controller prefills this exact start for Qwen)
+<input name="qwen_prefix" type="text" maxlength="160" placeholder="For {{prospect_name}}," value="{esc(editor_seed.get('qwen_prefix', ''))}">
+<small>Locks how Qwen starts the bracketed paragraph (default: For {{prospect_name}},).</small>
+</label>
+<label>5. Optional contact options / call to action (controller-filled)
+<textarea name="invitation" maxlength="800" placeholder="Optional: leave blank if your closing handles sign-off and contact details.">{esc(invitation_multiline)}</textarea>
 <small>Placeholders: {{email}}, {{phone}}, {{website}}. Put each contact option on its own line. If phone is blank in Settings, the phone line is skipped automatically.</small>
 </label>
-<label>5. Closing line (controller-filled) *
-<input name="closing" type="text" maxlength="800" required value="{esc(editor_seed.get('closing', ''))}">
+<label>6. Closing &amp; signature block (controller-filled) *
+<textarea name="closing" maxlength="800" required>{esc(closing_multiline)}</textarea>
+<small>Multi-line closings (closing line, your name, title, company) keep their line breaks.</small>
 </label>
 <label>3-step email subject lines (separated by |)
 <input name="subjects" type="text" maxlength="800" value="{esc(editor_seed.get('subjects', ''))}">
@@ -701,15 +917,15 @@ button,.action-link{{border-radius:8px;padding:9px 15px;cursor:pointer;font-weig
 <p class="small"><strong>Subject:</strong> <span id="pv-subject">{esc(preview["subject"])}</span></p>
 <span class="slot-tag">Controller fills</span>
 <p id="pv-greeting">{esc(preview["greeting"])}</p>
-<p id="pv-intro">{esc(preview["intro"])}</p>
+<pre id="pv-intro">{esc(preview["intro"])}</pre>
 <p id="pv-research">{esc(preview["research_intro"])}</p>
 <div class="qwen-slot">
-<span class="slot-tag">Qwen fills ONLY: prospect name + services &amp; fit from website</span>
-<p>{esc(preview["qwen_sample"])}</p>
+<span class="slot-tag">Qwen fills ONLY: bracketed paragraph (prefilled opening + verified website fit)</span>
+<p id="pv-qwen">{esc(preview["qwen_sample"])}</p>
 </div>
 <span class="slot-tag">Controller fills</span>
 <pre id="pv-invitation">{esc(preview["invitation"])}</pre>
-<p id="pv-closing">{esc(preview["closing"])}</p>
+<pre id="pv-closing">{esc(preview["closing"])}</pre>
 <p class="small" id="pv-reply">{esc(preview["reply_note"])}</p>
 </aside>
 </div>

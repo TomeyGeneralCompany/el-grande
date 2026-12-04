@@ -2145,6 +2145,28 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError,OSError):
                     return self.redirect("/settings?status=backup-failed")
                 return self.redirect("/settings?status=backup-saved")
+            if path=="/settings/templates/import":
+                try:
+                    saved_tpl=email_templates.import_bracketed_template(data)
+                    status_flag="saved"
+                    if data.get("activate_now")=="1":
+                        email_templates.activate_template(saved_tpl["id"])
+                        status_flag="saved-activated"
+                        try:
+                            subprocess.run(
+                                ["systemctl","--user","restart","el-grande-outreach.service"],
+                                capture_output=True,text=True,timeout=15)
+                        except (OSError,subprocess.SubprocessError):
+                            pass
+                except PermissionError:
+                    raise
+                except (ValueError,OSError) as ex:
+                    return self._render_templates(
+                        office_settings.existing(),
+                        error=str(ex),
+                        code=400,
+                    )
+                return self.redirect("/settings/templates?status="+status_flag)
             if path=="/settings/templates/save":
                 try:
                     saved_tpl=email_templates.save_template(data)

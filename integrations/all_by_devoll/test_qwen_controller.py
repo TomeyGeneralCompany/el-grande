@@ -640,6 +640,33 @@ class ControllerTests(unittest.TestCase):
         ])
         sent = json.loads(calls[1].data)
         self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user"])
+    def test_custom_template_prefix_uses_raw_chatml_prefill(self):
+        chunks = [
+            {"response": " scheduled business trash pickup", "done": False},
+            {"response": " could help keep your storefront tidy.", "done": False},
+            {"response": "", "done": True, "done_reason": "stop", "eval_count": 12},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "MODEL", "qwen3:4b"), \
+             patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller, "_loaded_model_context", return_value=8192), \
+             patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            result = controller._infer_text(
+                "Write one paragraph. Begin 'At Oak Street Bakery,' and speak directly.",
+                "Use these facts.",
+                256,
+            )
+
+        self.assertEqual(
+            result,
+            "At Oak Street Bakery, scheduled business trash pickup could help keep your storefront tidy.",
+        )
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:11434/api/generate")
+        sent = json.loads(req.data)
+        self.assertTrue(sent["raw"])
+        self.assertTrue(sent["prompt"].endswith("At Oak Street Bakery,"))
 
 class ControllerServerSecurityTests(unittest.TestCase):
     def test_defaults_to_loopback_bind(self):

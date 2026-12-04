@@ -210,6 +210,7 @@ OUTREACH_TEMPLATE = {
         for item in os.environ.get("OUTREACH_TEMPLATE_SUBJECTS", "").split("|")
         if item.strip()
     ],
+    "qwen_prefix": os.environ.get("OUTREACH_TEMPLATE_QWEN_PREFIX", "").strip(),
     "model_instructions": os.environ.get("OUTREACH_MODEL_INSTRUCTIONS", "").strip(),
 }
 

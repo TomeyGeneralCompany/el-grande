@@ -383,7 +383,7 @@ def _is_meta_preamble(paragraph: str) -> bool:
 
 def _required_opening_prefix(system: str) -> str:
     """Extract an explicit required opening like `For Business Name,` from system instructions."""
-    match = re.search(r"Begin '(For [^']{2,120})'", system or "")
+    match = re.search(r"Begin '([^']{3,120})'", system or "")
     return match.group(1).strip() if match else ""
 
 

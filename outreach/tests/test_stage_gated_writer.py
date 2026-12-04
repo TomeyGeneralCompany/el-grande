@@ -636,5 +636,101 @@ class WriterStageGateTests(unittest.TestCase):
         self.assertNotIn("scrap_metal", matched_ids)
 
 
+
+    def test_bracketed_tomey_template_locks_outer_copy_and_enforces_qwen_prefix(self):
+        from sequencer import templates as seq_templates
+
+        tomey_template = {
+            "greeting": "Hi, this is Isaiz Tomey, Owner/Managing Member of Tomey General Company.",
+            "business_intro": (
+                "Tomey General Company is a local family-owned operations company built on "
+                "honesty, hard work, and dependable local service."
+            ),
+            "research_intro": "",
+            "invitation": "",
+            "closing": (
+                "Well, we thank you for your time and we hope to hear back from you soon. Have a blessed day, || "
+                "Isaiz Tomey || Owner/Managing Member, Tomey General Company"
+            ),
+            "qwen_prefix": "At {prospect_name},",
+            "subjects": ["introduction from Tomey General Company", "quick follow-up", "closing the loop"],
+            "model_instructions": "Keep it brief and practical.",
+        }
+        lead = {
+            "id": 77,
+            "place_key": "place:oak-bistro-tomey",
+            "name": "Oak Street Bistro",
+            "category": "Restaurant and storefront",
+            "address": "100 Oak St",
+            "website": "https://oakstreetbistro.test",
+            "fit_reason": "Busy local storefront with daily packaging waste and winter lot access",
+        }
+        site = (
+            "Oak Street Bistro is a busy local storefront serving daily dine-in and takeout "
+            "orders with packaging waste, stock storage rooms, and a customer parking lot."
+        )
+        prompts = []
+        attempt_count = 0
+
+        def fake_qwen(*args, **kwargs):
+            nonlocal attempt_count
+            attempt_count += 1
+            prompts.append(kwargs.get("system_prompt", ""))
+            # First attempt ignores the custom template opening prefix -> must be rejected!
+            if attempt_count == 1:
+                return {
+                    "text": (
+                        "Your storefront could use cleanouts and scheduled business trash pickup "
+                        "along with commercial snow plowing for your parking lot."
+                    )
+                }
+            return {
+                "text": (
+                    "At Oak Street Bistro, cleanouts could help keep your stock storage rooms "
+                    "clear, scheduled business trash pickup could take daily packaging waste off "
+                    "your plate, and commercial snow plowing could keep your parking lot clear in winter."
+                )
+            }
+
+        with (
+            patch.dict(llm_writer.OUTREACH_TEMPLATE, tomey_template, clear=False),
+            patch.object(llm_writer, "complete_json", side_effect=fake_qwen),
+        ):
+            diag = {}
+            raw = llm_writer.compose_emails(lead, site, diagnostics=diag)
+            self.assertIsNotNone(raw, f"Tomey bracketed template failed: {diag}")
+            draft = __import__("json").loads(raw)
+            self.assertTrue(llm_writer.validate_saved_draft(lead, draft, site))
+            self.assertTrue(any("Begin 'At Oak Street Bistro,'" in p for p in prompts))
+            self.assertGreaterEqual(attempt_count, 4)
+
+            sec0 = draft["steps"][0]["sections"]
+            self.assertEqual(
+                sec0["greeting"],
+                "Hi, this is Isaiz Tomey, Owner/Managing Member of Tomey General Company.",
+            )
+            self.assertEqual(sec0["research_intro"], "")
+            self.assertEqual(sec0["invitation"], "")
+            self.assertTrue(sec0["tailored_benefit"].startswith("At Oak Street Bistro,"))
+            self.assertEqual(
+                sec0["closing"],
+                "Well, we thank you for your time and we hope to hear back from you soon. Have a blessed day,\n"
+                "Isaiz Tomey\nOwner/Managing Member, Tomey General Company",
+            )
+            self.assertNotIn("\n\n\n", draft["steps"][0]["body"])
+
+            # Verify email rendering for actual SMTP delivery works cleanly
+            rendered = seq_templates.render_email(
+                None, 0, {**lead, "llm_emails": raw, "email_gate_status": "passed"}
+            )
+            self.assertIsNotNone(rendered)
+            subj, plain_text, html_body = rendered
+            self.assertEqual(subj, "introduction from Tomey General Company")
+            self.assertIn("Owner/Managing Member of Tomey General Company.", plain_text)
+            self.assertIn("At Oak Street Bistro,", plain_text)
+            self.assertIn("Owner/Managing Member, Tomey General Company", plain_text)
+            self.assertIn("<br>Isaiz Tomey<br>Owner/Managing Member, Tomey General Company", html_body)
+
+
 if __name__ == "__main__":
     unittest.main()

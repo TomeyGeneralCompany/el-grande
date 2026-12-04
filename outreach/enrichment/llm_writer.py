@@ -94,6 +94,29 @@ def _custom_template(section: str) -> str:
     return str(OUTREACH_TEMPLATE.get(section) or "").strip()
 
 
+def _has_custom_template() -> bool:
+    return any(
+        _custom_template(key)
+        for key in ("greeting", "business_intro", "closing", "qwen_prefix")
+    )
+
+
+def _qwen_opening_prefix(lead: dict) -> str:
+    """Resolve the template-defined Qwen opening prefix (used for assistant prefill)."""
+    prospect_label = _clean(lead.get("name") or "your business")
+    raw = _custom_template("qwen_prefix")
+    if not raw:
+        return f"For {prospect_label},"
+    rendered = _render_placeholders(raw, {
+        "prospect_name": prospect_label,
+        "business_name": prospect_label,
+        "company": str(OUTREACH_IDENTITY.get("business_name") or "").strip(),
+        "sender": str(OUTREACH_IDENTITY.get("from_name") or "").strip(),
+        "title": str(OUTREACH_IDENTITY.get("title") or "").strip(),
+    })
+    return rendered or f"For {prospect_label},"
+
+
 def _render_placeholders(template: str, mapping: dict[str, str]) -> str:
     rendered = template
     for key, value in mapping.items():
@@ -157,7 +180,7 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
         location = str(OUTREACH_IDENTITY.get("location") or "").strip() or "your area"
         what_you_sell = str(OUTREACH_OFFER.get("what_you_sell") or "").strip() or services_text
         if custom:
-            rendered = _render_placeholders(custom, {
+            mapping = {
                 "sender": sender,
                 "title": title,
                 "business_name": company,
@@ -166,7 +189,11 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
                 "location": location,
                 "what_you_sell": what_you_sell,
                 "services": services_text,
-            })
+            }
+            if "||" in custom or "\n" in custom:
+                rendered = _render_multiline(custom, mapping)
+                return re.sub(r",\s*,", ",", rendered)
+            rendered = _render_placeholders(custom, mapping)
             # Clean up dangling commas if title was left blank (e.g. "This is Alex, , with Acme.")
             rendered = re.sub(r",\s*,", ",", rendered)
             return _clean(rendered)
@@ -183,6 +210,8 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
                 "prospect_name": lead_name,
                 "company": company,
             })
+        if _has_custom_template():
+            return ""
         return ("After reviewing your website, we believe your business may "
                 "benefit from the following service options:")
 
@@ -218,6 +247,8 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
                 "business_name": company,
                 "company": company,
             })
+        if _has_custom_template():
+            return ""
         if phone:
             return (f"If you would like more information or a quote, contact us "
                     f"at {email}, call {phone}, or visit {website}.")
@@ -225,13 +256,22 @@ def _template_section(section: str, lead: dict, service: dict | None = None) -> 
                 f"at {email} or visit {website}.")
 
     if section == "closing":
+        phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
+        email = str(OUTREACH_IDENTITY.get("email") or "").strip()
+        website = _website_url()
         if custom:
-            return _render_placeholders(custom, {
+            mapping = {
                 "sender": sender,
                 "title": title,
                 "business_name": company,
                 "company": company,
-            })
+                "email": email,
+                "phone": phone,
+                "website": website,
+            }
+            if "||" in custom or "\n" in custom:
+                return _render_multiline(custom, mapping)
+            return _render_placeholders(custom, mapping)
         return "Thank you very much for your time. Have a blessed day."
     return ""
 
@@ -458,12 +498,17 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
     errors = []
     custom_tpl = _custom_template(section)
     checked_text = text
-    if section == "invitation":
-        # The fixed template must include the exact configured contact details.
-        # Exempt only those known values from generated-copy restrictions.
+    if section in ("research_intro", "invitation") and not text.strip() and _has_custom_template():
+        return []
+    if section in ("invitation", "closing"):
+        # Fixed template sections may include the exact configured contact details or identity.
         for contact in (str(OUTREACH_IDENTITY.get("email") or "").strip(),
                         str(OUTREACH_IDENTITY.get("phone") or "").strip(),
-                        _website_url()):
+                        _website_url(),
+                        str(OUTREACH_IDENTITY.get("website") or "").strip(),
+                        str(OUTREACH_IDENTITY.get("business_name") or "").strip(),
+                        str(OUTREACH_IDENTITY.get("from_name") or "").strip(),
+                        str(OUTREACH_IDENTITY.get("title") or "").strip()):
             if contact:
                 checked_text = checked_text.replace(contact, "")
     elif section == "greeting":
@@ -477,12 +522,14 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
             cleaned_known = _clean(known or "")
             if cleaned_known:
                 checked_text = checked_text.replace(cleaned_known, "")
-    if _URL_RE.search(checked_text) or _EMAIL_RE.search(checked_text) or "[BOOK_LINK]" in checked_text:
+    is_user_fixed = bool(custom_tpl and section != "tailored_benefit")
+    if "[BOOK_LINK]" in checked_text or (not is_user_fixed and (_URL_RE.search(checked_text) or _EMAIL_RE.search(checked_text))):
         errors.append("contains an unconfigured URL, email address, or booking-link placeholder")
     if section == "tailored_benefit":
         selected_items = service if isinstance(service, list) else ([service] if service else [])
         known_configured = [
             lead.get("name"),
+            _qwen_opening_prefix(lead),
             OUTREACH_IDENTITY.get("business_name"),
             *(item.get("description") for item in selected_items if isinstance(item, dict)),
         ]
@@ -507,7 +554,11 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
         unsupported_numbers = _unsupported_benefit_numbers(checked_text, research)
         if unsupported_numbers:
             errors.append("contains a numerical detail not present in verified website evidence")
-    elif re.search(r"\d|[$€£%]", checked_text):
+        if _custom_template("qwen_prefix"):
+            req_prefix = _qwen_opening_prefix(lead)
+            if req_prefix and not text.lstrip().lower().startswith(req_prefix.lower()):
+                errors.append(f"must start with the template prefix '{req_prefix}'")
+    elif not is_user_fixed and re.search(r"\d|[$€£%]", checked_text):
         errors.append("contains a number or price-like claim")
     banned = next((term for term in (
         "guarantee", "guaranteed", "save up to", "cheapest", "best in town",
@@ -516,21 +567,23 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
     ) if term in lower), None)
     if banned:
         errors.append(f"contains unsupported or prohibited claim wording: {banned}")
-    if "!" in text or any(ch in text for ch in ("—", "–")):
+    if not is_user_fixed and ("!" in text or any(ch in text for ch in ("—", "–"))):
         errors.append("uses prohibited exclamation or dash punctuation")
     if errors:
         return errors
 
     if section == "greeting":
-        valid_end = text.rstrip().endswith((",", ".")) if custom_tpl else text.rstrip().endswith(",")
+        valid_end = text.rstrip().endswith((",", ".", "!")) if custom_tpl else text.rstrip().endswith(",")
         if not (re.match(r"^(hi|hello|dear|good morning|good afternoon)\b", lower) and valid_end):
             errors.append("must be a polite greeting ending with a comma or period")
     elif section == "business_intro":
         business = str(OUTREACH_IDENTITY.get("business_name") or "").strip().lower()
-        greeting_tpl = _custom_template("greeting")
-        named_in_greeting = bool(greeting_tpl and ("{company}" in greeting_tpl or "{business_name}" in greeting_tpl and "{sender}" in greeting_tpl))
-        if business and business not in lower and not (custom_tpl and named_in_greeting):
-            errors.append(f"must name {OUTREACH_IDENTITY['business_name']}")
+        if custom_tpl:
+            if ("{company}" in custom_tpl or "{business_name}" in custom_tpl) and business and business not in lower:
+                errors.append(f"must name {OUTREACH_IDENTITY['business_name']}")
+        else:
+            if business and business not in lower:
+                errors.append(f"must name {OUTREACH_IDENTITY['business_name']}")
         if custom_tpl:
             sender = str(OUTREACH_IDENTITY.get("from_name") or "").strip().lower()
             if "{sender}" in custom_tpl and sender and sender not in lower:
@@ -619,7 +672,7 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
             ("email", str(OUTREACH_IDENTITY.get("email") or "").strip()),
             ("website", _website_url()),
         ):
-            if not contact or contact.lower() not in lower:
+            if (not custom_tpl or f"{{{label}}}" in custom_tpl) and (not contact or contact.lower() not in lower):
                 errors.append(f"must include the configured business {label}")
         phone = str(OUTREACH_IDENTITY.get("phone") or "").strip()
         if phone and (not custom_tpl or "{phone}" in custom_tpl) and phone.lower() not in lower:
@@ -662,9 +715,10 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         for item in selected
     )
     prospect_label = _clean(lead.get("name") or "your business")
+    opening_prefix = _qwen_opening_prefix(lead)
     system = (
         "Write one short benefit paragraph for this outreach email in two to three concise sentences. "
-        f"Begin 'For {prospect_label},' and speak directly to the reader using 'your'. "
+        f"Begin '{opening_prefix}' and speak directly to the reader using 'your'. "
         "Name every selected service and explain how it could help using only the website facts supplied below. "
         "Use conditional language. Do not invent, calculate, or add digits (such as percentages, counts, or years); "
         "prefer writing without any numbers at all. Omit prices, contact details, lists, "
@@ -830,7 +884,7 @@ def validate_saved_draft(lead: dict, payload: dict, site_text: str) -> bool:
                                  research=research, service=services)
                for key in _ALLOWED_SECTIONS):
             return False
-        if step.get("body") != "\n\n".join(sections[key] for key in _ALLOWED_SECTIONS[1:]):
+        if step.get("body") != "\n\n".join(sections[key] for key in _ALLOWED_SECTIONS[1:] if sections[key]):
             return False
         if not _clean(step.get("subject")):
             return False
@@ -916,7 +970,7 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
                 else ("a local service question" if index == 0 else
                       "following up" if index == 1 else "closing the loop")
             ),
-            "body": "\n\n".join(parts[1:]),
+            "body": "\n\n".join(part for part in parts[1:] if part),
             "sections": dict(zip(_ALLOWED_SECTIONS, parts)),
             "service_ids": service_ids,
         })
