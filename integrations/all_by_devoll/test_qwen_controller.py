@@ -158,7 +158,8 @@ class ControllerTests(unittest.TestCase):
             {"message": {"content": ""}, "done": True, "done_reason": "stop"},
         ]
         response = io.BytesIO(b"".join(json.dumps(chunk).encode() + b"\n" for chunk in chunks))
-        with patch.object(controller, "_ollama_endpoint",
+        with patch.object(controller, "_loaded_model_context", return_value=None), \
+             patch.object(controller, "_ollama_endpoint",
                            return_value="http://127.0.0.1:11434/api/chat"), \
              patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
             result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
@@ -208,7 +209,7 @@ class ControllerTests(unittest.TestCase):
         full = {"message": {"content": "This paragraph completed."}, "done_reason": "stop"}
         limits = []
 
-        def respond(_endpoint, payload, *, label, deadline):
+        def respond(_endpoint, payload, *, label, deadline, **_kwargs):
             limits.append((payload["options"]["num_predict"], deadline))
             return short if len(limits) == 1 else full
 
@@ -526,6 +527,55 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(controller._valid_value({"subject": None}, normalized))
 
 
+
+
+    def test_plain_text_reuses_warm_loaded_ollama_context_without_reload(self):
+        chunks = [
+            {"message": {"content": "For Oak Street Bakery, scheduled trash pickup could help your kitchen."}, "done": False},
+            {"message": {"content": ""}, "done": True, "done_reason": "stop"},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller, "_loaded_model_context", return_value=8192), \
+             patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+        self.assertIn("Oak Street Bakery", result)
+        sent = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(sent["options"]["num_ctx"], 8192)
+
+    def test_plain_text_stops_stream_at_first_paragraph_break(self):
+        chunks = [
+            {"message": {"content": "\n\n"}, "done": False},
+            {"message": {"content": "For Oak Street Bakery, scheduled business trash pickup could take daily kitchen waste off your plate."}, "done": False},
+            {"message": {"content": "\n\nHere is a second unwanted paragraph"}, "done": False},
+            {"message": {"content": " that would otherwise waste CPU tokens."}, "done": False},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller, "_loaded_model_context", return_value=None), \
+             patch.object(controller.urllib.request, "urlopen", return_value=response):
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could take daily kitchen waste off your plate.",
+        )
+
+    def test_plain_text_salvages_complete_sentence_at_full_length_limit(self):
+        long_cut = (
+            "For Oak Street Bakery, scheduled business trash pickup could handle your daily kitchen waste. "
+            "Additionally we can also help with an unfinished trailing"
+        )
+        with patch.object(controller, "OUTREACH_FIRST_PASS_TOKENS", 256), \
+             patch.object(controller, "_loaded_model_context", return_value=None), \
+             patch.object(controller, "_post_ollama_json",
+                          return_value={"message": {"content": long_cut}, "done_reason": "length"}):
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could handle your daily kitchen waste.",
+        )
 
 class ControllerServerSecurityTests(unittest.TestCase):
     def test_defaults_to_loopback_bind(self):

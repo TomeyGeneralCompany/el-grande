@@ -7,6 +7,7 @@ until a separate controller review accepts it.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -272,6 +273,45 @@ def _ollama_endpoint() -> str:
     return OLLAMA_URL
 
 
+def _loaded_model_context(endpoint: str, model: str) -> int | None:
+    """Return active context_length when `model` is already warm-loaded in Ollama.
+
+    Requesting a smaller `num_ctx` than a warm-loaded model forces Ollama to
+    unload and reload the weights on CPU (often 2-3 minutes per reload). Reusing
+    the already-loaded context avoids thrashing while respecting NUM_CTX.
+    """
+    parsed = urllib.parse.urlsplit(endpoint)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 11434
+    conn = None
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=2)
+        conn.request("GET", "/api/ps")
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return None
+        data = json.loads(resp.read(65536).decode("utf-8", "replace"))
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    models = data.get("models", []) if isinstance(data, dict) else []
+    wanted = model.strip()
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or entry.get("model") or "").strip()
+        if name == wanted or (":" not in wanted and name == f"{wanted}:latest"):
+            ctx = entry.get("context_length")
+            if isinstance(ctx, int) and ctx > 0:
+                return ctx
+    return None
+
+
 def _ollama_lock_path() -> Path:
     """One OS lock per El Grande data directory, shared by all local workers."""
     configured = os.getenv("EL_GRANDE_OLLAMA_LOCK_PATH", "").strip()
@@ -312,7 +352,14 @@ def _ollama_slot(label: str):
         yield started + OLLAMA_INFERENCE_TIMEOUT_SECONDS
 
 
-def _read_ollama_chat_stream(response, *, label: str, started: float, deadline: float) -> dict:
+def _read_ollama_chat_stream(
+    response,
+    *,
+    label: str,
+    started: float,
+    deadline: float,
+    stop_on_paragraph_break: bool = False,
+) -> dict:
     """Assemble a completed chat reply and report progress without logging draft text."""
     answer = []
     reasoning_chunks = 0
@@ -331,6 +378,20 @@ def _read_ollama_chat_stream(response, *, label: str, started: float, deadline: 
         message = chunk.get("message", {})
         if message.get("content"):
             answer.append(message["content"])
+            if stop_on_paragraph_break:
+                joined = "".join(answer)
+                visible = re.sub(r"<think>.*?</think>", "", joined, flags=re.DOTALL | re.IGNORECASE)
+                if "<think>" not in visible.lower():
+                    trimmed = visible.lstrip()
+                    para_break = re.search(r"\r?\n\s*\r?\n", trimmed)
+                    if para_break:
+                        first_para = trimmed[:para_break.start()].strip()
+                        if len(first_para) >= 60 and first_para[-1] in ".?":
+                            chunk["message"] = {"content": first_para}
+                            chunk["done"] = True
+                            chunk["done_reason"] = "stop"
+                            chunk.setdefault("eval_count", len(answer))
+                            return chunk
         if message.get("thinking"):
             reasoning_chunks += 1
         if first_chunk or now >= next_log:
@@ -348,7 +409,14 @@ def _read_ollama_chat_stream(response, *, label: str, started: float, deadline: 
         "Local Ollama stream closed before completion; controller checkpoint retained")
 
 
-def _post_ollama_json(endpoint: str, payload: dict, *, label: str, deadline: float) -> dict:
+def _post_ollama_json(
+    endpoint: str,
+    payload: dict,
+    *,
+    label: str,
+    deadline: float,
+    stop_on_paragraph_break: bool = False,
+) -> dict:
     request = urllib.request.Request(
         endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
@@ -366,7 +434,13 @@ def _post_ollama_json(endpoint: str, payload: dict, *, label: str, deadline: flo
     try:
         with urllib.request.urlopen(request, timeout=remaining) as response:
             if payload.get("stream"):
-                body = _read_ollama_chat_stream(response, label=label, started=started, deadline=deadline)
+                body = _read_ollama_chat_stream(
+                    response,
+                    label=label,
+                    started=started,
+                    deadline=deadline,
+                    stop_on_paragraph_break=stop_on_paragraph_break,
+                )
             else:
                 body = json.load(response)
     except urllib.error.HTTPError:
@@ -549,10 +623,18 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
             f"(input={prompt_bytes}, context={NUM_CTX}, reserve={PROMPT_OVERHEAD_BYTES})")
     output_tokens = min(max_tokens, MAX_OUTPUT_TOKENS, available_output)
     needed_context = prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens
-    # This call writes a single paragraph. Reserve space for the full
-    # output and use the smallest supported context that fits the packet.
-    context = next(size for size in sorted({min(NUM_CTX, OUTREACH_COMPACT_CONTEXT), min(NUM_CTX, 4096), NUM_CTX})
-                   if size >= needed_context)
+    # This call writes a single paragraph. Prefer an already warm-loaded Ollama
+    # context (avoiding a 2-3 minute CPU model reload) when it fits within NUM_CTX;
+    # otherwise pick the smallest supported context that fits the packet.
+    compact_ctx = next(
+        size for size in sorted({min(NUM_CTX, OUTREACH_COMPACT_CONTEXT), min(NUM_CTX, 4096), NUM_CTX})
+        if size >= needed_context
+    )
+    loaded_ctx = _loaded_model_context(endpoint, MODEL)
+    if loaded_ctx is not None and needed_context <= loaded_ctx <= NUM_CTX:
+        context = loaded_ctx
+    else:
+        context = compact_ctx
     payload = {
         "model": MODEL,
         "messages": messages,
@@ -565,11 +647,22 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
     try:
         with _ollama_slot("outreach paragraph") as deadline:
             payload["options"]["num_predict"] = first_pass_tokens
-            body = _post_ollama_json(endpoint, payload, label="outreach paragraph", deadline=deadline)
+            body = _post_ollama_json(
+                endpoint,
+                payload,
+                label="outreach paragraph",
+                deadline=deadline,
+                stop_on_paragraph_break=True,
+            )
             if body.get("done_reason") == "length" and first_pass_tokens < output_tokens:
                 payload["options"]["num_predict"] = output_tokens
                 body = _post_ollama_json(
-                    endpoint, payload, label="outreach paragraph at full limit", deadline=deadline)
+                    endpoint,
+                    payload,
+                    label="outreach paragraph at full limit",
+                    deadline=deadline,
+                    stop_on_paragraph_break=True,
+                )
     except urllib.error.HTTPError as exc:
         detail = exc.read(1200).decode("utf-8", "replace").strip()
         message = f"Local Ollama returned HTTP {exc.code}: {detail or 'request failed'}"
@@ -581,6 +674,12 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
             f"Local Qwen plain-text request failed ({exc}); controller checkpoint retained") from exc
 
     if body.get("done_reason") == "length":
+        raw_message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
+        cleaned = re.sub(r"<think>.*?</think>", "", str(raw_message or ""), flags=re.DOTALL | re.IGNORECASE).strip()
+        first_para = re.split(r"\r?\n\s*\r?\n", cleaned)[0].strip() if cleaned else ""
+        last_dot = first_para.rfind(".")
+        if last_dot >= 59:
+            return first_para[:last_dot + 1].strip()
         raise ControllerError("Local Qwen reached the paragraph token limit; controller checkpoint retained")
     message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
     if not isinstance(message, str) or not message.strip():
