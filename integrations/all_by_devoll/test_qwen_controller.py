@@ -136,7 +136,8 @@ class ControllerTests(unittest.TestCase):
 
         self.assertEqual(result, "A single local service paragraph.")
         self.assertEqual(urlopen.call_count, 1)
-        self.assertEqual(urlopen.call_args.kwargs["timeout"], 600)
+        self.assertGreater(urlopen.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(urlopen.call_args.kwargs["timeout"], 600)
         sent = json.loads(urlopen.call_args.args[0].data)
         self.assertNotIn("format", sent)
         self.assertEqual(sent["options"]["num_predict"], 256)
@@ -149,20 +150,104 @@ class ControllerTests(unittest.TestCase):
             with patch.object(controller, "OLLAMA_QUEUE_TIMEOUT_SECONDS", 0.05), \
                  patch.object(controller.urllib.request, "urlopen") as urlopen:
                 with self.assertRaisesRegex(controller.TransientControllerError, "queue timed out"):
-                    controller._post_ollama_json(
-                        "http://127.0.0.1:11434/api/chat", {"model": "qwen3:4b"},
-                        label="test paragraph")
+                    with controller._ollama_slot("test paragraph"):
+                        self.fail("Inference acquired a slot already held by another descriptor")
                 urlopen.assert_not_called()
             fcntl.flock(held_lock.fileno(), fcntl.LOCK_UN)
 
         response = io.BytesIO(json.dumps({"message": {"content": "done"},
                                           "eval_count": 7}).encode())
         with patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
-            body = controller._post_ollama_json(
-                "http://127.0.0.1:11434/api/chat", {"model": "qwen3:4b"},
-                label="test paragraph")
+            with controller._ollama_slot("test paragraph") as deadline:
+                body = controller._post_ollama_json(
+                    "http://127.0.0.1:11434/api/chat", {"model": "qwen3:4b"},
+                    label="test paragraph", deadline=deadline)
         self.assertEqual(body["eval_count"], 7)
-        self.assertEqual(urlopen.call_args.kwargs["timeout"], 600)
+        self.assertGreater(urlopen.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(urlopen.call_args.kwargs["timeout"], 600)
+
+    def test_preview_retries_length_at_full_limit_in_same_slot(self):
+        short = {"message": {"content": "This output was cut"}, "done_reason": "length"}
+        full = {"message": {"content": "This paragraph completed."}, "done_reason": "stop"}
+        limits = []
+
+        def respond(_endpoint, payload, *, label, deadline):
+            limits.append((payload["options"]["num_predict"], deadline))
+            return short if len(limits) == 1 else full
+
+        with patch.object(controller, "OUTREACH_FIRST_PASS_TOKENS", 160), \
+             patch.object(controller, "_post_ollama_json", side_effect=respond):
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+
+        self.assertEqual(result, "This paragraph completed.")
+        self.assertEqual([limit for limit, _ in limits], [160, 256])
+        self.assertEqual(limits[0][1], limits[1][1])
+
+    def test_json_repair_only_gets_the_time_remaining(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        clock = [0]
+        timeouts = []
+
+        def respond(_request, *, timeout):
+            timeouts.append(timeout)
+            if len(timeouts) == 1:
+                clock[0] = 550
+                content = "unusable"
+            else:
+                content = '{"answer":"repaired"}'
+            return io.BytesIO(json.dumps({"message": {"content": content}}).encode())
+
+        with patch.object(controller.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(controller.urllib.request, "urlopen", side_effect=respond):
+            result = controller._infer("Return JSON.", "One answer.", schema, 64)
+
+        self.assertEqual(result, {"answer": "repaired"})
+        self.assertEqual(timeouts, [600, 50])
+
+    def test_inference_releases_sqlite_but_keeps_the_task_lease(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        request = controller.TaskRequest(
+            task_id="test:running", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        other = controller.TaskRequest(
+            task_id="test:other", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        instance = controller.QwenController()
+        instance.create(other)
+
+        def respond(*args):
+            with controller._connect() as con:
+                con.execute("PRAGMA busy_timeout=0")
+                con.execute("UPDATE qwen_controller_tasks SET updated_at=1 WHERE task_id=?",
+                            (other.task_id,))
+            with self.assertRaisesRegex(controller.ControllerError, "already being advanced"):
+                instance._claim(request.task_id)
+            return {"value": "ok", "evidence": []}
+
+        with patch.object(controller, "_infer", side_effect=respond):
+            self.assertEqual(instance.advance(request)["stage"], "REVIEW")
+
+    def test_inference_cannot_commit_after_losing_its_lease(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        request = controller.TaskRequest(
+            task_id="test:lost-lease", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        instance = controller.QwenController()
+
+        def respond(*args):
+            with controller._connect() as con:
+                con.execute("UPDATE qwen_controller_tasks SET lease_until=0 WHERE task_id=?",
+                            (request.task_id,))
+            return {"value": "stale", "evidence": []}
+
+        with patch.object(controller, "_infer", side_effect=respond):
+            with self.assertRaisesRegex(controller.TransientControllerError, "result discarded"):
+                instance.advance(request)
+
+        self.assertEqual(instance.status(request.task_id)["stage"], "WRITE")
 
     def test_plain_text_timeout_keeps_the_current_write_checkpoint_for_retry(self):
         quote = "Our business serves local customers."

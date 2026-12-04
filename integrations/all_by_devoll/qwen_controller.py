@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ NUM_CTX = int(os.getenv("EL_GRANDE_QWEN_NUM_CTX", "8192"))
 NUM_THREADS = max(1, int(os.getenv("EL_GRANDE_QWEN_NUM_THREADS", "4")))
 OLLAMA_QUEUE_TIMEOUT_SECONDS = int(os.getenv("EL_GRANDE_OLLAMA_QUEUE_TIMEOUT_SECONDS", "3600"))
 OLLAMA_INFERENCE_TIMEOUT_SECONDS = int(os.getenv("EL_GRANDE_OLLAMA_INFERENCE_TIMEOUT_SECONDS", "600"))
+OUTREACH_FIRST_PASS_TOKENS = max(1, int(os.getenv("EL_GRANDE_OUTREACH_FIRST_PASS_TOKENS", "256")))
 TASK_LEASE_SECONDS = OLLAMA_QUEUE_TIMEOUT_SECONDS + OLLAMA_INFERENCE_TIMEOUT_SECONDS + 120
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
@@ -275,17 +277,13 @@ def _ollama_lock_path() -> Path:
     return Path(configured).expanduser() if configured else DB_PATH.parent / "ollama-inference.lock"
 
 
-def _post_ollama_json(endpoint: str, payload: dict, *, label: str) -> dict:
-    """Serialize local inference across processes and separate queue from run time.
-
-    Lotus uses an OS-owned flock for this gate, so process death releases it
-    automatically. The lock is held through response-body parsing, and its
-    wait does not consume the model's execution budget.
-    """
+@contextmanager
+def _ollama_slot(label: str):
+    """Wait once for the process-wide slot and start one inference budget."""
     lock_path = _ollama_lock_path()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    queue_deadline = time.monotonic() + OLLAMA_QUEUE_TIMEOUT_SECONDS
     queued_at = time.monotonic()
+    queue_deadline = queued_at + OLLAMA_QUEUE_TIMEOUT_SECONDS
     log_every = queued_at + 15
     with lock_path.open("a+") as lock_file:
         while True:
@@ -302,33 +300,48 @@ def _post_ollama_json(endpoint: str, payload: dict, *, label: str) -> dict:
                     log_every = now + 15
                 time.sleep(min(0.1, queue_deadline - now))
 
-        queue_ms = int((time.monotonic() - queued_at) * 1000)
         started = time.monotonic()
         print(
-            f"Qwen inference started: task={label} model={MODEL} context={NUM_CTX} "
-            f"queue_ms={queue_ms} timeout_s={OLLAMA_INFERENCE_TIMEOUT_SECONDS}",
+            f"Qwen inference slot acquired: task={label} model={MODEL} context={NUM_CTX} "
+            f"queue_ms={int((started - queued_at) * 1000)} "
+            f"budget_s={OLLAMA_INFERENCE_TIMEOUT_SECONDS}",
             flush=True,
         )
-        request = urllib.request.Request(
-            endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(request, timeout=OLLAMA_INFERENCE_TIMEOUT_SECONDS) as response:
-                body = json.load(response)
-        except urllib.error.HTTPError:
-            raise
-        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
-            raise TransientControllerError(
-                f"Local Qwen request failed ({detail}); controller checkpoint retained") from exc
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        # Closing the descriptor releases the lock, including on exceptions.
+        yield started + OLLAMA_INFERENCE_TIMEOUT_SECONDS
 
-    elapsed_ms = int((time.monotonic() - started) * 1000)
+
+def _post_ollama_json(endpoint: str, payload: dict, *, label: str, deadline: float) -> dict:
+    request = urllib.request.Request(
+        endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    started = time.monotonic()
+    remaining = deadline - started
+    if remaining <= 0:
+        raise TransientControllerError(
+            "Local Qwen inference budget expired; controller checkpoint retained")
+    print(
+        f"Qwen request started: task={label} budget_s={remaining:.2f} "
+        f"output_limit={payload.get('options', {}).get('num_predict', '?')}",
+        flush=True,
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=remaining) as response:
+            body = json.load(response)
+    except urllib.error.HTTPError:
+        raise
+    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+        raise TransientControllerError(
+            f"Local Qwen request failed ({detail}); controller checkpoint retained") from exc
+
+    if time.monotonic() >= deadline:
+        raise TransientControllerError(
+            "Local Qwen inference budget expired; controller checkpoint retained")
     if not isinstance(body, dict):
         raise ControllerError("Local Ollama returned an invalid response")
     print(
-        f"Qwen inference finished: task={label} elapsed_ms={elapsed_ms} "
+        f"Qwen inference finished: task={label} elapsed_ms={int((time.monotonic() - started) * 1000)} "
         f"prompt_tokens={body.get('prompt_eval_count', '?')} "
         f"generated_tokens={body.get('eval_count', '?')} "
         f"generation_ns={body.get('eval_duration', '?')} "
@@ -389,6 +402,7 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     active_schema = _ollama_schema(schema)
     schema_bytes = len(json.dumps(active_schema, ensure_ascii=False).encode("utf-8"))
     endpoint = _ollama_endpoint()
+
     def make_payload(active_system: str, output_format: Any) -> dict:
         # Qwen3 defaults to a long reasoning pass. The API-level think flag is
         # ignored by older Ollama servers, so also use Qwen's prompt switch.
@@ -407,78 +421,77 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
                 "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
                             "num_thread": NUM_THREADS}}
 
-    def send(request_payload: dict) -> Any:
-        body = _post_ollama_json(endpoint, request_payload, label="structured stage")
-        return body.get("message", {}).get("content", "")
+    initial_payload = make_payload(system, active_schema)
+    with _ollama_slot("structured stage") as deadline:
+        def send(request_payload: dict) -> Any:
+            body = _post_ollama_json(endpoint, request_payload, label="structured stage", deadline=deadline)
+            return body.get("message", {}).get("content", "")
 
-    try:
-        message = send(make_payload(system, active_schema))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read(1200).decode("utf-8", "replace").strip()
-        if exc.code not in {400, 422}:
-            raise TransientControllerError(
-                f"Local Ollama returned HTTP {exc.code}: {detail or 'request failed'}") from exc
-        # Older installed Ollama versions (including 0.40.x) reject JSON
-        # Schema objects in `format`. Retry in JSON mode; the controller still
-        # validates the complete schema locally before accepting any output.
-        fallback_system = (
-            system + "\n\nReturn exactly one JSON object matching this schema. "
-            "Do not include analysis, Markdown, code fences, or text outside the JSON object. "
-            "The controller independently validates every field and constraint:\n" +
+        try:
+            message = send(initial_payload)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(1200).decode("utf-8", "replace").strip()
+            if exc.code not in {400, 422}:
+                raise TransientControllerError(
+                    f"Local Ollama returned HTTP {exc.code}: {detail or 'request failed'}") from exc
+            # Older installed Ollama versions (including 0.40.x) reject JSON
+            # Schema objects in `format`. Retry in JSON mode; the controller still
+            # validates the complete schema locally before accepting any output.
+            fallback_system = (
+                system + "\n\nReturn exactly one JSON object matching this schema. "
+                "Do not include analysis, Markdown, code fences, or text outside the JSON object. "
+                "The controller independently validates every field and constraint:\n" +
+                json.dumps(active_schema, ensure_ascii=False, separators=(",", ":"))
+            )
+            try:
+                message = send(make_payload(fallback_system, "json"))
+            except urllib.error.HTTPError as fallback_exc:
+                fallback_detail = fallback_exc.read(1200).decode("utf-8", "replace").strip()
+                raise ControllerError(
+                    f"Local Ollama rejected both structured and JSON-mode requests "
+                    f"(HTTP {fallback_exc.code}): {fallback_detail or detail or 'no response detail'}") from fallback_exc
+            parsed = _parse_model_json(message, active_schema)
+            if parsed is not None:
+                return parsed
+            raise ControllerError(
+                "Local Qwen did not return valid JSON after one constrained recovery; controller checkpoint retained")
+        parsed = _parse_model_json(message, active_schema)
+        if parsed is not None:
+            return parsed
+
+        # Recover once in explicit JSON mode. Qwen3's default thinking can consume
+        # a small paragraph's output budget or leave prose around the object. Turn
+        # thinking off where supported and state the exact retry constraint. The
+        # controller still rejects the response unless the original schema passes.
+        repair_system = (
+            system + "\n\nREPAIR: the previous response was not usable. Return only one complete, "
+            "valid JSON object matching this schema. Do not include reasoning, Markdown, "
+            "a code fence, or any text before or after the object. Fill only the requested "
+            "current field or paragraph.\n" +
             json.dumps(active_schema, ensure_ascii=False, separators=(",", ":"))
         )
         try:
-            message = send(make_payload(fallback_system, "json"))
-        except urllib.error.HTTPError as fallback_exc:
-            fallback_detail = fallback_exc.read(1200).decode("utf-8", "replace").strip()
+            repaired = send(make_payload(repair_system, "json"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(1200).decode("utf-8", "replace").strip()
             raise ControllerError(
-                f"Local Ollama rejected both structured and JSON-mode requests "
-                f"(HTTP {fallback_exc.code}): {fallback_detail or detail or 'no response detail'}") from fallback_exc
-        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as fallback_exc:
-            detail = str(getattr(fallback_exc, "reason", fallback_exc)) or type(fallback_exc).__name__
+                f"Local Ollama JSON recovery failed (HTTP {exc.code}): "
+                f"{detail or 'request failed'}; controller checkpoint retained") from exc
+        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
             raise TransientControllerError(
-                f"Local Ollama JSON-mode retry failed ({detail}); controller checkpoint retained") from fallback_exc
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
-        raise TransientControllerError(
-            f"Local Qwen request failed ({detail}); controller checkpoint retained") from exc
-    parsed = _parse_model_json(message, active_schema)
-    if parsed is not None:
+                f"Local Qwen JSON recovery request failed ({detail}); controller checkpoint retained") from exc
+        parsed = _parse_model_json(repaired, active_schema)
+        if parsed is None:
+            raise ControllerError(
+                "Local Qwen did not return a complete JSON object matching the active stage schema "
+                "after one constrained recovery; controller checkpoint retained")
         return parsed
-
-    # Recover once in explicit JSON mode. Qwen3's default thinking can consume
-    # a small paragraph's output budget or leave prose around the object. Turn
-    # thinking off where supported and state the exact retry constraint. The
-    # controller still rejects the response unless the original schema passes.
-    repair_system = (
-        system + "\n\nREPAIR: the previous response was not usable. Return only one complete, "
-        "valid JSON object matching this schema. Do not include reasoning, Markdown, "
-        "a code fence, or any text before or after the object. Fill only the requested "
-        "current field or paragraph.\n" +
-        json.dumps(active_schema, ensure_ascii=False, separators=(",", ":"))
-    )
-    try:
-        repaired = send(make_payload(repair_system, "json"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read(1200).decode("utf-8", "replace").strip()
-        raise ControllerError(
-            f"Local Ollama JSON recovery failed (HTTP {exc.code}): "
-            f"{detail or 'request failed'}; controller checkpoint retained") from exc
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
-        raise TransientControllerError(
-            f"Local Qwen JSON recovery request failed ({detail}); controller checkpoint retained") from exc
-    parsed = _parse_model_json(repaired, active_schema)
-    if parsed is None:
-        raise ControllerError(
-            "Local Qwen did not return a complete JSON object matching the active stage schema "
-            "after one constrained recovery; controller checkpoint retained")
-    return parsed
 
 
 def _infer_text(system: str, user: str, max_tokens: int,
                 examples: list[tuple[str, str]] | None = None) -> str:
-    """Generate one plain-text paragraph without JSON formatting or repair calls."""
+    """Generate one paragraph, retrying a preview cap only if it cut off output."""
     endpoint = _ollama_endpoint()
     controlled_system = "/no_think\n" + system
     controlled_user = user + "\n/no_think"
@@ -502,8 +515,15 @@ def _infer_text(system: str, user: str, max_tokens: int,
         "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
                     "num_thread": NUM_THREADS, "temperature": 0.3},
     }
+    first_pass_tokens = min(output_tokens, OUTREACH_FIRST_PASS_TOKENS)
     try:
-        body = _post_ollama_json(endpoint, payload, label="outreach paragraph")
+        with _ollama_slot("outreach paragraph") as deadline:
+            payload["options"]["num_predict"] = first_pass_tokens
+            body = _post_ollama_json(endpoint, payload, label="outreach paragraph", deadline=deadline)
+            if body.get("done_reason") == "length" and first_pass_tokens < output_tokens:
+                payload["options"]["num_predict"] = output_tokens
+                body = _post_ollama_json(
+                    endpoint, payload, label="outreach paragraph at full limit", deadline=deadline)
     except urllib.error.HTTPError as exc:
         detail = exc.read(1200).decode("utf-8", "replace").strip()
         message = f"Local Ollama returned HTTP {exc.code}: {detail or 'request failed'}"
@@ -514,6 +534,8 @@ def _infer_text(system: str, user: str, max_tokens: int,
         raise TransientControllerError(
             f"Local Qwen plain-text request failed ({exc}); controller checkpoint retained") from exc
 
+    if body.get("done_reason") == "length":
+        raise ControllerError("Local Qwen reached the paragraph token limit; controller checkpoint retained")
     message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
     if not isinstance(message, str) or not message.strip():
         raise ControllerError("Local Qwen returned an empty paragraph; controller checkpoint retained")
@@ -676,7 +698,17 @@ def _lease_owner_is_active(owner: str) -> bool:
     except (AttributeError, TypeError, ValueError):
         # Older releases stored opaque UUIDs and cannot prove a worker is alive.
         return False
-    if pid != os.getpid() or process_instance != _PROCESS_INSTANCE_ID:
+    if pid <= 0:
+        return False
+    if pid != os.getpid():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass  # The process exists even if another user owns it.
+        return True
+    if process_instance != _PROCESS_INSTANCE_ID:
         return False
     return any(thread.ident == thread_id and thread.is_alive()
                for thread in threading.enumerate())
@@ -776,6 +808,22 @@ class QwenController:
             con.commit()
         return owner
 
+    @staticmethod
+    @contextmanager
+    def _without_write_transaction(con: sqlite3.Connection, row: sqlite3.Row):
+        """Release SQLite during inference and fence the result by the saved lease and cursors."""
+        con.commit()
+        yield
+        con.execute("BEGIN IMMEDIATE")
+        current = con.execute(
+            "SELECT lease_owner, lease_until, stage, read_cursor, unit_cursor "
+            "FROM qwen_controller_tasks WHERE task_id=?", (row["task_id"],)
+        ).fetchone()
+        if (not current or current["lease_until"] <= time.time()
+                or any(current[key] != row[key]
+                       for key in ("lease_owner", "stage", "read_cursor", "unit_cursor"))):
+            raise TransientControllerError("Qwen checkpoint changed during inference; result discarded")
+
     def _advance(self, task_id: str, owner: str) -> dict:
         with _connect() as con:
             con.execute("BEGIN IMMEDIATE")
@@ -804,7 +852,8 @@ class QwenController:
                 schema = _read_schema()
                 system = row["system_prompt"] + READ_STAGE_SUFFIX
                 user = f"Source chunk {cursor+1}/{len(chunks)}:\n{chunk}"
-                result = _infer(system,user,schema,READ_OUTPUT_TOKENS)
+                with self._without_write_transaction(con, row):
+                    result = _infer(system, user, schema, READ_OUTPUT_TOKENS)
                 accepted = []
                 for fact_index, item in enumerate(result["facts"]):
                     quote, fact_text = item["quote"].strip(), item["fact"].strip()
@@ -1057,13 +1106,13 @@ class QwenController:
                         "Write ONE smooth, natural paragraph (2 to 3 sentences) starting directly with 'For Oak Street Bakery,':\n/no_think",
                         "For Oak Street Bakery, scheduled business trash pickup could take daily kitchen and storefront waste off your plate, while low-cost cleanouts and removal of old stock and fixtures could help keep your back room clear whenever you reorganize displays.",
                     )]
-                    value = re.sub(
-                        r"\s+", " ",
-                        _infer_text(system, user, output_tokens, examples=benefit_examples),
-                    ).strip()
+                    with self._without_write_transaction(con, row):
+                        draft = _infer_text(system, user, output_tokens, examples=benefit_examples)
+                    value = re.sub(r"\s+", " ", draft).strip()
                     used_evidence = fact_ids
                 else:
-                    result = _infer(system,user,wrapper_schema,output_tokens)
+                    with self._without_write_transaction(con, row):
+                        result = _infer(system, user, wrapper_schema, output_tokens)
                     value = result["value"]
                     used_evidence = result["evidence"]
                 pending = {"unit_index":index,"value":value,"evidence":used_evidence,

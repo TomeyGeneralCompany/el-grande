@@ -23,6 +23,14 @@ on:
         description: Optional display-only recipient override; otherwise scan the website
         required: false
         type: string
+      paragraph_first_pass_tokens:
+        description: First pass token ceiling for the benefit paragraph
+        required: false
+        default: '160'
+        type: choice
+        options:
+          - '160'
+          - '256'
       pull_request_number:
         description: PR to preview; leave blank for the newest merged or open PR
         required: false
@@ -205,6 +213,7 @@ jobs:
       - name: Run the PR controller with local Qwen
         env:
           PYTHONPATH: ${{ github.workspace }}/outreach:${{ github.workspace }}/integrations/all_by_devoll
+          EL_GRANDE_OUTREACH_FIRST_PASS_TOKENS: ${{ inputs.paragraph_first_pass_tokens || '160' }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -237,6 +246,32 @@ jobs:
             sleep 1
           done
           /usr/bin/python3 -c 'from controller_client import controller_health; print("Local Qwen controller ready:", controller_health())'
+          # Measure both limits on the same input even when the live website is unreadable.
+          /usr/bin/python3 - <<'PYTHON'
+          import time
+          from unittest.mock import patch
+
+          import qwen_controller
+
+          prompt = "Write one concise benefit paragraph for Oak Street Bakery in two to three sentences."
+          facts = (
+              "Oak Street Bakery runs a storefront and catering kitchen with daily waste. "
+              "Its staff also clears old stock and fixtures when rearranging its back room. "
+              "Explain how scheduled business trash pickup and low-cost cleanouts could help. "
+              "Name both services and return only the paragraph."
+          )
+          for limit in (256, 160):
+              print(f"Fixed-input Qwen comparison: first_pass_tokens={limit}", flush=True)
+              started = time.monotonic()
+              try:
+                  with patch.object(qwen_controller, "OUTREACH_FIRST_PASS_TOKENS", limit):
+                      qwen_controller._infer_text(prompt, facts, 256)
+              except qwen_controller.ControllerError as exc:
+                  print(f"Fixed-input comparison failed at {limit}: {exc}", flush=True)
+              else:
+                  print(f"Fixed-input paragraph finished in {time.monotonic() - started:.2f}s", flush=True)
+          PYTHON
+
           /usr/bin/python3 outreach/tools/preview_proposal.py \
             --website "$PREVIEW_WEBSITE" \
             --name "$PREVIEW_NAME" \
@@ -253,10 +288,12 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Show controller log if preview fails
-        if: failure()
+      - name: Show controller timing and checkpoint log
+        if: always()
         shell: bash
-        run: tail -n 80 "$RUNNER_TEMP/el-grande-preview-controller.log" 2>/dev/null || true
+        run: |
+          log="$RUNNER_TEMP/el-grande-preview-controller.log"
+          if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
 
   merge-gate:
     name: Enforce email preview before merge
