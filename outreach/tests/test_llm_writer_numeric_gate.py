@@ -52,5 +52,30 @@ class BenefitNumericGateTests(unittest.TestCase):
         self.assertIn("contains a price or specific savings claim", errors)
 
 
+
+    def test_spelled_out_number_words_are_never_flagged_as_unsupported_digits(self) -> None:
+        errors = self.errors(
+            "For Example Fleet, one or two scheduled business vehicle service and "
+            "maintenance checks could keep your commercial truck fleet running reliably.")
+        self.assertEqual(errors, [])
+
+    def test_configured_service_description_digits_are_exempt(self) -> None:
+        service = {
+            "id": "vehicle_maintenance",
+            "description": "24-hour commercial truck fleet service",
+            "reason": "The website describes a commercial truck fleet.",
+        }
+        errors = _section_gate_errors(
+            "tailored_benefit",
+            "For Example Fleet, your commercial truck fleet could use 24-hour commercial truck fleet service.",
+            lead=self.lead,
+            research={"facts": [{"quote": "We operate a commercial truck fleet."}],
+                      "service_matches": [{"service_id": "vehicle_maintenance",
+                                           "reason": "The website describes a commercial truck fleet."}]},
+            service=service,
+        )
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

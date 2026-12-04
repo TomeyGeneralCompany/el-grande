@@ -437,6 +437,20 @@ def _make_research(lead: dict, site_text: str) -> dict | None:
     }
 
 
+def _unsupported_benefit_numbers(checked_text: str, research: dict) -> list[str]:
+    """Return sorted digit tokens in checked_text absent from verified website quotes."""
+    source_quotes = " ".join(
+        str(item.get("quote") or "")
+        for item in research.get("facts", [])
+        if isinstance(item, dict)
+    )
+    normalize_numbers = lambda value: {
+        token.replace(",", "")
+        for token in re.findall(r"\d+(?:[,.]\d+)*", value)
+    }
+    return sorted(normalize_numbers(checked_text) - normalize_numbers(source_quotes))
+
+
 def _section_gate_errors(section: str, text: str, *, lead: dict,
                           research: dict, service: dict | list[dict] | None) -> list[str]:
     """Return precise controller reasons; these stay deterministic and local."""
@@ -466,9 +480,16 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
     if _URL_RE.search(checked_text) or _EMAIL_RE.search(checked_text) or "[BOOK_LINK]" in checked_text:
         errors.append("contains an unconfigured URL, email address, or booking-link placeholder")
     if section == "tailored_benefit":
-        cleaned_lead_name = _clean(lead.get("name") or "")
-        if cleaned_lead_name:
-            checked_text = checked_text.replace(cleaned_lead_name, "")
+        selected_items = service if isinstance(service, list) else ([service] if service else [])
+        known_configured = [
+            lead.get("name"),
+            OUTREACH_IDENTITY.get("business_name"),
+            *(item.get("description") for item in selected_items if isinstance(item, dict)),
+        ]
+        for known in known_configured:
+            cleaned_known = _clean(known or "")
+            if cleaned_known:
+                checked_text = checked_text.replace(cleaned_known, "")
         # Source-backed operational figures may be useful; price and contact
         # data are never part of the personalized benefit paragraph.
         price_claim = re.search(
@@ -483,18 +504,7 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
             errors.append("contains a price or specific savings claim")
         if phone_number:
             errors.append("contains contact information")
-        source_quotes = " ".join(
-            str(item.get("quote") or "")
-            for item in research.get("facts", [])
-            if isinstance(item, dict)
-        )
-        normalize_numbers = lambda value: {
-            token.replace(",", "")
-            for token in re.findall(r"\d+(?:[,.]\d+)*", value)
-        }
-        cited_numbers = normalize_numbers(source_quotes)
-        output_numbers = normalize_numbers(checked_text)
-        unsupported_numbers = sorted(output_numbers - cited_numbers)
+        unsupported_numbers = _unsupported_benefit_numbers(checked_text, research)
         if unsupported_numbers:
             errors.append("contains a numerical detail not present in verified website evidence")
     elif re.search(r"\d|[$€£%]", checked_text):
@@ -656,7 +666,8 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "Write one short benefit paragraph for this outreach email in two to three concise sentences. "
         f"Begin 'For {prospect_label},' and speak directly to the reader using 'your'. "
         "Name every selected service and explain how it could help using only the website facts supplied below. "
-        "Use conditional language. Omit unsupported figures, prices, contact details, lists, "
+        "Use conditional language. Do not invent, calculate, or add digits (such as percentages, counts, or years); "
+        "prefer writing without any numbers at all. Omit prices, contact details, lists, "
         "exclamations, long dashes, and an introduction about reading the website. "
         "Return ONLY the finished paragraph itself with zero planning, notes, or preamble, and stop at the end of the paragraph.\n\n"
         f"PROSPECT: {prospect_label} ({lead.get('category') or 'local business'})\n"
@@ -670,13 +681,19 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         "required": ["text"], "additionalProperties": False}
     last_errors = []
     seen_errors: list[str] = []
+    offending_digits: list[str] = []
     for attempt in range(3):
         retry_note = ""
         if seen_errors:
+            digit_hint = (
+                " Specifically REMOVE these unsupported numbers and use ZERO digits in your rewrite: "
+                + ", ".join(offending_digits[:6]) + "."
+                if offending_digits else ""
+            )
             retry_note = (
-                f"\n\nREWRITE THE PARAGRAPH (attempt {attempt + 1} of 3). Your previous attempt failed the "
-                "controller checks: " + "; ".join(seen_errors) + ". "
-                "Correct EVERY listed issue at the same time (no digits or numbered "
+                "\n\nREWRITE THE PARAGRAPH. Your previous attempt failed the "
+                "controller checks: " + "; ".join(seen_errors) + "." + digit_hint + " "
+                "Correct EVERY listed issue at the same time (write with ZERO digits, no numbered "
                 "lists, no third-person pronouns like they/their/them/the business, "
                 "one single continuous paragraph) while following the original request."
             )
@@ -740,12 +757,28 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         for err in last_errors:
             if err not in seen_errors:
                 seen_errors.append(err)
+        if section == "tailored_benefit" and any("numerical detail" in e for e in last_errors):
+            stripped = text
+            for known in (
+                lead.get("name"),
+                OUTREACH_IDENTITY.get("business_name"),
+                *(item.get("description") for item in service if isinstance(item, dict)),
+            ):
+                cleaned_known = _clean(known or "")
+                if cleaned_known:
+                    stripped = stripped.replace(cleaned_known, "")
+            for num in _unsupported_benefit_numbers(stripped, research):
+                if num not in offending_digits:
+                    offending_digits.append(num)
         log.warning("Qwen %s paragraph failed controller gate for %r: %s | draft=%r",
                     section, lead.get("name"), "; ".join(last_errors), text[:240])
     if diagnostics is not None:
+        reason_text = "; ".join(last_errors)
+        if offending_digits and "numerical detail" in reason_text:
+            reason_text += f" (unsupported digits written by Qwen: {', '.join(offending_digits[:6])})"
         diagnostics.update({
             "section": section,
-            "reason": "; ".join(last_errors),
+            "reason": reason_text,
             "attempt": 3,
         })
     return None
