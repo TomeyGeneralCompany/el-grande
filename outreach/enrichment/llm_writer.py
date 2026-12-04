@@ -653,18 +653,12 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
     )
     prospect_label = _clean(lead.get("name") or "your business")
     system = (
-        "You are filling ONE short, natural email paragraph that sits immediately after the controller's "
-        "line 'We were looking at your website, and we believe that we would be able to help you out with:'. "
-        "Your ONLY job is to name the recipient company, name EVERY listed service below, and explain in "
-        "plain, neighborly English why each service is a practical fit for their operations using only the "
-        "verified website facts. "
-        f"Start your paragraph directly with 'For {prospect_label},' and address the owner as 'you' and 'your'. "
-        "Do NOT repeat 'Based on your website' or recite unrelated divisions or background from their About page back to them. "
-        "Write ONE smooth paragraph of 2 to 3 natural sentences without robotic transitions like 'Additionally,' or 'Lastly,'. "
-        "Use conditional wording like 'could' or 'whenever helpful'. "
-        "Never invent prices, savings, numbers, phone numbers, emails, or URLs. "
-        "Never use exclamation marks, em dashes, bullet points, numbered lists, or third-person words "
-        "like 'the business' or 'the company'. Do not repeat the greeting, company intro, or sign-off.\n\n"
+        "Write one short benefit paragraph for this outreach email in two to three concise sentences. "
+        f"Begin 'For {prospect_label},' and speak directly to the reader using 'your'. "
+        "Name every selected service and explain how it could help using only the website facts supplied below. "
+        "Use conditional language. Omit unsupported figures, prices, contact details, lists, "
+        "exclamations, long dashes, and an introduction about reading the website. "
+        "Return ONLY the finished paragraph itself with zero planning, notes, or preamble, and stop at the end of the paragraph.\n\n"
         f"PROSPECT: {prospect_label} ({lead.get('category') or 'local business'})\n"
         f"CONTROLLER-SELECTED SERVICE PLAN:\n{service_bullets}"
     )
@@ -702,7 +696,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 output_schema=schema,
                 # One compact paragraph needs far fewer tokens; this caps model work,
                 # not accepted prose length (the controller still validates content/evidence).
-                max_output_tokens=256,
+                max_output_tokens=384,
                 paragraph_plan=paragraph_plan, prefilled_facts=prefilled_facts,
             )
         except Exception as exc:
@@ -734,6 +728,10 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         raw_text = re.sub(r"\bc\d+f\d+\b", "", raw_text, flags=re.IGNORECASE)
         # Strip numbered-list markers like "1. " or "2) " that small models sometimes emit between sentences
         raw_text = re.sub(r"(?:^|(?<=[.!?]\s)|(?<=\n))\s*\d+[\.)]\s+", "", raw_text)
+        # Normalize typographic dashes and exclamation marks into plain commas/periods
+        raw_text = re.sub(r"\s*[—–]\s*", ", ", raw_text)
+        raw_text = re.sub(r"!+", ".", raw_text)
+        raw_text = re.sub(r",\s*([,.;:])", r"\1", raw_text)
         text = _clean(raw_text)
         last_errors = _section_gate_errors(
             section, text, lead=lead, research=research, service=service)

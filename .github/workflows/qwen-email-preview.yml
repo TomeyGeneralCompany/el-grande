@@ -23,6 +23,14 @@ on:
         description: Optional display-only recipient override; otherwise scan the website
         required: false
         type: string
+      paragraph_first_pass_tokens:
+        description: First pass token ceiling for the benefit paragraph
+        required: false
+        default: '256'
+        type: choice
+        options:
+          - '160'
+          - '256'
       pull_request_number:
         description: PR to preview; leave blank for the newest merged or open PR
         required: false
@@ -135,7 +143,7 @@ jobs:
     name: Preview emails with local Qwen
     needs: prepare
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       SMTP_EMAIL: ""
       SMTP_APP_PASSWORD: ""
@@ -205,9 +213,14 @@ jobs:
       - name: Run the PR controller with local Qwen
         env:
           PYTHONPATH: ${{ github.workspace }}/outreach:${{ github.workspace }}/integrations/all_by_devoll
+          EL_GRANDE_OUTREACH_FIRST_PASS_TOKENS: ${{ inputs.paragraph_first_pass_tokens || '384' }}
         shell: bash
         run: |
           set -Eeuo pipefail
+          real_home="$HOME"
+          if [[ -d "$real_home/.local/share/el-grande/data" ]]; then
+            export EL_GRANDE_OLLAMA_LOCK_PATH="$real_home/.local/share/el-grande/data/ollama-inference.lock"
+          fi
           mkdir -p "$RUNNER_TEMP/el-grande-preview-data" "$RUNNER_TEMP/el-grande-preview-home"
           export HOME="$RUNNER_TEMP/el-grande-preview-home"
           export OUTLEAD_HOME="$RUNNER_TEMP/el-grande-preview-data"
@@ -253,10 +266,70 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Show controller log if preview fails
+      - name: Compare paragraph ceilings after a successful preview
+        if: success()
+        timeout-minutes: 9
+        continue-on-error: true
+        env:
+          PYTHONPATH: ${{ github.workspace }}/integrations/all_by_devoll
+          EL_GRANDE_OLLAMA_QUEUE_TIMEOUT_SECONDS: '10'
+          EL_GRANDE_OLLAMA_INFERENCE_TIMEOUT_SECONDS: '240'
+          EL_GRANDE_OUTREACH_FIRST_PASS_TOKENS: '256'
+        shell: bash
+        run: |
+          export EL_GRANDE_CONTROLLER_DB="$RUNNER_TEMP/el-grande-preview-data/controller.sqlite3"
+          /usr/bin/python3 - <<'PYTHON'
+          import time
+
+          import qwen_controller
+
+          prompt = "Write one concise benefit paragraph for Oak Street Bakery in two to three sentences."
+          facts = (
+              "Oak Street Bakery runs a storefront and catering kitchen with daily waste. "
+              "Its staff also clears old stock and fixtures when rearranging its back room. "
+              "Explain how scheduled business trash pickup and low-cost cleanouts could help. "
+              "Name both services and return only the paragraph."
+          )
+          for limit in (256, 160):
+              print(f"Fixed-input Qwen comparison: first_pass_tokens={limit}", flush=True)
+              started = time.monotonic()
+              try:
+                  qwen_controller._infer_text(prompt, facts, limit)
+              except qwen_controller.ControllerError as exc:
+                  print(f"Fixed-input comparison failed at {limit}: {exc}", flush=True)
+              else:
+                  print(f"Fixed-input paragraph finished in {time.monotonic() - started:.2f}s", flush=True)
+          PYTHON
+
+      - name: Show controller timing and checkpoint log
+        if: always()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/el-grande-preview-controller.log"
+          if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+
+      - name: Record laptop inference state if preview fails
         if: failure()
         shell: bash
-        run: tail -n 80 "$RUNNER_TEMP/el-grande-preview-controller.log" 2>/dev/null || true
+        run: |
+          free -m || true
+          uptime || true
+          /usr/bin/python3 - <<'PYTHON'
+          import json
+          import urllib.request
+
+          for route, fields in (("version", ("version",)), ("ps", ("models",))):
+              try:
+                  with urllib.request.urlopen(f"http://127.0.0.1:11434/api/{route}", timeout=5) as response:
+                      body = json.load(response)
+                  if route == "ps":
+                      model_fields = ("name", "size", "size_vram", "context_length")
+                      body["models"] = [{key: model.get(key) for key in model_fields}
+                                        for model in body.get("models", [])]
+                  print(f"Ollama {route}:", {key: body.get(key) for key in fields})
+              except (OSError, ValueError) as exc:
+                  print(f"Ollama {route} unavailable: {exc}")
+          PYTHON
 
   merge-gate:
     name: Enforce email preview before merge

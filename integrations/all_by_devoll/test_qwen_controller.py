@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import fcntl
 import threading
 import tempfile
 import time
@@ -124,20 +125,201 @@ class ControllerTests(unittest.TestCase):
                 (request.task_id,)).fetchone()[0])
         self.assertEqual(evidence, [{"unit_index": 0, "evidence": ["c1f1"]}])
 
+    def test_outreach_retains_ranked_evidence_in_compact_context(self):
+        quotes = [f"Source line {i} " + chr(97 + i) * 220 for i in range(5)]
+        request = controller.TaskRequest(
+            task_id="test:compact-evidence", service="outlead",
+            operation="write_outreach_tailored_benefit",
+            system_prompt="Write a benefit paragraph. " + "style " * 75,
+            source_text=json.dumps({"notes": quotes}),
+            output_schema={"type": "object", "properties": {"text": {"type": "string"}},
+                           "required": ["text"], "additionalProperties": False},
+            max_output_tokens=256, paragraph_plan={"/text": {"count": 1}},
+            prefilled_facts=[{"quote": quote, "fact": "Verified website detail."}
+                             for quote in quotes])
+        with patch.object(controller, "_infer_text", return_value="A benefit.") as infer:
+            state = controller.QwenController().advance(request)
+
+        system, user, output_tokens = infer.call_args.args
+        used_quotes = [quote for quote in quotes if quote in user]
+        self.assertEqual(state["stage"], "REVIEW")
+        self.assertGreater(len(used_quotes), 0)
+        self.assertLess(len(used_quotes), len(quotes))
+        self.assertLessEqual(
+            len((system + user + "/no_think\n\n/no_think").encode()) +
+            output_tokens + controller.PROMPT_OVERHEAD_BYTES,
+            controller.OUTREACH_COMPACT_CONTEXT)
+
     def test_plain_text_inference_omits_format_and_json_recovery(self):
-        response = io.BytesIO(json.dumps({
-            "message": {"content": "A single local service paragraph."}
-        }).encode())
-        with patch.object(controller, "_ollama_endpoint",
+        chunks = [
+            {"message": {"thinking": "hidden"}, "done": False},
+            {"message": {"content": "A single local "}, "done": False},
+            {"message": {"content": "service paragraph."}, "done": False},
+            {"message": {"content": ""}, "done": True, "done_reason": "stop"},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(chunk).encode() + b"\n" for chunk in chunks))
+        with patch.object(controller, "_loaded_model_context", return_value=None), \
+             patch.object(controller, "_ollama_endpoint",
                            return_value="http://127.0.0.1:11434/api/chat"), \
              patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
             result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
 
         self.assertEqual(result, "A single local service paragraph.")
         self.assertEqual(urlopen.call_count, 1)
+        self.assertGreater(urlopen.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(urlopen.call_args.kwargs["timeout"], 600)
         sent = json.loads(urlopen.call_args.args[0].data)
         self.assertNotIn("format", sent)
+        self.assertTrue(sent["stream"])
+        self.assertEqual(sent["options"]["num_ctx"], min(2048, controller.NUM_CTX))
         self.assertEqual(sent["options"]["num_predict"], 256)
+
+    def test_plain_text_rejects_partial_stream_without_completion(self):
+        response = io.BytesIO(b'{"message":{"content":"partial"},"done":false}\n')
+        with patch.object(controller.urllib.request, "urlopen", return_value=response):
+            with self.assertRaisesRegex(controller.TransientControllerError, "stream closed"):
+                controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+
+    def test_model_gate_has_a_separate_queue_budget_and_releases_os_lock(self):
+        lock_path = controller._ollama_lock_path()
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+") as held_lock:
+            fcntl.flock(held_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(controller, "OLLAMA_QUEUE_TIMEOUT_SECONDS", 0.05), \
+                 patch.object(controller.urllib.request, "urlopen") as urlopen:
+                with self.assertRaisesRegex(controller.TransientControllerError, "queue timed out"):
+                    with controller._ollama_slot("test paragraph"):
+                        self.fail("Inference acquired a slot already held by another descriptor")
+                urlopen.assert_not_called()
+            fcntl.flock(held_lock.fileno(), fcntl.LOCK_UN)
+
+        response = io.BytesIO(json.dumps({"message": {"content": "done"},
+                                          "eval_count": 7}).encode())
+        with patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            with controller._ollama_slot("test paragraph") as deadline:
+                body = controller._post_ollama_json(
+                    "http://127.0.0.1:11434/api/chat", {"model": "qwen3:4b"},
+                    label="test paragraph", deadline=deadline)
+        self.assertEqual(body["eval_count"], 7)
+        self.assertGreater(urlopen.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(urlopen.call_args.kwargs["timeout"], 600)
+
+    def test_preview_retries_length_at_full_limit_in_same_slot(self):
+        short = {"message": {"content": "This output was cut"}, "done_reason": "length"}
+        full = {"message": {"content": "This paragraph completed."}, "done_reason": "stop"}
+        limits = []
+
+        def respond(_endpoint, payload, *, label, deadline, **_kwargs):
+            limits.append((payload["options"]["num_predict"], deadline))
+            return short if len(limits) == 1 else full
+
+        with patch.object(controller, "OUTREACH_FIRST_PASS_TOKENS", 160), \
+             patch.object(controller, "_post_ollama_json", side_effect=respond):
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+
+        self.assertEqual(result, "This paragraph completed.")
+        self.assertEqual([limit for limit, _ in limits], [160, 256])
+        self.assertEqual(limits[0][1], limits[1][1])
+
+    def test_json_repair_only_gets_the_time_remaining(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        clock = [0]
+        timeouts = []
+
+        def respond(_request, *, timeout):
+            timeouts.append(timeout)
+            if len(timeouts) == 1:
+                clock[0] = 550
+                content = "unusable"
+            else:
+                content = '{"answer":"repaired"}'
+            return io.BytesIO(json.dumps({"message": {"content": content}}).encode())
+
+        with patch.object(controller.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(controller.urllib.request, "urlopen", side_effect=respond):
+            result = controller._infer("Return JSON.", "One answer.", schema, 64)
+
+        self.assertEqual(result, {"answer": "repaired"})
+        self.assertEqual(timeouts, [600, 50])
+
+    def test_inference_releases_sqlite_but_keeps_the_task_lease(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        request = controller.TaskRequest(
+            task_id="test:running", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        other = controller.TaskRequest(
+            task_id="test:other", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        instance = controller.QwenController()
+        instance.create(other)
+
+        def respond(*args):
+            with controller._connect() as con:
+                con.execute("PRAGMA busy_timeout=0")
+                con.execute("UPDATE qwen_controller_tasks SET updated_at=1 WHERE task_id=?",
+                            (other.task_id,))
+            with self.assertRaisesRegex(controller.ControllerError, "already being advanced"):
+                instance._claim(request.task_id)
+            return {"value": "ok", "evidence": []}
+
+        with patch.object(controller, "_infer", side_effect=respond):
+            self.assertEqual(instance.advance(request)["stage"], "REVIEW")
+
+    def test_inference_cannot_commit_after_losing_its_lease(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        request = controller.TaskRequest(
+            task_id="test:lost-lease", service="el_grande", operation="estimate",
+            system_prompt="Return a short answer.", source_text="", output_schema=schema)
+        instance = controller.QwenController()
+
+        def respond(*args):
+            with controller._connect() as con:
+                con.execute("UPDATE qwen_controller_tasks SET lease_until=0 WHERE task_id=?",
+                            (request.task_id,))
+            return {"value": "stale", "evidence": []}
+
+        with patch.object(controller, "_infer", side_effect=respond):
+            with self.assertRaisesRegex(controller.TransientControllerError, "result discarded"):
+                instance.advance(request)
+
+        self.assertEqual(instance.status(request.task_id)["stage"], "WRITE")
+
+    def test_plain_text_timeout_keeps_the_current_write_checkpoint_for_retry(self):
+        quote = "Our business serves local customers."
+        request = controller.TaskRequest(
+            task_id="test:plain-timeout-resume", service="outlead",
+            operation="write_outreach_tailored_benefit",
+            system_prompt="Write one short benefit paragraph.",
+            source_text=json.dumps({"quote": quote}),
+            output_schema={"type": "object", "properties": {
+                "body": {"type": "string", "minLength": 1}},
+                "required": ["body"], "additionalProperties": False},
+            max_output_tokens=256, paragraph_plan={"/body": {"count": 1}},
+            prefilled_facts=[{"quote": quote, "fact": "The business serves local customers."}])
+
+        with patch.object(controller, "_infer_text",
+                          side_effect=controller.TransientControllerError("request timed out")):
+            with self.assertRaisesRegex(controller.TransientControllerError, "timed out"):
+                controller.QwenController().advance(request)
+
+        checkpoint = controller.QwenController().status(request.task_id)
+        self.assertEqual(checkpoint["stage"], "WRITE")
+        self.assertEqual(checkpoint["unit_cursor"], 0)
+        with controller._connect() as con:
+            row = con.execute(
+                "SELECT read_cursor,pending_json FROM qwen_controller_tasks WHERE task_id=?",
+                (request.task_id,)).fetchone()
+        self.assertEqual(row["read_cursor"], checkpoint["read_total"])
+        self.assertEqual(json.loads(row["pending_json"]), {})
+
+        with patch.object(controller, "_infer_text", return_value="For your business, scheduled pickup could simplify routine waste removal.") as retry:
+            result = controller.QwenController().run(request)
+        self.assertEqual(result["stage"], "COMPLETE")
+        self.assertIn("scheduled pickup", result["result"]["body"])
+        retry.assert_called_once()
 
     def test_reclaims_orphaned_lease_from_a_previous_controller_instance(self):
         schema = {"type": "object", "properties": {"answer": {"type": "string"}},
@@ -345,6 +527,119 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(controller._valid_value({"subject": None}, normalized))
 
 
+
+
+    def test_plain_text_reuses_warm_loaded_ollama_context_without_reload(self):
+        chunks = [
+            {"message": {"content": "For Oak Street Bakery, scheduled trash pickup could help your kitchen."}, "done": False},
+            {"message": {"content": ""}, "done": True, "done_reason": "stop"},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller, "_loaded_model_context", return_value=8192), \
+             patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+        self.assertIn("Oak Street Bakery", result)
+        sent = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(sent["options"]["num_ctx"], 8192)
+
+    def test_plain_text_stops_stream_at_first_paragraph_break(self):
+        chunks = [
+            {"message": {"content": "\n\n"}, "done": False},
+            {"message": {"content": "For Oak Street Bakery, scheduled business trash pickup could take daily kitchen waste off your plate."}, "done": False},
+            {"message": {"content": "\n\nHere is a second unwanted paragraph"}, "done": False},
+            {"message": {"content": " that would otherwise waste CPU tokens."}, "done": False},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller, "_loaded_model_context", return_value=None), \
+             patch.object(controller.urllib.request, "urlopen", return_value=response):
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could take daily kitchen waste off your plate.",
+        )
+
+    def test_plain_text_salvages_complete_sentence_at_full_length_limit(self):
+        long_cut = (
+            "For Oak Street Bakery, scheduled business trash pickup could handle your daily kitchen waste. "
+            "Additionally we can also help with an unfinished trailing"
+        )
+        with patch.object(controller, "OUTREACH_FIRST_PASS_TOKENS", 256), \
+             patch.object(controller, "_loaded_model_context", return_value=None), \
+             patch.object(controller, "_post_ollama_json",
+                          return_value={"message": {"content": long_cut}, "done_reason": "length"}):
+            result = controller._infer_text("Write one paragraph.", "Use these facts.", 256)
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could handle your daily kitchen waste.",
+        )
+
+
+    def test_plain_text_prefills_qwen3_required_opening_via_raw_generate(self):
+        chunks = [
+            {"response": " scheduled business trash pickup", "done": False},
+            {"response": " could handle your daily kitchen waste smoothly.", "done": False},
+            {"response": "", "done": True, "done_reason": "stop", "eval_count": 14},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "MODEL", "qwen3:4b"),              patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"),              patch.object(controller, "_loaded_model_context", return_value=8192),              patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            result = controller._infer_text(
+                "Write one paragraph. Begin 'For Oak Street Bakery,' and speak directly.",
+                "Use these facts.",
+                256,
+            )
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could handle your daily kitchen waste smoothly.",
+        )
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:11434/api/generate")
+        sent = json.loads(req.data)
+        self.assertTrue(sent["raw"])
+        self.assertTrue(sent["stream"])
+        self.assertTrue(
+            sent["prompt"].endswith("<|im_start|>assistant\n<think>\n\n</think>\n\nFor Oak Street Bakery,")
+        )
+        self.assertIn("\n\n", sent["options"]["stop"])
+
+    def test_plain_text_skips_meta_planning_paragraph_and_captures_real_paragraph(self):
+        chunks = [
+            {"message": {"content": "Okay, the user wants me to write a short benefit paragraph for Oak Street Bakery."}, "done": False},
+            {"message": {"content": "\n\nFor Oak Street Bakery, scheduled business trash pickup could handle daily kitchen waste smoothly."}, "done": False},
+            {"message": {"content": "\n\nExtra trailing note that should be ignored."}, "done": False},
+        ]
+        chat_response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req)
+            if req.full_url.endswith("/api/generate"):
+                raise controller.urllib.error.HTTPError(
+                    req.full_url, 404, "Not Found", {}, io.BytesIO(b"not found")
+                )
+            return chat_response
+
+        with patch.object(controller, "MODEL", "qwen3:4b"),              patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"),              patch.object(controller, "_loaded_model_context", return_value=None),              patch.object(controller.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = controller._infer_text(
+                "Write one paragraph. Begin 'For Oak Street Bakery,' and speak directly.",
+                "Use these facts.",
+                256,
+            )
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could handle daily kitchen waste smoothly.",
+        )
+        self.assertEqual([c.full_url for c in calls], [
+            "http://127.0.0.1:11434/api/generate",
+            "http://127.0.0.1:11434/api/chat",
+        ])
+        sent = json.loads(calls[1].data)
+        self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user"])
 
 class ControllerServerSecurityTests(unittest.TestCase):
     def test_defaults_to_loopback_bind(self):

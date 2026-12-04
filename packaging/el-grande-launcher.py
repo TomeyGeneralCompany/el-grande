@@ -104,6 +104,8 @@ def ensure_first_run_defaults():
         "EL_GRANDE_CONTROLLER_URL": "http://127.0.0.1:8766",
         "EL_GRANDE_QWEN_MODEL": "qwen3:4b",
         "EL_GRANDE_QWEN_NUM_THREADS": "4",
+        "EL_GRANDE_OLLAMA_QUEUE_TIMEOUT_SECONDS": "3600",
+        "EL_GRANDE_OLLAMA_INFERENCE_TIMEOUT_SECONDS": "600",
         "EL_GRANDE_OLLAMA_URL": "http://127.0.0.1:11434/api/chat",
         "EL_GRANDE_SETUP_COMPLETE": "1" if already_configured else "0",
         "SMTP_HOST": default_for("SMTP_HOST", "smtp.gmail.com"),

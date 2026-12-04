@@ -27,6 +27,7 @@ from storage import campaigns, store                                    # noqa: 
 from webui.dialer import bp as dialer_bp                                # noqa: E402
 from webui.outreach_api import bp as outreach_api_bp                    # noqa: E402
 from webui.prospects import bp as prospects_bp                          # noqa: E402
+from webui.theme import EL_GRANDE_CSS                                   # noqa: E402
 
 app = Flask(__name__)
 app.register_blueprint(outreach_api_bp)
@@ -88,6 +89,11 @@ def _launch(cmd: list[str], label: str, kind: str = "job"):
     _run["proc"] = proc
     threading.Thread(target=_pump_stdout, args=(proc,), daemon=True).start()
     return jsonify({"ok": True, "command": label})
+
+
+@app.route("/el-grande-theme.css")
+def theme_css():
+    return Response(EL_GRANDE_CSS, mimetype="text/css")
 
 
 @app.route("/")

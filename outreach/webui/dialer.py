@@ -10,7 +10,7 @@ from flask import Blueprint, Response, jsonify, request
 
 from dialer import bridge
 from storage import store
-from webui.prospects import _NAV_CSS, _nav_bar
+from webui.theme import EL_GRANDE_CSS, nav_bar as _nav_bar
 
 bp = Blueprint("dialer", __name__)
 
@@ -150,47 +150,10 @@ def dialer_page():
     focus_lead = str(request.args.get("lead") or "").strip()
     page = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#e09915">
 <title>Power Dialer &amp; Live Bridge | El Grande</title>
 <style>
-body{margin:0;background:#101512;color:#edf5f0;font:15px/1.55 system-ui,sans-serif}""" + _NAV_CSS + """
-header,main{max-width:1180px;margin:auto;padding:22px}
-header{background:#164c48}
-a{color:#71ddd0}
-h1,h2,h3{margin:0 0 10px;line-height:1.2}
-.muted,.hint{color:#bed0c7;font-size:13px}
-.stats{display:flex;gap:14px;flex-wrap:wrap;margin:16px 0}
-.stat{background:#1a2521;border:1px solid #33463f;border-radius:10px;padding:12px 16px;min-width:145px}
-.stat strong{display:block;font-size:22px;color:#fff}
-.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:18px;align-items:start}
-@media(max-width:920px){.grid{grid-template-columns:1fr}}
-.card{background:#1a2521;border:1px solid #33463f;border-radius:12px;padding:18px;margin-bottom:16px}
-.banner{background:#162520;border:1px solid #49665c;border-radius:10px;padding:14px 16px;margin-bottom:16px}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-button,.btn{background:#21857d;color:#fff;border:0;border-radius:8px;padding:10px 15px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;font-size:14px}
-button:hover,.btn:hover{background:#299c92}
-button:disabled{opacity:.55;cursor:not-allowed}
-button.secondary,.btn.secondary{background:#293c36;border:1px solid #48645b}
-button.danger{background:#8b2c2c}
-button.danger:hover{background:#a53636}
-select,input[type=text],input[type=datetime-local],textarea{background:#101815;color:#edf5f0;border:1px solid #3a524a;border-radius:8px;padding:8px 10px;font:inherit;box-sizing:border-box}
-textarea{width:100%;min-height:68px;resize:vertical}
-.lead-title{font-size:22px;font-weight:700;margin-bottom:4px}
-.lead-phone{font-size:20px;font-weight:700;color:#71ddd0;letter-spacing:.02em;margin:6px 0}
-.points{margin:10px 0 0 18px;padding:0}
-.points li{margin-bottom:6px}
-.disp-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
-@media(max-width:560px){.disp-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.disp-btn{background:#243630;border:1px solid #446056;padding:9px 10px;font-size:13px;text-align:center}
-.disp-btn.selected{background:#21857d;border-color:#71ddd0}
-.queue-list{max-height:540px;overflow:auto;border:1px solid #2d3f39;border-radius:8px}
-.queue-item{padding:11px 13px;border-bottom:1px solid #263631;cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:center}
-.queue-item:hover,.queue-item.active{background:#22342e}
-.queue-item strong{display:block}
-.badge{display:inline-block;font-size:12px;padding:2px 8px;border-radius:6px;background:#263c35;color:#d6eee7}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:8px 9px;border-bottom:1px solid #293833;text-align:left;vertical-align:top}
-th{background:#162520;color:#c7ddd5}
-.status-bar{padding:10px 12px;border-radius:8px;background:#131d19;border:1px solid #2f453e;margin:12px 0;font-weight:600}
+""" + EL_GRANDE_CSS + """
 </style>""" + _nav_bar("dialer") + """
 <header>
   <h1>Power Dialer &amp; Live Bridge</h1>
@@ -239,7 +202,7 @@ th{background:#162520;color:#c7ddd5}
           <div class="lead-phone" id="lead-phone"></div>
           <div class="row" id="lead-links" style="margin:6px 0 12px"></div>
 
-          <div class="card" style="background:#141e1a;margin:10px 0;padding:12px 14px">
+          <div class="subcard">
             <strong>Researched talking points</strong>
             <ul class="points" id="lead-points"></ul>
           </div>
@@ -257,7 +220,7 @@ th{background:#162520;color:#c7ddd5}
             Allow dialing outside default local hours (8 AM – 8 PM) for another time zone
           </label>
 
-          <hr style="border:0;border-top:1px solid #2d4039;margin:14px 0">
+          <hr class="eg-rule">
           <h3>Log call outcome</h3>
           <div class="disp-grid" id="disp-grid">
             <button type="button" class="disp-btn" data-disp="interested">Interested</button>

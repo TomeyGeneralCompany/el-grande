@@ -46,7 +46,14 @@ def _headers() -> dict[str, str]:
     return {"Authorization": "Bearer " + token, "Accept": "application/json"}
 
 
-_STEP_TIMEOUT_SECONDS = 660
+# Match the Lotus local-Qwen gate: up to one hour in the shared inference queue,
+# then ten minutes for this model call, with a small response/commit margin.
+_STEP_TIMEOUT_SECONDS = max(
+    660,
+    int(os.getenv("EL_GRANDE_OLLAMA_QUEUE_TIMEOUT_SECONDS", "3600"))
+    + int(os.getenv("EL_GRANDE_OLLAMA_INFERENCE_TIMEOUT_SECONDS", "600"))
+    + 60,
+)
 _TRANSIENT_RETRY_DELAYS = (1, 2, 4, 8)
 _MAX_CONTROLLER_ADVANCES = 130
 
