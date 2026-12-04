@@ -667,6 +667,42 @@ class ControllerTests(unittest.TestCase):
         sent = json.loads(req.data)
         self.assertTrue(sent["raw"])
         self.assertTrue(sent["prompt"].endswith("At Oak Street Bakery,"))
+    def test_strips_stray_closing_think_tags_in_prefill_and_extract(self):
+        self.assertEqual(
+            controller._extract_clean_paragraph(
+                "For Bob Roofing, scheduled trash pickup could help your crew. </think>",
+                required_prefix="For Bob Roofing,",
+            ),
+            "For Bob Roofing, scheduled trash pickup could help your crew.",
+        )
+        self.assertEqual(
+            controller._extract_clean_paragraph(
+                "internal planning note</think>\n\nFor Bob Roofing, scheduled trash pickup could help your crew.",
+                required_prefix="For Bob Roofing,",
+            ),
+            "For Bob Roofing, scheduled trash pickup could help your crew.",
+        )
+        chunks = [
+            {"response": "</think>\n\nscheduled business trash pickup could help your storefront.</think>", "done": False},
+            {"response": "", "done": True, "done_reason": "stop", "eval_count": 10},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "MODEL", "qwen3:4b"), \
+             patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"), \
+             patch.object(controller, "_loaded_model_context", return_value=8192), \
+             patch.object(controller.urllib.request, "urlopen", return_value=response):
+            result = controller._infer_text(
+                "Write one paragraph. Begin 'For Oak Street Bakery,' and speak directly.",
+                "Use these facts.",
+                256,
+            )
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could help your storefront.",
+        )
+        self.assertNotIn("think", result.lower())
+
 
 class ControllerServerSecurityTests(unittest.TestCase):
     def test_defaults_to_loopback_bind(self):

@@ -387,9 +387,29 @@ def _required_opening_prefix(system: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+_SPECIAL_MODEL_TAG_RE = re.compile(
+    r"</?think\b[^>]*>|<\|/?(?:im_start|im_end|endoftext|think)\|>",
+    re.IGNORECASE,
+)
+
+
+def _strip_reasoning_tags(text: str, *, keep_after_unmatched_close: bool = True) -> str:
+    """Remove paired <think>...</think> blocks, stray </think>/<think> tags, and ChatML tokens."""
+    cleaned = re.sub(r"<think\b[^>]*>.*?</think>", "", str(text or ""), flags=re.DOTALL | re.IGNORECASE)
+    if keep_after_unmatched_close:
+        close_match = re.search(r"</think\b[^>]*>", cleaned, flags=re.IGNORECASE)
+        if close_match:
+            after = cleaned[close_match.end():].strip()
+            if after:
+                cleaned = after
+    cleaned = re.sub(r"<think\b[^>]*>.*", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = _SPECIAL_MODEL_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def _extract_clean_paragraph(text: str, *, required_prefix: str = "") -> str:
-    """Strip <think> blocks and any leaked meta-planning paragraphs."""
-    cleaned = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.DOTALL | re.IGNORECASE).strip()
+    """Strip <think> blocks, stray </think> tags, and any leaked meta-planning paragraphs."""
+    cleaned = _strip_reasoning_tags(text, keep_after_unmatched_close=True)
     if not cleaned:
         return ""
     parts = [re.sub(r"\s*\r?\n\s*", " ", p).strip() for p in re.split(r"\r?\n\s*\r?\n", cleaned) if p.strip()]
@@ -397,15 +417,18 @@ def _extract_clean_paragraph(text: str, *, required_prefix: str = "") -> str:
         pref_low = required_prefix.lower()
         for part in parts:
             if part.lower().startswith(pref_low):
-                return part
+                return _SPECIAL_MODEL_TAG_RE.sub("", part).strip()
         idx = cleaned.lower().find(pref_low)
         if idx >= 0:
             tail = cleaned[idx:].strip()
-            return re.sub(r"\s*\r?\n\s*", " ", re.split(r"\r?\n\s*\r?\n", tail)[0]).strip()
+            return _SPECIAL_MODEL_TAG_RE.sub(
+                "", re.sub(r"\s*\r?\n\s*", " ", re.split(r"\r?\n\s*\r?\n", tail)[0])
+            ).strip()
     non_meta = [p for p in parts if not _is_meta_preamble(p)]
     if non_meta:
-        return non_meta[0]
-    return parts[0] if parts else re.sub(r"\s*\r?\n\s*", " ", cleaned).strip()
+        return _SPECIAL_MODEL_TAG_RE.sub("", non_meta[0]).strip()
+    fallback = parts[0] if parts else re.sub(r"\s*\r?\n\s*", " ", cleaned).strip()
+    return _SPECIAL_MODEL_TAG_RE.sub("", fallback).strip()
 
 
 def _read_ollama_chat_stream(
@@ -445,7 +468,7 @@ def _read_ollama_chat_stream(
             answer.append(delta)
             if stop_on_paragraph_break:
                 joined = "".join(answer)
-                visible = re.sub(r"<think>.*?</think>", "", joined, flags=re.DOTALL | re.IGNORECASE)
+                visible = _SPECIAL_MODEL_TAG_RE.sub("", re.sub(r"<think\b[^>]*>.*?</think>", "", joined, flags=re.DOTALL | re.IGNORECASE))
                 if "<think>" not in visible.lower():
                     trimmed = visible.lstrip()
                     if re.search(r"\r?\n\s*\r?\n", trimmed):
@@ -817,7 +840,7 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
 
     raw_message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
     if used_prefill and isinstance(raw_message, str):
-        cont = raw_message.lstrip()
+        cont = _strip_reasoning_tags(raw_message, keep_after_unmatched_close=True).lstrip()
         if cont.lower().startswith(required_prefix.lower()):
             raw_message = cont
         elif cont:

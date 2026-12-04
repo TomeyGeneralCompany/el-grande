@@ -567,6 +567,8 @@ def _section_gate_errors(section: str, text: str, *, lead: dict,
     ) if term in lower), None)
     if banned:
         errors.append(f"contains unsupported or prohibited claim wording: {banned}")
+    if re.search(r"</?think\b|<\|/?(?:im_start|im_end|endoftext)", text, re.IGNORECASE):
+        errors.append("contains leaked model thinking or control tags")
     if not is_user_fixed and ("!" in text or any(ch in text for ch in ("—", "–"))):
         errors.append("uses prohibited exclamation or dash punctuation")
     if errors:

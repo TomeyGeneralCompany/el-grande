@@ -732,5 +732,20 @@ class WriterStageGateTests(unittest.TestCase):
             self.assertIn("<br>Isaiz Tomey<br>Owner/Managing Member, Tomey General Company", html_body)
 
 
+    def test_section_gate_rejects_leaked_think_tag(self):
+        research = {"service_matches": [{
+            "service_id": "routine_trash",
+            "reason": "Roofing contractors generate packaging and ordinary waste.",
+        }]}
+        service = [{"id": "routine_trash", "description": "scheduled business trash pickup"}]
+        errors = llm_writer._section_gate_errors(
+            "tailored_benefit",
+            "For Baker Roofing, your roofing business could use scheduled business trash pickup. </think>",
+            lead={"name": "Baker Roofing", "category": "Roofing contractor"},
+            research=research, service=service,
+        )
+        self.assertTrue(any("thinking" in err for err in errors))
+
+
 if __name__ == "__main__":
     unittest.main()
