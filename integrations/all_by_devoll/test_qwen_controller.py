@@ -577,6 +577,28 @@ class ControllerTests(unittest.TestCase):
             "For Oak Street Bakery, scheduled business trash pickup could handle your daily kitchen waste.",
         )
 
+
+    def test_plain_text_skips_meta_planning_paragraph_and_captures_real_paragraph(self):
+        chunks = [
+            {"message": {"content": "Okay, the user wants me to write a short benefit paragraph for Oak Street Bakery."}, "done": False},
+            {"message": {"content": "\n\nFor Oak Street Bakery, scheduled business trash pickup could handle daily kitchen waste smoothly."}, "done": False},
+            {"message": {"content": "\n\nExtra trailing note that should be ignored."}, "done": False},
+        ]
+        response = io.BytesIO(b"".join(json.dumps(c).encode() + b"\n" for c in chunks))
+        with patch.object(controller, "_ollama_endpoint",
+                          return_value="http://127.0.0.1:11434/api/chat"),              patch.object(controller, "_loaded_model_context", return_value=None),              patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            result = controller._infer_text(
+                "Write one paragraph. Begin 'For Oak Street Bakery,' and speak directly.",
+                "Use these facts.",
+                256,
+            )
+        self.assertEqual(
+            result,
+            "For Oak Street Bakery, scheduled business trash pickup could handle daily kitchen waste smoothly.",
+        )
+        sent = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user", "assistant", "user"])
+
 class ControllerServerSecurityTests(unittest.TestCase):
     def test_defaults_to_loopback_bind(self):
         import importlib

@@ -352,6 +352,62 @@ def _ollama_slot(label: str):
         yield started + OLLAMA_INFERENCE_TIMEOUT_SECONDS
 
 
+_META_PREAMBLE_STARTS = (
+    "okay", "ok,", "ok.", "let's", "let me", "we are writing", "we are given",
+    "the user wants", "the task is", "the paragraph must", "i need to",
+    "i should", "i will", "first,", "to write", "here is", "here's",
+    "sure,", "sure.", "certainly", "draft:", "paragraph:",
+)
+_META_PREAMBLE_MARKERS = (
+    "the user wants",
+    "the paragraph must",
+    "controller-selected",
+    "from the controller",
+    "aiming for about",
+    "speak directly to the reader",
+    "name every selected service",
+)
+
+
+def _is_meta_preamble(paragraph: str) -> bool:
+    """Detect Qwen3 chain-of-thought or rule restatement leaked into content."""
+    low = paragraph.strip().lower()
+    if not low:
+        return True
+    if any(low.startswith(prefix) for prefix in _META_PREAMBLE_STARTS):
+        return True
+    if any(marker in low for marker in _META_PREAMBLE_MARKERS):
+        return True
+    return False
+
+
+def _required_opening_prefix(system: str) -> str:
+    """Extract an explicit required opening like `For Business Name,` from system instructions."""
+    match = re.search(r"Begin '(For [^']{2,120})'", system or "")
+    return match.group(1).strip() if match else ""
+
+
+def _extract_clean_paragraph(text: str, *, required_prefix: str = "") -> str:
+    """Strip <think> blocks and any leaked meta-planning paragraphs."""
+    cleaned = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.DOTALL | re.IGNORECASE).strip()
+    if not cleaned:
+        return ""
+    parts = [p.strip() for p in re.split(r"\r?\n\s*\r?\n", cleaned) if p.strip()]
+    if required_prefix:
+        pref_low = required_prefix.lower()
+        for part in parts:
+            if part.lower().startswith(pref_low):
+                return part
+        idx = cleaned.lower().find(pref_low)
+        if idx >= 0:
+            tail = cleaned[idx:].strip()
+            return re.split(r"\r?\n\s*\r?\n", tail)[0].strip()
+    non_meta = [p for p in parts if not _is_meta_preamble(p)]
+    if non_meta:
+        return non_meta[0]
+    return parts[0] if parts else cleaned
+
+
 def _read_ollama_chat_stream(
     response,
     *,
@@ -359,6 +415,7 @@ def _read_ollama_chat_stream(
     started: float,
     deadline: float,
     stop_on_paragraph_break: bool = False,
+    required_prefix: str = "",
 ) -> dict:
     """Assemble a completed chat reply and report progress without logging draft text."""
     answer = []
@@ -388,11 +445,19 @@ def _read_ollama_chat_stream(
                 visible = re.sub(r"<think>.*?</think>", "", joined, flags=re.DOTALL | re.IGNORECASE)
                 if "<think>" not in visible.lower():
                     trimmed = visible.lstrip()
-                    para_break = re.search(r"\r?\n\s*\r?\n", trimmed)
-                    if para_break:
-                        first_para = trimmed[:para_break.start()].strip()
-                        if len(first_para) >= 60 and first_para[-1] in ".?":
-                            chunk["message"] = {"content": first_para}
+                    if re.search(r"\r?\n\s*\r?\n", trimmed):
+                        parts = [p.strip() for p in re.split(r"\r?\n\s*\r?\n", trimmed)]
+                        completed = [p for p in parts[:-1] if p]
+                        pref_low = required_prefix.lower() if required_prefix else ""
+                        for cand in completed:
+                            if len(cand) < 60 or cand[-1] not in ".?":
+                                continue
+                            if pref_low:
+                                if not cand.lower().startswith(pref_low):
+                                    continue
+                            elif _is_meta_preamble(cand):
+                                continue
+                            chunk["message"] = {"content": cand}
                             chunk["done"] = True
                             chunk["done_reason"] = "stop"
                             chunk.setdefault("eval_count", len(answer))
@@ -421,6 +486,7 @@ def _post_ollama_json(
     label: str,
     deadline: float,
     stop_on_paragraph_break: bool = False,
+    required_prefix: str = "",
 ) -> dict:
     request = urllib.request.Request(
         endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -445,6 +511,7 @@ def _post_ollama_json(
                     started=started,
                     deadline=deadline,
                     stop_on_paragraph_break=stop_on_paragraph_break,
+                    required_prefix=required_prefix,
                 )
             else:
                 body = json.load(response)
@@ -614,12 +681,32 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
 def _infer_text(system: str, user: str, max_tokens: int) -> str:
     """Generate one paragraph, retrying a preview cap only if it cut off output."""
     endpoint = _ollama_endpoint()
+    required_prefix = _required_opening_prefix(system)
     controlled_system = "/no_think\n" + system
     controlled_user = user + "\n/no_think"
-    messages = [
-        {"role": "system", "content": controlled_system},
-        {"role": "user", "content": controlled_user},
-    ]
+    messages = [{"role": "system", "content": controlled_system}]
+    if required_prefix:
+        # One concise demonstration anchors Qwen3 4B so it starts immediately with
+        # the customer-facing paragraph instead of leaking planning commentary.
+        messages.extend([
+            {
+                "role": "user",
+                "content": (
+                    "Website facts about this business:\n"
+                    "- Local bakery operating a storefront and catering kitchen.\n\n"
+                    "Return only the finished benefit paragraph.\n/no_think"
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": (
+                    "For Oak Street Bakery, scheduled business trash pickup could keep your "
+                    "storefront and catering kitchen clear of daily waste so your team can "
+                    "focus on baking and orders."
+                ),
+            },
+        ])
+    messages.append({"role": "user", "content": controlled_user})
     prompt_bytes = sum(len(m["content"].encode("utf-8")) for m in messages)
     available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
     if available_output < 32:
@@ -658,6 +745,7 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
                 label="outreach paragraph",
                 deadline=deadline,
                 stop_on_paragraph_break=True,
+                required_prefix=required_prefix,
             )
             if body.get("done_reason") == "length" and first_pass_tokens < output_tokens:
                 payload["options"]["num_predict"] = output_tokens
@@ -667,6 +755,7 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
                     label="outreach paragraph at full limit",
                     deadline=deadline,
                     stop_on_paragraph_break=True,
+                    required_prefix=required_prefix,
                 )
     except urllib.error.HTTPError as exc:
         detail = exc.read(1200).decode("utf-8", "replace").strip()
@@ -678,18 +767,16 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
         raise TransientControllerError(
             f"Local Qwen plain-text request failed ({exc}); controller checkpoint retained") from exc
 
+    raw_message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
     if body.get("done_reason") == "length":
-        raw_message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
-        cleaned = re.sub(r"<think>.*?</think>", "", str(raw_message or ""), flags=re.DOTALL | re.IGNORECASE).strip()
-        first_para = re.split(r"\r?\n\s*\r?\n", cleaned)[0].strip() if cleaned else ""
-        last_dot = first_para.rfind(".")
-        if last_dot >= 59:
-            return first_para[:last_dot + 1].strip()
+        candidate = _extract_clean_paragraph(raw_message, required_prefix=required_prefix)
+        last_dot = candidate.rfind(".")
+        if last_dot >= 59 and not _is_meta_preamble(candidate[:last_dot + 1]):
+            return candidate[:last_dot + 1].strip()
         raise ControllerError("Local Qwen reached the paragraph token limit; controller checkpoint retained")
-    message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
-    if not isinstance(message, str) or not message.strip():
+    if not isinstance(raw_message, str) or not raw_message.strip():
         raise ControllerError("Local Qwen returned an empty paragraph; controller checkpoint retained")
-    message = re.sub(r"<think>.*?</think>", "", message, flags=re.DOTALL | re.IGNORECASE).strip()
+    message = _extract_clean_paragraph(raw_message, required_prefix=required_prefix)
     if not message:
         raise ControllerError("Local Qwen returned no paragraph after reasoning was removed")
     return message

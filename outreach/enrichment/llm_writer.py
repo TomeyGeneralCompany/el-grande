@@ -653,12 +653,12 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
     )
     prospect_label = _clean(lead.get("name") or "your business")
     system = (
-        "Write one short benefit paragraph for this outreach email, aiming for about 55 words. "
+        "Write one short benefit paragraph for this outreach email in two to three concise sentences. "
         f"Begin 'For {prospect_label},' and speak directly to the reader using 'your'. "
         "Name every selected service and explain how it could help using only the website facts supplied below. "
         "Use conditional language. Omit unsupported figures, prices, contact details, lists, "
         "exclamations, long dashes, and an introduction about reading the website. "
-        "Stop at the end of the paragraph.\n\n"
+        "Return ONLY the finished paragraph itself with zero planning, notes, or preamble, and stop at the end of the paragraph.\n\n"
         f"PROSPECT: {prospect_label} ({lead.get('category') or 'local business'})\n"
         f"CONTROLLER-SELECTED SERVICE PLAN:\n{service_bullets}"
     )
