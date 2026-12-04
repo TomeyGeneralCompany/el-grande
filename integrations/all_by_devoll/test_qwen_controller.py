@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import fcntl
 import threading
 import tempfile
 import time
@@ -135,9 +136,33 @@ class ControllerTests(unittest.TestCase):
 
         self.assertEqual(result, "A single local service paragraph.")
         self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 600)
         sent = json.loads(urlopen.call_args.args[0].data)
         self.assertNotIn("format", sent)
         self.assertEqual(sent["options"]["num_predict"], 256)
+
+    def test_model_gate_has_a_separate_queue_budget_and_releases_os_lock(self):
+        lock_path = controller._ollama_lock_path()
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+") as held_lock:
+            fcntl.flock(held_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(controller, "OLLAMA_QUEUE_TIMEOUT_SECONDS", 0.05), \
+                 patch.object(controller.urllib.request, "urlopen") as urlopen:
+                with self.assertRaisesRegex(controller.TransientControllerError, "queue timed out"):
+                    controller._post_ollama_json(
+                        "http://127.0.0.1:11434/api/chat", {"model": "qwen3:4b"},
+                        label="test paragraph")
+                urlopen.assert_not_called()
+            fcntl.flock(held_lock.fileno(), fcntl.LOCK_UN)
+
+        response = io.BytesIO(json.dumps({"message": {"content": "done"},
+                                          "eval_count": 7}).encode())
+        with patch.object(controller.urllib.request, "urlopen", return_value=response) as urlopen:
+            body = controller._post_ollama_json(
+                "http://127.0.0.1:11434/api/chat", {"model": "qwen3:4b"},
+                label="test paragraph")
+        self.assertEqual(body["eval_count"], 7)
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 600)
 
     def test_reclaims_orphaned_lease_from_a_previous_controller_instance(self):
         schema = {"type": "object", "properties": {"answer": {"type": "string"}},

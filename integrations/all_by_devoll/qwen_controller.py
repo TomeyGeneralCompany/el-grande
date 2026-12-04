@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import fcntl
 import sqlite3
 import threading
 import time
@@ -35,11 +36,12 @@ MAX_OUTPUT_TOKENS = 2048
 MAX_REVIEW_ATTEMPTS = 2
 NUM_CTX = int(os.getenv("EL_GRANDE_QWEN_NUM_CTX", "8192"))
 NUM_THREADS = max(1, int(os.getenv("EL_GRANDE_QWEN_NUM_THREADS", "4")))
-PLAIN_TEXT_INFERENCE_TIMEOUT_SECONDS = 180
+OLLAMA_QUEUE_TIMEOUT_SECONDS = int(os.getenv("EL_GRANDE_OLLAMA_QUEUE_TIMEOUT_SECONDS", "3600"))
+OLLAMA_INFERENCE_TIMEOUT_SECONDS = int(os.getenv("EL_GRANDE_OLLAMA_INFERENCE_TIMEOUT_SECONDS", "600"))
+TASK_LEASE_SECONDS = OLLAMA_QUEUE_TIMEOUT_SECONDS + OLLAMA_INFERENCE_TIMEOUT_SECONDS + 120
 PROMPT_OVERHEAD_BYTES = 256
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "outlead"}
-_OLLAMA_INFERENCE_LOCK = threading.Lock()
 _PROCESS_INSTANCE_ID = uuid.uuid4().hex
 
 
@@ -267,6 +269,75 @@ def _ollama_endpoint() -> str:
     return OLLAMA_URL
 
 
+def _ollama_lock_path() -> Path:
+    """One OS lock per El Grande data directory, shared by all local workers."""
+    configured = os.getenv("EL_GRANDE_OLLAMA_LOCK_PATH", "").strip()
+    return Path(configured).expanduser() if configured else DB_PATH.parent / "ollama-inference.lock"
+
+
+def _post_ollama_json(endpoint: str, payload: dict, *, label: str) -> dict:
+    """Serialize local inference across processes and separate queue from run time.
+
+    Lotus uses an OS-owned flock for this gate, so process death releases it
+    automatically. The lock is held through response-body parsing, and its
+    wait does not consume the model's execution budget.
+    """
+    lock_path = _ollama_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    queue_deadline = time.monotonic() + OLLAMA_QUEUE_TIMEOUT_SECONDS
+    queued_at = time.monotonic()
+    log_every = queued_at + 15
+    with lock_path.open("a+") as lock_file:
+        while True:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                now = time.monotonic()
+                if now >= queue_deadline:
+                    raise TransientControllerError(
+                        f"Local Qwen inference queue timed out after {OLLAMA_QUEUE_TIMEOUT_SECONDS}s")
+                if now >= log_every:
+                    print(f"Qwen inference gate: still queued for {int(now - queued_at)}s ({label})", flush=True)
+                    log_every = now + 15
+                time.sleep(min(0.1, queue_deadline - now))
+
+        queue_ms = int((time.monotonic() - queued_at) * 1000)
+        started = time.monotonic()
+        print(
+            f"Qwen inference started: task={label} model={MODEL} context={NUM_CTX} "
+            f"queue_ms={queue_ms} timeout_s={OLLAMA_INFERENCE_TIMEOUT_SECONDS}",
+            flush=True,
+        )
+        request = urllib.request.Request(
+            endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=OLLAMA_INFERENCE_TIMEOUT_SECONDS) as response:
+                body = json.load(response)
+        except urllib.error.HTTPError:
+            raise
+        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+            raise TransientControllerError(
+                f"Local Qwen request failed ({detail}); controller checkpoint retained") from exc
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if not isinstance(body, dict):
+        raise ControllerError("Local Ollama returned an invalid response")
+    print(
+        f"Qwen inference finished: task={label} elapsed_ms={elapsed_ms} "
+        f"prompt_tokens={body.get('prompt_eval_count', '?')} "
+        f"generated_tokens={body.get('eval_count', '?')} "
+        f"generation_ns={body.get('eval_duration', '?')} "
+        f"reason={body.get('done_reason', '?')}",
+        flush=True,
+    )
+    return body
+
+
 def health() -> dict:
     endpoint = urllib.parse.urlsplit(_ollama_endpoint())
     base = urllib.parse.urlunsplit((endpoint.scheme, endpoint.netloc, "/api/tags", "", ""))
@@ -318,11 +389,6 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
     active_schema = _ollama_schema(schema)
     schema_bytes = len(json.dumps(active_schema, ensure_ascii=False).encode("utf-8"))
     endpoint = _ollama_endpoint()
-    # The controller client allows 660 seconds for one persisted transition.
-    # Keep every Ollama call and lock wait in this _infer invocation inside a
-    # single 600-second budget, including the JSON-mode recovery call.
-    inference_deadline = time.monotonic() + 600
-
     def make_payload(active_system: str, output_format: Any) -> dict:
         # Qwen3 defaults to a long reasoning pass. The API-level think flag is
         # ignored by older Ollama servers, so also use Qwen's prompt switch.
@@ -342,23 +408,8 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
                             "num_thread": NUM_THREADS}}
 
     def send(request_payload: dict) -> Any:
-        request = urllib.request.Request(endpoint, data=json.dumps(request_payload).encode(),
-            headers={"Content-Type": "application/json"}, method="POST")
-        # This laptop runs one CPU-bound model. Serialize concurrent callers
-        # so independent tasks cannot overlap model inference and pressure RAM.
-        # Lock wait and all inference/recovery requests share one budget so the
-        # server cannot outlive the client's per-transition timeout.
-        remaining = inference_deadline - time.monotonic()
-        if remaining <= 0 or not _OLLAMA_INFERENCE_LOCK.acquire(timeout=max(0.0, remaining)):
-            raise TimeoutError("shared local Qwen inference budget expired")
-        try:
-            remaining = inference_deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("shared local Qwen inference budget expired")
-            with urllib.request.urlopen(request, timeout=remaining) as response:
-                return json.load(response).get("message", {}).get("content", "")
-        finally:
-            _OLLAMA_INFERENCE_LOCK.release()
+        body = _post_ollama_json(endpoint, request_payload, label="structured stage")
+        return body.get("message", {}).get("content", "")
 
     try:
         message = send(make_payload(system, active_schema))
@@ -429,9 +480,6 @@ def _infer_text(system: str, user: str, max_tokens: int,
                 examples: list[tuple[str, str]] | None = None) -> str:
     """Generate one plain-text paragraph without JSON formatting or repair calls."""
     endpoint = _ollama_endpoint()
-    # A stalled single-paragraph request must not monopolize the local model for ten minutes.
-    # The persisted WRITE checkpoint lets the client retry this exact paragraph once.
-    inference_deadline = time.monotonic() + PLAIN_TEXT_INFERENCE_TIMEOUT_SECONDS
     controlled_system = "/no_think\n" + system
     controlled_user = user + "\n/no_think"
     messages = [{"role": "system", "content": controlled_system}]
@@ -454,30 +502,17 @@ def _infer_text(system: str, user: str, max_tokens: int,
         "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
                     "num_thread": NUM_THREADS, "temperature": 0.3},
     }
-    request = urllib.request.Request(
-        endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST")
-    remaining = inference_deadline - time.monotonic()
-    if remaining <= 0 or not _OLLAMA_INFERENCE_LOCK.acquire(timeout=max(0.0, remaining)):
-        raise TransientControllerError("Local Qwen plain-text request timed out waiting for inference")
     try:
-        remaining = inference_deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("shared local Qwen inference budget expired")
-        with urllib.request.urlopen(request, timeout=remaining) as response:
-            body = json.load(response)
+        body = _post_ollama_json(endpoint, payload, label="outreach paragraph")
     except urllib.error.HTTPError as exc:
         detail = exc.read(1200).decode("utf-8", "replace").strip()
         message = f"Local Ollama returned HTTP {exc.code}: {detail or 'request failed'}"
         if exc.code >= 500 or exc.code in {408, 425, 429}:
             raise TransientControllerError(message) from exc
         raise ControllerError(message) from exc
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        detail = str(getattr(exc, "reason", exc)) or type(exc).__name__
+    except TransientControllerError as exc:
         raise TransientControllerError(
-            f"Local Qwen plain-text request failed ({detail}); controller checkpoint retained") from exc
-    finally:
-        _OLLAMA_INFERENCE_LOCK.release()
+            f"Local Qwen plain-text request failed ({exc}); controller checkpoint retained") from exc
 
     message = body.get("message", {}).get("content", "") if isinstance(body, dict) else ""
     if not isinstance(message, str) or not message.strip():
@@ -737,7 +772,7 @@ class QwenController:
             if (row["lease_owner"] and row["lease_until"] > now
                     and _lease_owner_is_active(row["lease_owner"])):
                 con.rollback(); raise ControllerError("Task is already being advanced")
-            con.execute("UPDATE qwen_controller_tasks SET lease_owner=?,lease_until=?,updated_at=? WHERE task_id=?", (owner,now+900,now,task_id))
+            con.execute("UPDATE qwen_controller_tasks SET lease_owner=?,lease_until=?,updated_at=? WHERE task_id=?", (owner,now+TASK_LEASE_SECONDS,now,task_id))
             con.commit()
         return owner
 
@@ -761,7 +796,7 @@ class QwenController:
                 cursor = row["read_cursor"]
                 if cursor >= len(chunks):
                     unit_total = len(json.loads(row["units_json"]))
-                    con.execute("UPDATE qwen_controller_tasks SET stage='WRITE',updated_at=?,lease_until=? WHERE task_id=?", (time.time(),time.time()+900,task_id))
+                    con.execute("UPDATE qwen_controller_tasks SET stage='WRITE',updated_at=?,lease_until=? WHERE task_id=?", (time.time(),time.time()+TASK_LEASE_SECONDS,task_id))
                     con.commit(); return {"task_id":task_id,"stage":"WRITE","read_cursor":cursor,"read_total":len(chunks),
                                           "unit_cursor":row["unit_cursor"],"unit_total":unit_total}
                 chunk = chunks[cursor]
@@ -780,7 +815,7 @@ class QwenController:
                 notes.extend(accepted)
                 accepted_digest = hashlib.sha256(json.dumps(accepted,ensure_ascii=False).encode()).hexdigest()
                 con.execute("INSERT OR IGNORE INTO qwen_controller_events(task_id,stage,ordinal,event,input_digest,output_digest,created_at) VALUES(?,?,?,?,?,?,?)", (task_id,"READ",cursor,"accepted",hashlib.sha256(chunk.encode()).hexdigest(),accepted_digest,time.time()))
-                con.execute("UPDATE qwen_controller_tasks SET read_cursor=?,notes_json=?,updated_at=?,lease_until=? WHERE task_id=?", (cursor+1,json.dumps(notes),time.time(),time.time()+900,task_id))
+                con.execute("UPDATE qwen_controller_tasks SET read_cursor=?,notes_json=?,updated_at=?,lease_until=? WHERE task_id=?", (cursor+1,json.dumps(notes),time.time(),time.time()+TASK_LEASE_SECONDS,task_id))
                 con.commit()
                 return {"task_id":task_id,"stage":"READ","read_cursor":cursor+1,"read_total":len(chunks)}
             if stage == "REVIEW":
@@ -792,7 +827,7 @@ class QwenController:
                 if not pending:
                     def reject_final_review(reason: str) -> None:
                         con.execute("UPDATE qwen_controller_tasks SET stage='BLOCKED',error=?,updated_at=?,lease_until=? WHERE task_id=?",
-                                    (reason, time.time(), time.time() + 900, task_id))
+                                    (reason, time.time(), time.time() + TASK_LEASE_SECONDS, task_id))
                         con.commit()
                         raise ControllerError(reason)
 
@@ -845,7 +880,7 @@ class QwenController:
                                 (task_id, "REVIEW", len(units) * 3, "final_accepted",
                                  hashlib.sha256(row["result_json"].encode()).hexdigest(), final_digest, time.time()))
                     con.execute("UPDATE qwen_controller_tasks SET stage='COMPLETE',updated_at=?,lease_until=? WHERE task_id=?",
-                                (time.time(), time.time() + 900, task_id))
+                                (time.time(), time.time() + TASK_LEASE_SECONDS, task_id))
                     con.commit(); return {"task_id":task_id,"stage":"COMPLETE","result":output}
 
                 if index >= len(units) or pending.get("unit_index") != index:
@@ -884,10 +919,10 @@ class QwenController:
                     if attempt + 1 >= MAX_REVIEW_ATTEMPTS:
                         message = f"Controller review evidence gate blocked output unit {index + 1}: {review_error}"
                         con.execute("UPDATE qwen_controller_tasks SET stage='BLOCKED',unit_attempts=?,error=?,updated_at=?,lease_until=? WHERE task_id=?",
-                                    (attempt + 1, message, time.time(), time.time() + 900, task_id))
+                                    (attempt + 1, message, time.time(), time.time() + TASK_LEASE_SECONDS, task_id))
                         con.commit(); raise ControllerError(message)
                     con.execute("UPDATE qwen_controller_tasks SET stage='WRITE',pending_json='{}',unit_attempts=?,review_feedback=?,updated_at=?,lease_until=? WHERE task_id=?",
-                                (attempt + 1, review_error, time.time(), time.time() + 900, task_id))
+                                (attempt + 1, review_error, time.time(), time.time() + TASK_LEASE_SECONDS, task_id))
                     con.commit(); return {"task_id":task_id,"stage":"WRITE","unit_cursor":index,
                                          "unit_total":len(units),"review_retry":attempt + 1}
 
@@ -904,13 +939,13 @@ class QwenController:
                 con.execute("INSERT OR IGNORE INTO qwen_controller_events(task_id,stage,ordinal,event,input_digest,output_digest,created_at) VALUES(?,?,?,?,?,?,?)",
                             (task_id,"REVIEW",review_ordinal,"accepted",input_digest,audit_digest,time.time()))
                 con.execute("UPDATE qwen_controller_tasks SET stage='WRITE',unit_cursor=?,result_json=?,pending_json='{}',unit_evidence_json=?,unit_attempts=0,review_feedback='',updated_at=?,lease_until=? WHERE task_id=?",
-                            (index+1,json.dumps(partial,ensure_ascii=False),json.dumps(evidence_by_unit),time.time(),time.time()+900,task_id))
+                            (index+1,json.dumps(partial,ensure_ascii=False),json.dumps(evidence_by_unit),time.time(),time.time()+TASK_LEASE_SECONDS,task_id))
                 con.commit()
                 return {"task_id":task_id,"stage":"WRITE","unit_cursor":index+1,"unit_total":len(units),"reviewed":True}
             if stage == "WRITE":
                 units = json.loads(row["units_json"]); index = row["unit_cursor"]
                 if index >= len(units):
-                    con.execute("UPDATE qwen_controller_tasks SET stage='REVIEW',updated_at=?,lease_until=? WHERE task_id=?", (time.time(),time.time()+900,task_id))
+                    con.execute("UPDATE qwen_controller_tasks SET stage='REVIEW',updated_at=?,lease_until=? WHERE task_id=?", (time.time(),time.time()+TASK_LEASE_SECONDS,task_id))
                     con.commit(); return {"task_id":task_id,"stage":"REVIEW","unit_cursor":index,"unit_total":len(units)}
                 unit = units[index]
                 path = unit["path"]
@@ -1034,7 +1069,7 @@ class QwenController:
                 pending = {"unit_index":index,"value":value,"evidence":used_evidence,
                            "allowed_evidence":fact_ids}
                 con.execute("UPDATE qwen_controller_tasks SET stage='REVIEW',pending_json=?,updated_at=?,lease_until=? WHERE task_id=?",
-                            (json.dumps(pending,ensure_ascii=False),time.time(),time.time()+900,task_id))
+                            (json.dumps(pending,ensure_ascii=False),time.time(),time.time()+TASK_LEASE_SECONDS,task_id))
                 con.commit()
                 return {"task_id":task_id,"stage":"REVIEW","unit_cursor":index,"unit_total":len(units)}
             con.rollback()
