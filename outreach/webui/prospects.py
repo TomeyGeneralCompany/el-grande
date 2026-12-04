@@ -121,6 +121,7 @@ def _draft_card(row):
 @bp.route("/api/prospects/preview-proposal", methods=["POST"])
 def preview_proposal():
     """Run the production website research and Qwen gates without saving or sending."""
+    _runtime_outreach_info()
     data = request.get_json(force=True, silent=True) or {}
     if not isinstance(data, dict):
         return jsonify({"error": "Preview details must be sent as a JSON object."}), 400
@@ -310,6 +311,7 @@ def test_send_pipeline():
     Never saves a prospect, never modifies campaign queues, and never emails
     anyone other than the single recipient address entered in this test form.
     """
+    _runtime_outreach_info()
     data = request.get_json(force=True, silent=True) or {}
     if not isinstance(data, dict):
         return jsonify({"ok": False, "error": "Test request must be a JSON object."}), 400
@@ -609,8 +611,70 @@ def _discovery_log_html(summary, recent_runs):
     )
 
 
+def _runtime_outreach_info() -> tuple[bool, str]:
+    """Return (autopilot_enabled, current_website_url) synced from desk.env when available."""
+    saved = {}
+    try:
+        import office_settings
+        saved = office_settings.existing()
+    except Exception:
+        saved = {}
+    if "OUTREACH_AUTOSEND_ENABLED" in saved:
+        enabled = str(saved.get("OUTREACH_AUTOSEND_ENABLED") or "0").strip() == "1"
+    else:
+        enabled = os.environ.get("OUTREACH_AUTOSEND_ENABLED", "0").strip() == "1"
+    raw_site = str(
+        saved.get("OUTREACH_WEBSITE")
+        or os.environ.get("OUTREACH_WEBSITE")
+        or llm_writer.OUTREACH_IDENTITY.get("website")
+        or ""
+    ).strip()
+    clean_site = raw_site.removeprefix("https://").removeprefix("http://").strip("/")
+    if clean_site:
+        llm_writer.OUTREACH_IDENTITY["website"] = clean_site
+        site_url = "https://" + clean_site
+    else:
+        site_url = ""
+    return enabled, site_url
+
+
 def _page(rows, total, emails, phones, summary=None, recent_runs=None):
     default_test_to = html.escape(_default_test_recipient(), quote=True)
+    auto_on, active_site = _runtime_outreach_info()
+    active_site_esc = html.escape(active_site, quote=True)
+    badge_text = "RUNNING" if auto_on else "STOPPED"
+    badge_bg = "#0c7c59" if auto_on else "#b45309"
+    start_disabled = " disabled" if auto_on else ""
+    stop_disabled = "" if auto_on else " disabled"
+    auto_hint = (
+        "Autopilot is RUNNING. El Grande scans for businesses, researches their websites, drafts emails with local Qwen, and sends due emails automatically every 15 minutes."
+        if auto_on
+        else "Autopilot is STOPPED. Test your website and template below, then click Start Autopilot to scan businesses, research sites, draft with Qwen, and send emails automatically."
+    )
+    autopilot_section = (
+        '<section id="autopilot-control">'
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">'
+        '<strong style="font-size:17px">Autopilot Outreach (Scan, Research, Draft &amp; Send)</strong>'
+        f'<span id="autopilot-badge" style="display:inline-block;padding:4px 12px;border-radius:999px;font-weight:800;font-size:12px;letter-spacing:.05em;background:{badge_bg};color:#fff;border:1px solid rgba(255,255,255,.6)">{badge_text}</span>'
+        '</div>'
+        f'<p id="autopilot-status" class="hint" aria-live="polite" style="margin-top:8px">{auto_hint}</p>'
+        '<div class="actions" style="margin-top:10px">'
+        f'<button id="autopilot-start-btn" onclick="startAutopilot()"{start_disabled} style="background:#0c7c59;color:#fff;border:2px solid #fff;font-weight:800">Start Autopilot</button>'
+        f'<button id="autopilot-stop-btn" onclick="stopAutopilot()"{stop_disabled} style="background:#c9031e;color:#fff;border:2px solid #fff;font-weight:800">Stop Autopilot</button>'
+        '<a href="/terminal">Watch live run log</a>'
+        '<a href="http://127.0.0.1:8765/settings/templates">Manage email templates</a>'
+        '</div>'
+        '<hr style="border:0;border-top:1px solid rgba(255,255,255,.35);margin:14px 0">'
+        '<strong>Your business website link (controller fills this automatically into every email)</strong>'
+        '<div class="preview-grid" style="margin-top:8px">'
+        f'<label>Website URL sent in emails<input id="business-website-input" type="url" value="{active_site_esc}" placeholder="https://allbydevoll.com"></label>'
+        '</div>'
+        '<div class="actions" style="margin-top:6px">'
+        '<button id="save-website-btn" onclick="saveBusinessWebsite()">Save website link</button>'
+        '</div>'
+        '<p id="website-status" class="hint" aria-live="polite">Every preview, test email, and autopilot email uses this exact link automatically.</p>'
+        '</section>'
+    )
     return """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#e09915">
@@ -620,7 +684,7 @@ def _page(rows, total, emails, phones, summary=None, recent_runs=None):
         "prospects",
         _prospects_heading(),
         "Imported CSV lists, saved contacts, and local discoveries · stored in local SQLite",
-    ) + """<div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
+    ) + autopilot_section + """<div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
 <div class="card"><strong>"""+str((summary or {}).get("with_website", 0))+"""</strong>websites logged</div>
 <div class="card"><strong>"""+str(emails)+"""</strong>public emails</div>
 <div class="card"><strong>"""+str((summary or {}).get("pending_scan", 0))+"""</strong>waiting to scan</div>
@@ -768,4 +832,83 @@ function testLiveSend(mode){
     status.textContent=error.message||'Could not complete live email test.';
   }).finally(()=>{fullBtn.disabled=false;quickBtn.disabled=false;});
 }
+function applyAutopilotUi(data){
+  const badge=document.getElementById('autopilot-badge');
+  const startBtn=document.getElementById('autopilot-start-btn');
+  const stopBtn=document.getElementById('autopilot-stop-btn');
+  const siteInput=document.getElementById('business-website-input');
+  const enabled=!!data.enabled;
+  if(badge){
+    badge.textContent=enabled?(data.running_now?'RUNNING NOW':'RUNNING'):'STOPPED';
+    badge.style.background=enabled?'#0c7c59':'#b45309';
+  }
+  if(startBtn)startBtn.disabled=enabled;
+  if(stopBtn)stopBtn.disabled=!enabled&&!data.running_now;
+  if(siteInput&&data.website&&document.activeElement!==siteInput)siteInput.value=data.website;
+}
+async function refreshAutopilotStatus(){
+  try{
+    const r=await fetch('/api/outreach/autopilot/status');
+    if(!r.ok)return;
+    const d=await r.json();
+    applyAutopilotUi(d);
+  }catch(_e){}
+}
+async function startAutopilot(){
+  const startBtn=document.getElementById('autopilot-start-btn');
+  const stopBtn=document.getElementById('autopilot-stop-btn');
+  const st=document.getElementById('autopilot-status');
+  startBtn.disabled=true;
+  st.textContent='Starting autopilot — enabling automatic scanning, Qwen drafting, and sending…';
+  try{
+    const r=await fetch('/api/outreach/autopilot/start',{method:'POST'});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||'Could not start autopilot.');
+    applyAutopilotUi(d);
+    st.textContent=d.message||'Autopilot started.';
+  }catch(e){
+    st.textContent=e.message;
+    startBtn.disabled=false;
+  }
+}
+async function stopAutopilot(){
+  const startBtn=document.getElementById('autopilot-start-btn');
+  const stopBtn=document.getElementById('autopilot-stop-btn');
+  const st=document.getElementById('autopilot-status');
+  stopBtn.disabled=true;
+  st.textContent='Stopping autopilot and pausing automatic sending…';
+  try{
+    const r=await fetch('/api/outreach/autopilot/stop',{method:'POST'});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||'Could not stop autopilot.');
+    applyAutopilotUi(d);
+    st.textContent=d.message||'Autopilot stopped.';
+  }catch(e){
+    st.textContent=e.message;
+    stopBtn.disabled=false;
+  }
+}
+async function saveBusinessWebsite(){
+  const btn=document.getElementById('save-website-btn');
+  const input=document.getElementById('business-website-input');
+  const st=document.getElementById('website-status');
+  const site=input.value.trim();
+  if(!site){st.textContent='Enter your business website link first (for example: https://allbydevoll.com).';return}
+  btn.disabled=true;
+  st.textContent='Saving website link…';
+  try{
+    const r=await fetch('/api/outreach/website',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({website:site})
+    });
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||'Could not save website link.');
+    if(d.website)input.value=d.website;
+    st.textContent=d.message||'Saved website link.';
+  }catch(e){
+    st.textContent=e.message;
+  }finally{btn.disabled=false;}
+}
+refreshAutopilotStatus();
 </script></body></html>"""
