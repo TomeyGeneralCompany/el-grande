@@ -128,8 +128,8 @@ class AutopilotControlTests(unittest.TestCase):
     def test_prospects_page_renders_start_stop_and_website_controls(self):
         with (
             patch("webui.prospects.store.connect") as mock_conn,
-            patch("webui.prospects.store.prospects_for_view", return_value=[]),
-            patch("webui.prospects.store.discovery_summary", return_value={}),
+            patch("webui.prospects.store.initial_contacts", return_value=[]),
+            patch("webui.prospects.store.prospect_pipeline_summary", return_value={}),
             patch("webui.prospects.store.recent_discovery_runs", return_value=[]),
         ):
             mock_conn.return_value.__enter__.return_value = MagicMock()
