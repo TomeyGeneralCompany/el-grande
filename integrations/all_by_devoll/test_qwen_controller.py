@@ -597,7 +597,7 @@ class ControllerTests(unittest.TestCase):
             "For Oak Street Bakery, scheduled business trash pickup could handle daily kitchen waste smoothly.",
         )
         sent = json.loads(urlopen.call_args.args[0].data)
-        self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user", "assistant", "user"])
+        self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user"])
 
 class ControllerServerSecurityTests(unittest.TestCase):
     def test_defaults_to_loopback_bind(self):

@@ -696,7 +696,7 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
                 output_schema=schema,
                 # One compact paragraph needs far fewer tokens; this caps model work,
                 # not accepted prose length (the controller still validates content/evidence).
-                max_output_tokens=256,
+                max_output_tokens=384,
                 paragraph_plan=paragraph_plan, prefilled_facts=prefilled_facts,
             )
         except Exception as exc:

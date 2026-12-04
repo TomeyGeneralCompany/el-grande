@@ -684,29 +684,10 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
     required_prefix = _required_opening_prefix(system)
     controlled_system = "/no_think\n" + system
     controlled_user = user + "\n/no_think"
-    messages = [{"role": "system", "content": controlled_system}]
-    if required_prefix:
-        # One concise demonstration anchors Qwen3 4B so it starts immediately with
-        # the customer-facing paragraph instead of leaking planning commentary.
-        messages.extend([
-            {
-                "role": "user",
-                "content": (
-                    "Website facts about this business:\n"
-                    "- Local bakery operating a storefront and catering kitchen.\n\n"
-                    "Return only the finished benefit paragraph.\n/no_think"
-                ),
-            },
-            {
-                "role": "assistant",
-                "content": (
-                    "For Oak Street Bakery, scheduled business trash pickup could keep your "
-                    "storefront and catering kitchen clear of daily waste so your team can "
-                    "focus on baking and orders."
-                ),
-            },
-        ])
-    messages.append({"role": "user", "content": controlled_user})
+    messages = [
+        {"role": "system", "content": controlled_system},
+        {"role": "user", "content": controlled_user},
+    ]
     prompt_bytes = sum(len(m["content"].encode("utf-8")) for m in messages)
     available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
     if available_output < 32:
