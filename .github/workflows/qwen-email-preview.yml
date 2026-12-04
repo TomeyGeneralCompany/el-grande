@@ -217,9 +217,30 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          real_home="$HOME"
+          if [[ -d "$real_home/.local/share/el-grande/data" ]]; then
+            export EL_GRANDE_OLLAMA_LOCK_PATH="$real_home/.local/share/el-grande/data/ollama-inference.lock"
+          fi
           mkdir -p "$RUNNER_TEMP/el-grande-preview-data" "$RUNNER_TEMP/el-grande-preview-home"
           export HOME="$RUNNER_TEMP/el-grande-preview-home"
           export OUTLEAD_HOME="$RUNNER_TEMP/el-grande-preview-data"
+          echo "=== Laptop pre-preview diagnostics ==="
+          echo "CPUs: $(nproc 2>/dev/null || echo '?')"
+          uptime || true
+          free -m || true
+          ps -eo pid,pcpu,pmem,etime,comm --sort=-pcpu | head -n 16 || true
+          systemctl --user list-units --type=service,timer --state=running,active --no-pager 2>/dev/null | head -n 25 || true
+          systemctl list-units --type=service --state=running --no-pager 2>/dev/null | grep -iE "ollama|el-grande|lotus|qwen|runner|llama" || true
+          /usr/bin/python3 - <<'DIAG'
+          import json, urllib.request
+          try:
+              with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=5) as resp:
+                  body = json.load(resp)
+              fields = ("name", "size", "size_vram", "context_length", "expires_at")
+              print("Ollama ps (pre-run):", [{k: m.get(k) for k in fields} for m in body.get("models", [])])
+          except Exception as exc:
+              print("Ollama ps (pre-run) unavailable:", exc)
+          DIAG
           if ! curl -fsS --max-time 5 http://127.0.0.1:11434/api/tags >/dev/null; then
             echo "Local Ollama is not responding on the laptop runner." >&2
             exit 1
@@ -310,6 +331,7 @@ jobs:
         run: |
           free -m || true
           uptime || true
+          ps -eo pid,pcpu,pmem,etime,comm --sort=-pcpu | head -n 16 || true
           /usr/bin/python3 - <<'PYTHON'
           import json
           import urllib.request

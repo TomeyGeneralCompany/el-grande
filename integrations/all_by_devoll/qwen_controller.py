@@ -364,10 +364,15 @@ def _read_ollama_chat_stream(
     answer = []
     reasoning_chunks = 0
     first_chunk = True
+    active_deadline = deadline
     next_log = started + 30
     for line in response:
         now = time.monotonic()
-        if now >= deadline:
+        if first_chunk:
+            # Ollama finished queuing/loading and started streaming tokens;
+            # give active generation the full inference budget from first token.
+            active_deadline = max(deadline, now + OLLAMA_INFERENCE_TIMEOUT_SECONDS)
+        if now >= active_deadline:
             raise TransientControllerError(
                 "Local Qwen inference budget expired; controller checkpoint retained")
         if not line.strip():
@@ -450,7 +455,7 @@ def _post_ollama_json(
         raise TransientControllerError(
             f"Local Qwen request failed ({detail}); controller checkpoint retained") from exc
 
-    if time.monotonic() >= deadline:
+    if not payload.get("stream") and time.monotonic() >= deadline:
         raise TransientControllerError(
             "Local Qwen inference budget expired; controller checkpoint retained")
     if not isinstance(body, dict):
