@@ -304,6 +304,29 @@ jobs:
           log="$RUNNER_TEMP/el-grande-preview-controller.log"
           if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
 
+      - name: Record laptop inference state if preview fails
+        if: failure()
+        shell: bash
+        run: |
+          free -m || true
+          uptime || true
+          /usr/bin/python3 - <<'PYTHON'
+          import json
+          import urllib.request
+
+          for route, fields in (("version", ("version",)), ("ps", ("models",))):
+              try:
+                  with urllib.request.urlopen(f"http://127.0.0.1:11434/api/{route}", timeout=5) as response:
+                      body = json.load(response)
+                  if route == "ps":
+                      model_fields = ("name", "size", "size_vram", "context_length")
+                      body["models"] = [{key: model.get(key) for key in model_fields}
+                                        for model in body.get("models", [])]
+                  print(f"Ollama {route}:", {key: body.get(key) for key in fields})
+              except (OSError, ValueError) as exc:
+                  print(f"Ollama {route} unavailable: {exc}")
+          PYTHON
+
   merge-gate:
     name: Enforce email preview before merge
     if: always()

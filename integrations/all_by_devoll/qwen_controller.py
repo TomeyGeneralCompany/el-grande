@@ -42,6 +42,7 @@ OLLAMA_INFERENCE_TIMEOUT_SECONDS = int(os.getenv("EL_GRANDE_OLLAMA_INFERENCE_TIM
 OUTREACH_FIRST_PASS_TOKENS = max(1, int(os.getenv("EL_GRANDE_OUTREACH_FIRST_PASS_TOKENS", "256")))
 TASK_LEASE_SECONDS = OLLAMA_QUEUE_TIMEOUT_SECONDS + OLLAMA_INFERENCE_TIMEOUT_SECONDS + 120
 PROMPT_OVERHEAD_BYTES = 256
+OUTREACH_COMPACT_CONTEXT = 2048
 MAX_FACTS_PER_WRITE = 24
 ALLOWED_SERVICES = {"el_grande", "outlead"}
 _PROCESS_INSTANCE_ID = uuid.uuid4().hex
@@ -550,7 +551,7 @@ def _infer_text(system: str, user: str, max_tokens: int) -> str:
     needed_context = prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens
     # This call writes a single paragraph. Reserve space for the full
     # output and use the smallest supported context that fits the packet.
-    context = next(size for size in sorted({min(NUM_CTX, 2048), min(NUM_CTX, 4096), NUM_CTX})
+    context = next(size for size in sorted({min(NUM_CTX, OUTREACH_COMPACT_CONTEXT), min(NUM_CTX, 4096), NUM_CTX})
                    if size >= needed_context)
     payload = {
         "model": MODEL,
@@ -1106,7 +1107,12 @@ class QwenController:
                             "required":["value","evidence"],"additionalProperties":False}
                         prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8"))
                                         + len(json.dumps(_ollama_schema(wrapper_schema), ensure_ascii=False).encode("utf-8")))
-                    if prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens <= NUM_CTX:
+                    required_context = prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens
+                    if (plain_benefit_paragraph and len(selected_facts) > 1
+                            and required_context > min(NUM_CTX, OUTREACH_COMPACT_CONTEXT)):
+                        selected_facts.pop()
+                        continue
+                    if required_context <= NUM_CTX:
                         break
                     if not selected_facts:
                         con.rollback()

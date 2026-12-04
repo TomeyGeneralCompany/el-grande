@@ -125,6 +125,31 @@ class ControllerTests(unittest.TestCase):
                 (request.task_id,)).fetchone()[0])
         self.assertEqual(evidence, [{"unit_index": 0, "evidence": ["c1f1"]}])
 
+    def test_outreach_retains_ranked_evidence_in_compact_context(self):
+        quotes = [f"Source line {i} " + chr(97 + i) * 220 for i in range(5)]
+        request = controller.TaskRequest(
+            task_id="test:compact-evidence", service="outlead",
+            operation="write_outreach_tailored_benefit",
+            system_prompt="Write a benefit paragraph. " + "style " * 75,
+            source_text=json.dumps({"notes": quotes}),
+            output_schema={"type": "object", "properties": {"text": {"type": "string"}},
+                           "required": ["text"], "additionalProperties": False},
+            max_output_tokens=256, paragraph_plan={"/text": {"count": 1}},
+            prefilled_facts=[{"quote": quote, "fact": "Verified website detail."}
+                             for quote in quotes])
+        with patch.object(controller, "_infer_text", return_value="A benefit.") as infer:
+            state = controller.QwenController().advance(request)
+
+        system, user, output_tokens = infer.call_args.args
+        used_quotes = [quote for quote in quotes if quote in user]
+        self.assertEqual(state["stage"], "REVIEW")
+        self.assertGreater(len(used_quotes), 0)
+        self.assertLess(len(used_quotes), len(quotes))
+        self.assertLessEqual(
+            len((system + user + "/no_think\n\n/no_think").encode()) +
+            output_tokens + controller.PROMPT_OVERHEAD_BYTES,
+            controller.OUTREACH_COMPACT_CONTEXT)
+
     def test_plain_text_inference_omits_format_and_json_recovery(self):
         chunks = [
             {"message": {"thinking": "hidden"}, "done": False},
