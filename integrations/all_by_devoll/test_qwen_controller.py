@@ -145,6 +145,7 @@ class ControllerTests(unittest.TestCase):
         sent = json.loads(urlopen.call_args.args[0].data)
         self.assertNotIn("format", sent)
         self.assertTrue(sent["stream"])
+        self.assertEqual(sent["options"]["num_ctx"], min(2048, controller.NUM_CTX))
         self.assertEqual(sent["options"]["num_predict"], 256)
 
     def test_plain_text_rejects_partial_stream_without_completion(self):

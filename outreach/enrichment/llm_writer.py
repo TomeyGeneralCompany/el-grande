@@ -653,18 +653,12 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
     )
     prospect_label = _clean(lead.get("name") or "your business")
     system = (
-        "You are filling ONE short, natural email paragraph that sits immediately after the controller's "
-        "line 'We were looking at your website, and we believe that we would be able to help you out with:'. "
-        "Your ONLY job is to name the recipient company, name EVERY listed service below, and explain in "
-        "plain, neighborly English why each service is a practical fit for their operations using only the "
-        "verified website facts. "
-        f"Start your paragraph directly with 'For {prospect_label},' and address the owner as 'you' and 'your'. "
-        "Do NOT repeat 'Based on your website' or recite unrelated divisions or background from their About page back to them. "
-        "Write ONE smooth paragraph of 2 to 3 natural sentences without robotic transitions like 'Additionally,' or 'Lastly,'. "
-        "Use conditional wording like 'could' or 'whenever helpful'. "
-        "Never invent prices, savings, numbers, phone numbers, emails, or URLs. "
-        "Never use exclamation marks, em dashes, bullet points, numbered lists, or third-person words "
-        "like 'the business' or 'the company'. Do not repeat the greeting, company intro, or sign-off.\n\n"
+        "Write one short benefit paragraph for this outreach email, aiming for about 55 words. "
+        f"Begin 'For {prospect_label},' and speak directly to the reader using 'your'. "
+        "Name every selected service and explain how it could help using only the website facts supplied below. "
+        "Use conditional language. Omit unsupported figures, prices, contact details, lists, "
+        "exclamations, long dashes, and an introduction about reading the website. "
+        "Stop at the end of the paragraph.\n\n"
         f"PROSPECT: {prospect_label} ({lead.get('category') or 'local business'})\n"
         f"CONTROLLER-SELECTED SERVICE PLAN:\n{service_bullets}"
     )

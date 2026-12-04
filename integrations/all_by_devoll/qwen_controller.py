@@ -358,6 +358,7 @@ def _post_ollama_json(endpoint: str, payload: dict, *, label: str, deadline: flo
             "Local Qwen inference budget expired; controller checkpoint retained")
     print(
         f"Qwen request started: task={label} budget_s={remaining:.2f} "
+        f"context={payload.get('options', {}).get('num_ctx', '?')} "
         f"output_limit={payload.get('options', {}).get('num_predict', '?')}",
         flush=True,
     )
@@ -530,17 +531,15 @@ def _infer(system: str, user: str, schema: dict, max_tokens: int) -> Any:
         return parsed
 
 
-def _infer_text(system: str, user: str, max_tokens: int,
-                examples: list[tuple[str, str]] | None = None) -> str:
+def _infer_text(system: str, user: str, max_tokens: int) -> str:
     """Generate one paragraph, retrying a preview cap only if it cut off output."""
     endpoint = _ollama_endpoint()
     controlled_system = "/no_think\n" + system
     controlled_user = user + "\n/no_think"
-    messages = [{"role": "system", "content": controlled_system}]
-    for ex_user, ex_assistant in (examples or ()):
-        messages.append({"role": "user", "content": ex_user})
-        messages.append({"role": "assistant", "content": ex_assistant})
-    messages.append({"role": "user", "content": controlled_user})
+    messages = [
+        {"role": "system", "content": controlled_system},
+        {"role": "user", "content": controlled_user},
+    ]
     prompt_bytes = sum(len(m["content"].encode("utf-8")) for m in messages)
     available_output = NUM_CTX - prompt_bytes - PROMPT_OVERHEAD_BYTES
     if available_output < 32:
@@ -548,12 +547,17 @@ def _infer_text(system: str, user: str, max_tokens: int,
             f"Controller request exceeds the configured Qwen context budget "
             f"(input={prompt_bytes}, context={NUM_CTX}, reserve={PROMPT_OVERHEAD_BYTES})")
     output_tokens = min(max_tokens, MAX_OUTPUT_TOKENS, available_output)
+    needed_context = prompt_bytes + PROMPT_OVERHEAD_BYTES + output_tokens
+    # This call writes a single paragraph. Reserve space for the full
+    # output and use the smallest supported context that fits the packet.
+    context = next(size for size in sorted({min(NUM_CTX, 2048), min(NUM_CTX, 4096), NUM_CTX})
+                   if size >= needed_context)
     payload = {
         "model": MODEL,
         "messages": messages,
         "stream": True,
         "think": False,
-        "options": {"num_ctx": NUM_CTX, "num_predict": output_tokens,
+        "options": {"num_ctx": context, "num_predict": output_tokens,
                     "num_thread": NUM_THREADS, "temperature": 0.3},
     }
     first_pass_tokens = min(output_tokens, OUTREACH_FIRST_PASS_TOKENS)
@@ -1089,35 +1093,11 @@ class QwenController:
                     fact_ids = [fact["id"] for fact in selected_facts]
                     if plain_benefit_paragraph:
                         quotes_text = "\n".join(f"- {fact['quote']}" for fact in selected_facts)
-                        required_services = []
-                        prospect_name = "your business"
-                        try:
-                            pkt = json.loads(row["source_text"] or "{}")
-                            if pkt.get("business_name"):
-                                prospect_name = str(pkt["business_name"]).strip()
-                            for item in pkt.get("controller_selected_service_recommendations") or []:
-                                if isinstance(item, dict) and item.get("description"):
-                                    required_services.append(str(item["description"]))
-                        except Exception:
-                            required_services = []
-                        services_block = ""
-                        if required_services:
-                            services_block = (
-                                "\n\nServices you MUST name and explain in this single paragraph (include ALL of them):\n"
-                                + "\n".join(f"- {desc}" for desc in required_services)
-                            )
-                        user = (
-                            f"{base_user}\n{quotes_text}{services_block}\n\n"
-                            "Write ONE smooth, natural paragraph (2 to 3 sentences) directly to the owner (using 'you'/'your') "
-                            f"starting directly with 'For {prospect_name},' that clearly names EVERY service listed above "
-                            "and explains why it fits their operations based on the facts above. "
-                            "Do NOT repeat 'Based on your website', do NOT summarize unrelated parts of their website back to them, "
-                            "and avoid robotic words like 'Additionally' or 'Lastly':"
-                        )
+                        user = f"{base_user}\n{quotes_text}\n\nReturn only the finished benefit paragraph."
                     else:
                         user = base_user + "\n" + json.dumps(selected_facts, ensure_ascii=False)
                     if plain_benefit_paragraph:
-                        prompt_bytes = (len(system.encode("utf-8")) + len(user.encode("utf-8")) + 950)
+                        prompt_bytes = sum(len(part.encode("utf-8")) for part in (system, user, "/no_think\n\n/no_think"))
                     else:
                         wrapper_schema = {"type":"object","properties":{
                             "value":value_schema,
@@ -1138,17 +1118,8 @@ class QwenController:
                 if row["source_text"] and not selected_facts:
                     con.rollback(); raise ControllerError("WRITE blocked: no source evidence fits the configured Qwen context")
                 if plain_benefit_paragraph:
-                    benefit_examples = [(
-                        "Website facts about this business:\n"
-                        "- Oak Street Bakery runs a busy neighborhood storefront and catering kitchen.\n\n"
-                        "Services you MUST name and explain in this single paragraph (include ALL of them):\n"
-                        "- scheduled business trash pickup\n"
-                        "- low-cost cleanouts and removal of old stock and fixtures\n\n"
-                        "Write ONE smooth, natural paragraph (2 to 3 sentences) starting directly with 'For Oak Street Bakery,':\n/no_think",
-                        "For Oak Street Bakery, scheduled business trash pickup could take daily kitchen and storefront waste off your plate, while low-cost cleanouts and removal of old stock and fixtures could help keep your back room clear whenever you reorganize displays.",
-                    )]
                     with self._without_write_transaction(con, row):
-                        draft = _infer_text(system, user, output_tokens, examples=benefit_examples)
+                        draft = _infer_text(system, user, output_tokens)
                     value = re.sub(r"\s+", " ", draft).strip()
                     used_evidence = fact_ids
                 else:
