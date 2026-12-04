@@ -164,6 +164,40 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(body["eval_count"], 7)
         self.assertEqual(urlopen.call_args.kwargs["timeout"], 600)
 
+    def test_plain_text_timeout_keeps_the_current_write_checkpoint_for_retry(self):
+        quote = "Our business serves local customers."
+        request = controller.TaskRequest(
+            task_id="test:plain-timeout-resume", service="outlead",
+            operation="write_outreach_tailored_benefit",
+            system_prompt="Write one short benefit paragraph.",
+            source_text=json.dumps({"quote": quote}),
+            output_schema={"type": "object", "properties": {
+                "body": {"type": "string", "minLength": 1}},
+                "required": ["body"], "additionalProperties": False},
+            max_output_tokens=256, paragraph_plan={"/body": {"count": 1}},
+            prefilled_facts=[{"quote": quote, "fact": "The business serves local customers."}])
+
+        with patch.object(controller, "_infer_text",
+                          side_effect=controller.TransientControllerError("request timed out")):
+            with self.assertRaisesRegex(controller.TransientControllerError, "timed out"):
+                controller.QwenController().advance(request)
+
+        checkpoint = controller.QwenController().status(request.task_id)
+        self.assertEqual(checkpoint["stage"], "WRITE")
+        self.assertEqual(checkpoint["unit_cursor"], 0)
+        with controller._connect() as con:
+            row = con.execute(
+                "SELECT read_cursor,pending_json FROM qwen_controller_tasks WHERE task_id=?",
+                (request.task_id,)).fetchone()
+        self.assertEqual(row["read_cursor"], checkpoint["read_total"])
+        self.assertEqual(json.loads(row["pending_json"]), {})
+
+        with patch.object(controller, "_infer_text", return_value="For your business, scheduled pickup could simplify routine waste removal.") as retry:
+            result = controller.QwenController().run(request)
+        self.assertEqual(result["stage"], "COMPLETE")
+        self.assertIn("scheduled pickup", result["result"]["body"])
+        retry.assert_called_once()
+
     def test_reclaims_orphaned_lease_from_a_previous_controller_instance(self):
         schema = {"type": "object", "properties": {"answer": {"type": "string"}},
                   "required": ["answer"], "additionalProperties": False}
