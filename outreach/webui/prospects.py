@@ -21,32 +21,7 @@ from storage import store
 
 bp = Blueprint("prospects", __name__)
 
-_NAV_CSS = (
-    ".eg-nav{background:#0f1917;border-bottom:2px solid #e09915;padding:10px 20px;"
-    "display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:14px}"
-    ".eg-nav strong{color:#f5c25b;letter-spacing:.04em;margin-right:8px}"
-    ".eg-nav a{color:#d8ece6;text-decoration:none;padding:5px 10px;border-radius:6px}"
-    ".eg-nav a:hover,.eg-nav a.active{background:#1c322e;color:#ffffff}"
-)
-
-
-def _nav_bar(active: str) -> str:
-    links = [
-        ("dashboard", "http://127.0.0.1:8765/", "← Dashboard"),
-        ("prospects", "/prospects", "Prospects"),
-        ("dialer", "/dialer", "Power Dialer"),
-        ("drafts", "/email-drafts", "Email Drafts"),
-        ("outreach", "/outreach", "Campaigns"),
-        ("terminal", "/terminal", "Run Log"),
-        ("setup", "http://127.0.0.1:8765/setup", "Setup Wizard"),
-        ("templates", "http://127.0.0.1:8765/settings/templates", "Email Templates"),
-        ("settings", "http://127.0.0.1:8765/settings", "Settings"),
-    ]
-    items = "".join(
-        f'<a href="{href}"' + (' class="active"' if key == active else "") + f">{label}</a>"
-        for key, href, label in links
-    )
-    return f'<nav class="eg-nav" aria-label="El Grande navigation"><strong>EL GRANDE</strong>{items}</nav>'
+from webui.theme import EL_GRANDE_CSS as _NAV_CSS, nav_bar as _nav_bar
 
 
 def _business_label() -> str:
@@ -75,16 +50,9 @@ def email_drafts_page():
     biz = html.escape(_business_label())
     return Response("""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#e09915">
 <title>Qwen controller gates | El Grande</title><style>
-body{margin:0;background:#101512;color:#edf5f0;font:15px/1.55 system-ui,sans-serif}
 """ + _NAV_CSS + """
-header,main{max-width:1100px;margin:auto;padding:22px}header{background:#164c48}
-a{color:#71ddd0}section,.draft{background:#1a2521;border:1px solid #33463f;
-border-radius:12px;padding:18px;margin:16px 0}h1,h2,h3{line-height:1.2}
-.muted{color:#bed0c7;font-size:13px}.email{background:#fff;color:#111;
-border-radius:8px;padding:18px;margin:12px 0;max-width:650px}
-.email p{white-space:pre-wrap;margin:0 0 14px}.pass{color:#78e0a7}
-.status{font-weight:700}
 </style>""" + _nav_bar("drafts") + """<header><h1>Qwen controller gates</h1>
 <p>The controller assesses source facts and service fit, then fills your configured template with the
 greeting, sender introduction, """ + biz + """ service summary, research transition, contact invitation,
@@ -634,7 +602,7 @@ def _discovery_log_html(summary, recent_runs):
         '(or whenever the waiting list runs out), logs company websites, deduplicates against '
         'already-logged businesses, and then scans each website for public emails in small batches. '
         'Last discovery scan: <strong>' + esc(last_at) + '</strong> (' + esc(last_src) + ').</p>'
-        '<details><summary style="cursor:pointer;color:#b9eee5">Recent discovery log ('
+        '<details><summary>Recent discovery log ('
         + str(len(recent_runs)) + ' runs)</summary>' + table + '</details></section>'
     )
 
@@ -643,27 +611,10 @@ def _page(rows, total, emails, phones, summary=None, recent_runs=None):
     default_test_to = html.escape(_default_test_recipient(), quote=True)
     return """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#e09915">
 <title>Prospects | El Grande</title><style>
-body{margin:0;background:#101512;color:#edf5f0;font:15px/1.5 system-ui,sans-serif}
-header,main{max-width:1500px;margin:auto;padding:20px}
-header{background:#164c48}h1{margin:0 0 5px}a{color:#71ddd0}
-.cards{display:flex;gap:12px;margin:18px 0}.card,section{background:#1a2521;
-border:1px solid #33463f;border-radius:12px;padding:16px}.card{min-width:130px}
-.card strong{display:block;font-size:24px}.actions{display:flex;gap:12px;margin:16px 0}
-button{background:#0c9d91;color:white;border:0;border-radius:8px;padding:12px 16px;
-font-weight:700;cursor:pointer}button:disabled{opacity:.6}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:11px;
-border-bottom:1px solid #34453e;vertical-align:top}th{position:sticky;top:0;background:#23322c}
-.table{overflow:auto;max-height:68vh}.hint{color:#bed0c7;font-size:13px}
-.preview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
-.preview-grid label{display:grid;gap:5px;font-size:13px}.preview-grid input{box-sizing:border-box;
-width:100%;padding:10px;border:1px solid #53665d;border-radius:7px;background:#111a16;color:#fff}
-.preview-email{background:#111a16;border:1px solid #33463f;border-radius:10px;padding:16px;margin:14px 0}
-.preview-email pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111;padding:16px;border-radius:8px}
-.preview-email iframe{width:100%;height:600px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
-.preview-services{color:#b9eee5}.preview-result{margin-top:18px}
-textarea.csv-box{box-sizing:border-box;width:100%;min-height:90px;padding:10px;border:1px solid #53665d;border-radius:7px;background:#111a16;color:#fff;font:13px/1.4 monospace}
 """ + _NAV_CSS + """
+header, main { max-width: 1460px; }
 </style>""" + _nav_bar("prospects") + """<header><h1>""" + html.escape(_prospects_heading()) + """</h1>
 <div>Imported CSV lists, saved contacts, and local discoveries · stored in local SQLite</div></header>
 <main><div class="cards"><div class="card"><strong>"""+str(total)+"""</strong>prospects</div>
@@ -700,7 +651,7 @@ textarea.csv-box{box-sizing:border-box;width:100%;min-height:90px;padding:10px;b
 <div class="actions"><button id="import-csv-btn" onclick="importCsv()">Import CSV prospects</button>
 <button id="prepare" onclick="prepareContacts()">Check and draft saved emails</button></div>
 <p id="csv-status" class="hint" aria-live="polite"></p>
-<details style="margin-top:12px"><summary style="cursor:pointer;color:#b9eee5">Optional: Scan Manistee Area Chamber directory</summary>
+<details style="margin-top:12px"><summary>Optional: Scan Manistee Area Chamber directory</summary>
 <p class="hint">Scan the public Manistee Area Chamber member directory in resumable batches of 100 and look up published emails on member websites.</p>
 <div class="actions"><button id="discover" onclick="discoverBusinesses()">Scan next Chamber batch and find emails</button></div>
 </details>

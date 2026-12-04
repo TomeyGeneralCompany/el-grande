@@ -1,34 +1,9 @@
 <!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lead Discovery | El Grande</title>
-<style>body{margin:0;background:#101512;color:#edf5f0;font:15px/1.55 system-ui,sans-serif}
-.eg-nav{background:#0f1917;border-bottom:2px solid #e09915;padding:10px 20px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:14px}
-.eg-nav strong{color:#f5c25b;letter-spacing:.04em;margin-right:8px}
-.eg-nav a{color:#d8ece6;text-decoration:none;padding:5px 10px;border-radius:6px}
-.eg-nav a:hover,.eg-nav a.active{background:#1c322e;color:#ffffff}
-header,main{max-width:1140px;margin:auto;padding:22px}
-header{background:#164c48}
-a{color:#71ddd0}
-h1,h2,h3{margin:0 0 10px;line-height:1.2}
-.muted,.hint{color:#bed0c7;font-size:13px}
-.card{background:#1a2521;border:1px solid #33463f;border-radius:12px;padding:18px;margin:16px 0}
-.stats{display:flex;gap:14px;flex-wrap:wrap;margin:16px 0}
-.stat{background:#1a2521;border:1px solid #33463f;border-radius:10px;padding:12px 16px;min-width:140px}
-.stat strong{display:block;font-size:22px;color:#fff}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:12px 0}
-label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#d6e7e0}
-input[type=text],input[type=number],select{background:#101815;color:#edf5f0;border:1px solid #3a524a;border-radius:8px;padding:8px 10px;font:inherit}
-button,.btn{background:#21857d;color:#fff;border:0;border-radius:8px;padding:10px 15px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;font-size:14px}
-button:hover,.btn:hover{background:#299c92}
-button:disabled{opacity:.55;cursor:not-allowed}
-button.secondary,.btn.secondary{background:#293c36;border:1px solid #48645b}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:9px 10px;border-bottom:1px solid #293833;text-align:left;vertical-align:top}
-th{background:#162520;color:#c7ddd5}
-pre.log{background:#0b100e;border:1px solid #2b3d37;border-radius:10px;padding:14px;min-height:240px;max-height:520px;overflow:auto;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;color:#d8ece6}
-</style>
-<nav class="eg-nav" aria-label="El Grande navigation"><strong>EL GRANDE</strong><a href="http://127.0.0.1:8765/">← Dashboard</a><a href="/prospects" class="active">Prospects</a><a href="/dialer">Power Dialer</a><a href="/email-drafts">Email Drafts</a><a href="/outreach">Campaigns</a><a href="/terminal">Run Log</a><a href="http://127.0.0.1:8765/setup">Setup Wizard</a><a href="http://127.0.0.1:8765/settings">Settings</a></nav>
+<meta name="theme-color" content="#e09915">
+<link rel="stylesheet" href="/el-grande-theme.css">
+<nav class="eg-nav" aria-label="El Grande navigation"><a href="http://127.0.0.1:8765/" class="eg-brand" aria-label="El Grande Dashboard"><span class="eg-mark" aria-hidden="true">EG</span><strong>EL GRANDE</strong></a><a href="http://127.0.0.1:8765/">← Dashboard</a><a href="/prospects" class="active">Prospects</a><a href="/dialer">Power Dialer</a><a href="/email-drafts">Email Drafts</a><a href="/outreach">Campaigns</a><a href="/terminal">Run Log</a><a href="http://127.0.0.1:8765/setup">Setup Wizard</a><a href="http://127.0.0.1:8765/settings/templates">Email Templates</a><a href="http://127.0.0.1:8765/settings">Settings</a></nav>
 <header>
   <h1>Lead discovery &amp; search</h1>
   <p>Compile local businesses and company websites from the Chamber of Commerce or Google Maps, then scan websites for public emails and draft Qwen sequences automatically.</p>
