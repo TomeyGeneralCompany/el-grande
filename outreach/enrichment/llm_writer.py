@@ -728,6 +728,10 @@ def _write_section(section: str, step_name: str, index: int, lead: dict,
         raw_text = re.sub(r"\bc\d+f\d+\b", "", raw_text, flags=re.IGNORECASE)
         # Strip numbered-list markers like "1. " or "2) " that small models sometimes emit between sentences
         raw_text = re.sub(r"(?:^|(?<=[.!?]\s)|(?<=\n))\s*\d+[\.)]\s+", "", raw_text)
+        # Normalize typographic dashes and exclamation marks into plain commas/periods
+        raw_text = re.sub(r"\s*[—–]\s*", ", ", raw_text)
+        raw_text = re.sub(r"!+", ".", raw_text)
+        raw_text = re.sub(r",\s*([,.;:])", r"\1", raw_text)
         text = _clean(raw_text)
         last_errors = _section_gate_errors(
             section, text, lead=lead, research=research, service=service)
