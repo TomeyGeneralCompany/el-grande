@@ -11,7 +11,12 @@ import http.client
 import json
 import os
 import re
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Windows fallback uses an in-process lock
+import threading
+_WIN_OLLAMA_LOCK = threading.Lock()
 import sqlite3
 import threading
 import time
@@ -327,9 +332,15 @@ def _ollama_slot(label: str):
     queue_deadline = queued_at + OLLAMA_QUEUE_TIMEOUT_SECONDS
     log_every = queued_at + 15
     with lock_path.open("a+") as lock_file:
+        win_locked = False
         while True:
             try:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    if not _WIN_OLLAMA_LOCK.acquire(blocking=False):
+                        raise BlockingIOError("Windows Qwen slot busy")
+                    win_locked = True
                 break
             except BlockingIOError:
                 now = time.monotonic()
@@ -349,7 +360,11 @@ def _ollama_slot(label: str):
             flush=True,
         )
         # Closing the descriptor releases the lock, including on exceptions.
-        yield started + OLLAMA_INFERENCE_TIMEOUT_SECONDS
+        try:
+            yield started + OLLAMA_INFERENCE_TIMEOUT_SECONDS
+        finally:
+            if win_locked:
+                _WIN_OLLAMA_LOCK.release()
 
 
 _META_PREAMBLE_STARTS = (

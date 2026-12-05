@@ -331,6 +331,5 @@ def reload_runtime_settings() -> None:
     DISCOVERY["enabled"] = os.environ.get("OUTREACH_DISCOVERY_ENABLED", "1").strip() != "0"
     DISCOVERY["interval_hours"] = _env_int("OUTREACH_DISCOVERY_INTERVAL_HOURS", 24, minimum=1, maximum=168)
     DISCOVERY["custom_queries"] = [
-        part.strip() for part in re.split(r"[;
-]+", os.environ.get("OUTREACH_DISCOVERY_QUERIES", "")) if part.strip()
+        part.strip() for part in re.split(r"[;\n]+", os.environ.get("OUTREACH_DISCOVERY_QUERIES", "")) if part.strip()
     ]
