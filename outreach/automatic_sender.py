@@ -245,6 +245,10 @@ def prepare_pending_leads(conn, *, batch_limit: int | None = None,
 
 
 def main() -> int:
+    if os.environ.get("EL_GRANDE_EMBEDDED") == "1":
+        import config as _cfg
+        if hasattr(_cfg, "reload_runtime_settings"):
+            _cfg.reload_runtime_settings()
     if os.environ.get("OUTREACH_AUTOSEND_ENABLED", "0") != "1":
         log.info("Automatic email sending is paused in El Grande settings.")
         return 0
@@ -268,6 +272,9 @@ def main() -> int:
         finally:
             conn.close()
 
+        if os.environ.get("EL_GRANDE_EMBEDDED") == "1":
+            import outreach as _outreach_mod
+            return int(_outreach_mod.main(["--live"]) or 0)
         root = Path(__file__).resolve().parent
         result = subprocess.run([sys.executable, "-u", "outreach.py", "--live"],
                                 cwd=root, check=False)

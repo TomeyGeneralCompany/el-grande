@@ -280,3 +280,57 @@ DIALER = {
     "call_window_end_hour": _env_int("OUTREACH_DIALER_END_HOUR", 20, minimum=1, maximum=24),
     "dial_timeout_s": _env_int("OUTREACH_DIALER_TIMEOUT_S", 25, minimum=10, maximum=60),
 }
+
+
+def reload_runtime_settings() -> None:
+    """Reload desk.env into live config dicts for shared-process Windows/macOS/ChromeOS builds."""
+    env_file = Path(os.environ.get("OUTLEAD_ENV_FILE") or (Path.home() / ".config" / "el-grande" / "desk.env"))
+    if env_file.exists():
+        load_dotenv(env_file, override=True)
+    SMTP["host"] = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+    SMTP["port"] = _env_int("SMTP_PORT", 587, minimum=1, maximum=65535)
+    SMTP["imap_host"] = os.environ.get("IMAP_HOST", "imap.gmail.com")
+    SMTP["imap_port"] = _env_int("IMAP_PORT", 993, minimum=1, maximum=65535)
+    SMTP["email"] = os.environ.get("SMTP_EMAIL", "")
+    SMTP["password"] = os.environ.get("SMTP_APP_PASSWORD", "")
+    IMAP["host"] = SMTP["imap_host"]
+    IMAP["port"] = SMTP["imap_port"]
+    OUTREACH_IDENTITY["from_name"] = os.environ.get("OUTREACH_FROM_NAME", "Matthew DeVall")
+    OUTREACH_IDENTITY["title"] = os.environ.get("OUTREACH_TITLE", "Operator")
+    OUTREACH_IDENTITY["business_name"] = os.environ.get("OUTREACH_BUSINESS_NAME", "All By DeVoll")
+    OUTREACH_IDENTITY["tagline"] = os.environ.get("OUTREACH_TAGLINE", "").strip()
+    OUTREACH_IDENTITY["location"] = os.environ.get("OUTREACH_LOCATION", "").strip()
+    OUTREACH_IDENTITY["phone"] = os.environ.get("OUTREACH_PHONE", "")
+    OUTREACH_IDENTITY["email"] = os.environ.get("OUTREACH_CONTACT_EMAIL") or os.environ.get("SMTP_EMAIL", "")
+    OUTREACH_IDENTITY["website"] = (
+        os.environ.get("OUTREACH_WEBSITE", "example.com")
+        .strip().removeprefix("https://").removeprefix("http://").strip("/")
+    )
+    OUTREACH_IDENTITY["calendly_url"] = os.environ.get("OUTREACH_BOOKING_URL", "")
+    OUTREACH_IDENTITY["reply_note"] = os.environ.get(
+        "OUTREACH_REPLY_NOTE",
+        "Not a fit? Just reply UNSUBSCRIBE and we will remove your address permanently.",
+    )
+    custom_services, custom_keywords = parse_outreach_services(os.environ.get("OUTREACH_SERVICES", ""))
+    OUTREACH_OFFER["what_you_sell"] = os.environ.get("OUTREACH_WHAT_YOU_SELL", "").strip() or OUTREACH_OFFER["what_you_sell"]
+    OUTREACH_OFFER["services"] = custom_services or _DEFAULT_OUTREACH_SERVICES
+    OUTREACH_OFFER["service_keywords"] = custom_keywords or _DEFAULT_SERVICE_KEYWORDS
+    OUTREACH_OFFER["angle"] = os.environ.get("OUTREACH_ANGLE", "").strip() or OUTREACH_OFFER["angle"]
+    OUTREACH_TEMPLATE["greeting"] = os.environ.get("OUTREACH_TEMPLATE_GREETING", "").strip()
+    OUTREACH_TEMPLATE["business_intro"] = os.environ.get("OUTREACH_TEMPLATE_INTRO", "").strip()
+    OUTREACH_TEMPLATE["research_intro"] = os.environ.get("OUTREACH_TEMPLATE_RESEARCH_INTRO", "").strip()
+    OUTREACH_TEMPLATE["invitation"] = os.environ.get("OUTREACH_TEMPLATE_INVITATION", "").strip()
+    OUTREACH_TEMPLATE["closing"] = os.environ.get("OUTREACH_TEMPLATE_CLOSING", "").strip()
+    OUTREACH_TEMPLATE["qwen_prefix"] = os.environ.get("OUTREACH_TEMPLATE_QWEN_PREFIX", "").strip()
+    OUTREACH_TEMPLATE["subjects"] = [
+        part.strip() for part in os.environ.get("OUTREACH_TEMPLATE_SUBJECTS", "").split("|") if part.strip()
+    ]
+    OUTREACH_TEMPLATE["model_instructions"] = os.environ.get("OUTREACH_MODEL_INSTRUCTIONS", "").strip()
+    SEQUENCE["daily_send_cap"] = _env_int("OUTREACH_DAILY_SEND_CAP", 20, minimum=1, maximum=500)
+    SEQUENCE["autodraft_batch"] = _env_int("OUTREACH_AUTODRAFT_BATCH", 3, minimum=1, maximum=50)
+    DISCOVERY["enabled"] = os.environ.get("OUTREACH_DISCOVERY_ENABLED", "1").strip() != "0"
+    DISCOVERY["interval_hours"] = _env_int("OUTREACH_DISCOVERY_INTERVAL_HOURS", 24, minimum=1, maximum=168)
+    DISCOVERY["custom_queries"] = [
+        part.strip() for part in re.split(r"[;
+]+", os.environ.get("OUTREACH_DISCOVERY_QUERIES", "")) if part.strip()
+    ]

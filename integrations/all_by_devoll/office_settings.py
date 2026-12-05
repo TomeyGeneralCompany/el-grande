@@ -87,6 +87,13 @@ def _atomic_write_env(values):
                 out.write(k+"="+v+"\n")
         os.chmod(tmp,0o600)
         os.replace(tmp,HOME_CONFIG)
+        if os.environ.get("EL_GRANDE_EMBEDDED") == "1":
+            try:
+                import config as _outreach_cfg
+                if hasattr(_outreach_cfg, "reload_runtime_settings"):
+                    _outreach_cfg.reload_runtime_settings()
+            except Exception:
+                pass
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 

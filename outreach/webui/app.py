@@ -68,14 +68,68 @@ def _pump_stdout(proc):
         _run["events"].append(("done", ""))
 
 
+def _run_embedded_job_in_thread(cmd: list[str], label: str):
+    """Run outreach CLI scripts in-process inside bundled Windows/macOS/ChromeOS apps."""
+    import importlib
+    import logging
+    from core import events as _core_events
+
+    class _StreamHandler(logging.Handler):
+        def emit(self, record):
+            try:
+                msg = self.format(record)
+            except Exception:
+                msg = str(record.getMessage())
+            with _run["lock"]:
+                _run["events"].append(("log", msg))
+
+    handler = _StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    root_log = logging.getLogger()
+    root_log.addHandler(handler)
+    _core_events.set_sink(lambda etype, payload_json: _run["events"].append((etype, payload_json)))
+    try:
+        with _run["lock"]:
+            _run["events"].append(("log", f"Starting {label}..."))
+        script_idx = next((i for i, a in enumerate(cmd) if str(a).endswith(".py")), -1)
+        if script_idx < 0:
+            raise RuntimeError(f"Unsupported command: {cmd}")
+        script_name = Path(cmd[script_idx]).stem
+        script_args = list(cmd[script_idx + 1:])
+        mod = importlib.import_module(script_name)
+        if hasattr(mod, "main"):
+            try:
+                mod.main(script_args)
+            except TypeError:
+                mod.main()
+    except Exception as exc:
+        with _run["lock"]:
+            _run["events"].append(("log", f"Error in {label}: {exc}"))
+    finally:
+        _core_events.set_sink(None)
+        root_log.removeHandler(handler)
+        with _run["lock"]:
+            _run["done"] = True
+            _run["proc"] = None
+            _run["events"].append(("done", ""))
+
+
 def _launch(cmd: list[str], label: str, kind: str = "job"):
     with _run["lock"]:
-        if _run["proc"] and _run["proc"].poll() is None:
+        active_proc = _run["proc"]
+        busy = (
+            (active_proc is not None and hasattr(active_proc, "poll") and active_proc.poll() is None)
+            or (active_proc is None and not _run["done"])
+        )
+        if busy:
             return jsonify({"error": "A background job is already running."}), 409
         _run["events"] = []
         _run["done"] = False
         _run["kind"] = kind
         _run["label"] = label
+    if os.environ.get("EL_GRANDE_EMBEDDED") == "1":
+        threading.Thread(target=_run_embedded_job_in_thread, args=(cmd, label), daemon=True).start()
+        return jsonify({"ok": True, "command": label})
     env = {
         **os.environ,
         "PYTHONUNBUFFERED": "1",
@@ -105,10 +159,14 @@ def brand_logo():
             return send_file(custom)
     except Exception:
         pass
-    for candidate in (
+    bundle_root = Path(os.environ.get("EL_GRANDE_BUNDLE_ROOT", "")) if os.environ.get("EL_GRANDE_BUNDLE_ROOT") else None
+    candidates = [
         BASE.parent / "integrations" / "all_by_devoll" / "brand" / "tomey.png",
         Path("/opt/el-grande/integrations/all_by_devoll/brand/tomey.png"),
-    ):
+    ]
+    if bundle_root is not None:
+        candidates.insert(0, bundle_root / "integrations" / "all_by_devoll" / "brand" / "tomey.png")
+    for candidate in candidates:
         if candidate.is_file():
             return send_file(candidate, mimetype="image/png")
     return Response(status=404)
