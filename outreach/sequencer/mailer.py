@@ -52,14 +52,21 @@ def _bundled_devoll_logo() -> Path | None:
 
 
 def _resolve_logo() -> Path | None:
-    custom = str(os.environ.get("OUTREACH_LOGO_PATH") or "").strip()
-    if custom:
-        path = Path(custom).expanduser()
-        return path if path.is_file() else None
-    biz = str(os.environ.get("OUTREACH_BUSINESS_NAME") or OUTREACH_IDENTITY.get("business_name") or "").strip().lower()
-    if "devoll" in biz:
-        return _bundled_devoll_logo()
-    return None
+    """Return only a user-supplied business logo; never attach a hardcoded default."""
+    if "OUTREACH_LOGO_PATH" in os.environ:
+        custom = str(os.environ.get("OUTREACH_LOGO_PATH") or "").strip()
+    else:
+        custom = ""
+        try:
+            import office_settings
+            saved = office_settings.existing()
+            custom = str(saved.get("OUTREACH_LOGO_PATH") or "").strip()
+        except Exception:
+            custom = ""
+    if not custom:
+        return None
+    path = Path(custom).expanduser()
+    return path if path.is_file() else None
 
 
 def _all_by_devoll_logo() -> Path | None:
@@ -85,7 +92,10 @@ def _build_message(from_email: str, to_email: str, subject: str,
     if html_body and "cid:all-by-devoll-logo" in html_body:
         logo_path = _all_by_devoll_logo()
         if logo_path is not None:
-            img = MIMEImage(logo_path.read_bytes(), _subtype="png")
+            raw_logo = logo_path.read_bytes()
+            ext = logo_path.suffix.lower()
+            subtype = "jpeg" if ext in (".jpg", ".jpeg") else ("webp" if ext == ".webp" else "png")
+            img = MIMEImage(raw_logo, _subtype=subtype)
             img.add_header("Content-ID", "<all-by-devoll-logo>")
             img.add_header("Content-Disposition", "inline", filename=logo_path.name)
             outer.attach(img)

@@ -50,7 +50,7 @@ def email_drafts_page():
     biz = html.escape(_business_label())
     return Response("""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#e09915">
+<meta name="theme-color" content="#000000">
 <title>Qwen controller gates | El Grande</title><style>
 """ + _NAV_CSS + """
 </style><body>""" + shell_open(
@@ -677,7 +677,7 @@ def _page(rows, total, emails, phones, summary=None, recent_runs=None):
     )
     return """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#e09915">
+<meta name="theme-color" content="#000000">
 <title>Prospects | El Grande</title><style>
 """ + _NAV_CSS + """
 </style><body>""" + shell_open(
@@ -775,7 +775,7 @@ card.append(node('h2','Email '+email.number));card.append(node('p','Subject: '+e
 if(data.recipient)card.append(node('p','To: '+data.recipient));
 card.append(node('p','Controller-selected services: '+(email.services||[]).join(', '),'preview-services'));
 card.append(node('h3','Plain-text email as sent'));card.append(node('pre',email.body));
-card.append(node('h3','HTML email preview, including logo'));
+card.append(node('h3','HTML email preview'));
 const frame=node('iframe');frame.setAttribute('sandbox','');frame.title='Email '+email.number+' HTML preview';
 frame.srcdoc=email.html;card.append(frame);resultBox.append(card)}})
 .catch(error=>{status.textContent=error.message||'Could not reach the local outreach service.';})

@@ -10,7 +10,7 @@ LEGACY_DARK_COLORS = ("#101512", "#164c48", "#1a2521", "#0f1917", "#111a16", "#2
 
 class OutreachThemeTests(unittest.TestCase):
     def test_shared_theme_matches_el_grande_dashboard_shell(self):
-        for token in ("#e09915", "#00beb6", "#00a9a2", "#008f8b", "#c9031e", ".dashboard-layout", ".sidebar-brand"):
+        for token in ("#000000", "#00beb6", "#00a9a2", "#008f8b", "#c9031e", ".dashboard-layout", ".sidebar-brand"):
             self.assertIn(token, theme.EL_GRANDE_CSS)
         shell = theme.shell_open("prospects", "Business prospects")
         self.assertIn("dashboard-layout", shell)
@@ -25,7 +25,7 @@ class OutreachThemeTests(unittest.TestCase):
             self.assertIn("/el-grande-theme.css", content, name)
             self.assertIn("dashboard-layout", content, name)
             self.assertIn("/brand/logo.png", content, name)
-            self.assertIn("#e09915", content, name)
+            self.assertIn("#000000", content, name)
             self.assertIn("EL GRANDE", content, name)
             for legacy in LEGACY_DARK_COLORS:
                 self.assertNotIn(legacy, content, f"{name} still contains {legacy}")
@@ -35,7 +35,7 @@ class OutreachThemeTests(unittest.TestCase):
             content = (WEBUI_DIR / name).read_text(encoding="utf-8")
             self.assertIn("webui.theme", content, name)
             self.assertIn("shell_open", content, name)
-            self.assertIn("#e09915", content, name)
+            self.assertIn("#000000", content, name)
             for legacy in LEGACY_DARK_COLORS:
                 self.assertNotIn(legacy, content, f"{name} still contains {legacy}")
 

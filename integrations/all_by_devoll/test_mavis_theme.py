@@ -25,14 +25,14 @@ class MavisThemeTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_reference_palette_is_shared(self):
-        for name,color in (("--app-red","#e09915"),
+        for name,color in (("--app-red","#000000"),
                            ("--panel-teal","#00c4bf"),
                            ("--white","#ffffff")):
             self.assertIn(name,mavis_theme.CSS)
             self.assertIn(color,mavis_theme.CSS)
         self.assertIn("border-radius:50%",mavis_theme.CSS)
         self.assertIn("grid-template-columns",mavis_theme.CSS)
-        self.assertIn("background:#e09915",mavis_theme.CSS)
+        self.assertIn("background:#000000",mavis_theme.CSS)
         self.assertIn("color:#fff",mavis_theme.CSS)
 
     def test_job_desk_uses_same_mavis_style(self):
@@ -41,7 +41,7 @@ class MavisThemeTests(unittest.TestCase):
         self.assertIn("<strong>EL GRANDE</strong>",output)
         self.assertIn('href="/bank"',output)
         self.assertIn("--panel-teal: #00c4bf",output)
-        self.assertIn("background:#e09915",output)
+        self.assertIn("background:#000000",output)
         self.assertIn("Cash received today",output)
         self.assertIn("New service request",output)
 
@@ -51,7 +51,7 @@ class MavisThemeTests(unittest.TestCase):
         self.assertIn("Count cash in the safe",output)
         self.assertIn("Transfer / cash deposit",output)
         self.assertIn("--panel-teal: #00c4bf",output)
-        self.assertIn("background:#e09915",output)
+        self.assertIn("background:#000000",output)
         self.assertIn("Recorded register balance",output)
 
     def test_settings_uses_same_mavis_style_without_secret_reflection(self):
@@ -67,7 +67,7 @@ class MavisThemeTests(unittest.TestCase):
         self.assertIn("Plaid.create",output)
         self.assertIn("mock-link-token",output)
         self.assertIn("--panel-teal: #00c4bf",output)
-        self.assertIn("background:#e09915",output)
+        self.assertIn("background:#000000",output)
 
 if __name__=="__main__":
     unittest.main()

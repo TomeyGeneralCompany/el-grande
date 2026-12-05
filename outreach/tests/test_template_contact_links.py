@@ -11,19 +11,35 @@ from sequencer.mailer import _all_by_devoll_logo, _build_message
 
 
 class TemplateContactLinkTests(unittest.TestCase):
-    def test_signature_contains_bundled_inline_brand_image(self):
-        logo = _all_by_devoll_logo()
-        self.assertIsNotNone(logo)
-        self.assertTrue(logo.is_file())
-        html = templates._render_html("Hello Baker Roofing team,", "A fixed template body.", "")
-        self.assertIn('src="cid:all-by-devoll-logo"', html)
-        message = _build_message(
-            "sender@example.test", "lead@example.test", "hello", "plain text", html)
-        related_parts = [part for part in message.walk()
-                         if part.get_content_maintype() == "image"]
-        self.assertEqual(len(related_parts), 1)
-        self.assertEqual(related_parts[0].get("Content-ID"), "<all-by-devoll-logo>")
-        self.assertEqual(related_parts[0].get_content_disposition(), "inline")
+    def test_signature_omits_hardcoded_logo_unless_user_supplies_one(self):
+        import tempfile
+        from pathlib import Path
+
+        with patch.dict(os.environ, {"OUTREACH_LOGO_PATH": ""}, clear=False):
+            self.assertIsNone(_all_by_devoll_logo())
+            html = templates._render_html("Hello Baker Roofing team,", "A fixed template body.", "")
+            self.assertNotIn("cid:all-by-devoll-logo", html)
+            message = _build_message(
+                "sender@example.test", "lead@example.test", "hello", "plain text", html)
+            related_parts = [part for part in message.walk()
+                             if part.get_content_maintype() == "image"]
+            self.assertEqual(related_parts, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            user_logo = Path(tmp) / "company-logo.png"
+            user_logo.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            with patch.dict(os.environ, {"OUTREACH_LOGO_PATH": str(user_logo)}, clear=False):
+                logo = _all_by_devoll_logo()
+                self.assertEqual(logo, user_logo)
+                html = templates._render_html("Hello Baker Roofing team,", "A fixed template body.", "")
+                self.assertIn('src="cid:all-by-devoll-logo"', html)
+                message = _build_message(
+                    "sender@example.test", "lead@example.test", "hello", "plain text", html)
+                related_parts = [part for part in message.walk()
+                                 if part.get_content_maintype() == "image"]
+                self.assertEqual(len(related_parts), 1)
+                self.assertEqual(related_parts[0].get("Content-ID"), "<all-by-devoll-logo>")
+                self.assertEqual(related_parts[0].get_content_disposition(), "inline")
 
     def test_email_and_website_link_without_phone(self):
         with patch.dict(templates.OUTREACH_IDENTITY, {

@@ -7,34 +7,34 @@ reference across jobs, cashbook, settings, and the bank-link page.
 CSS = r"""
 :root {
   color-scheme: dark;
-  --app-red: #e09915;
-  --app-red-deep: #cf870e;
+  --app-red: #000000;
+  --app-red-deep: #141414;
   --panel-teal: #00c4bf;
   --panel-teal-deep: #009e9a;
   --white: #ffffff;
-  --gold-background: #e09915;
+  --gold-background: #000000;
   --logo-red: #c9031e;
   --white-line: rgba(255,255,255,.55);
   --white-muted: rgba(255,255,255,.9);
   --ink: #ffffff;
   --muted: #ffffff;
-  --bg: #e09915;
+  --bg: #000000;
   --surface: #00c4bf;
   --line: rgba(255,255,255,.48);
-  --forest: #e09915;
+  --forest: #000000;
   --teal: #ffffff;
   --pale: #00aaa6;
   --danger: #ffffff;
 }
 html {scroll-behavior:smooth}
 body {
-  background:#e09915!important;
+  background:#000000!important;
   color:#fff!important;
   font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
   font-size:16px;
   line-height:1.45;
 }
-header {background:#e09915!important;color:white!important;border-bottom:1px solid rgba(255,255,255,.85)!important}
+header {background:#000000!important;color:white!important;border-bottom:1px solid rgba(255,255,255,.85)!important}
 header .wrap {max-width:1112px;min-height:124px}
 header,header strong,header small,header a {color:white!important}
 .brand {gap:18px}
@@ -49,7 +49,7 @@ header,header strong,header small,header a {color:white!important}
 }
 .topmeta,.topmeta a {color:#fff!important}
 .topmeta a {border:1px solid #fff;background:transparent}
-nav {background:#e09915!important;border-bottom:1px solid rgba(255,255,255,.28)!important;position:relative}
+nav {background:#000000!important;border-bottom:1px solid rgba(255,255,255,.28)!important;position:relative}
 nav .wrap {max-width:1112px;gap:22px;min-height:49px;height:auto;flex-wrap:wrap;padding-top:9px;padding-bottom:9px}
 nav a {color:#fff!important;font-size:14px}
 nav a:hover,header a:hover {text-decoration:underline;color:#fff!important}
@@ -89,14 +89,14 @@ section:not(.worksection),.notice,.ai {
 .status-item {background:#00a9a5!important;border:1px solid rgba(255,255,255,.5)!important}
 .status-item .dot {border:1px solid white}
 .action,button,.button,button[type=submit],.details summary {
-  background:#e09915!important;color:#fff!important;
+  background:#000000!important;color:#fff!important;
   border:1px solid rgba(255,255,255,.85)!important;
   border-radius:7px!important;
   box-shadow:none!important;font-weight:700
 }
-.action.secondary,.action.danger {background:#cf870e!important;color:#fff!important}
+.action.secondary,.action.danger {background:#141414!important;color:#fff!important}
 .action:hover,button:hover,.button:hover,.details summary:hover {
-  background:#b77907!important;color:#fff!important
+  background:#1f1f1f!important;color:#fff!important
 }
 input,select,textarea {
   background:#008f8b!important;
@@ -134,8 +134,8 @@ footer {border-top:1px solid #fff;color:#fff}
 }
 
 /* El Grande gold-and-teal dashboard colors with a red parent-company mark. */
-header,nav {background:#e09915!important}
-body {background:#e09915!important}
+header,nav {background:#000000!important}
+body {background:#000000!important}
 .panel,.metric,section:not(.worksection) {background:#00beb6!important}
 button,.button,.action,.details summary,
 .action.secondary,.action.danger,button[type=submit] {background:#00a9a2!important}

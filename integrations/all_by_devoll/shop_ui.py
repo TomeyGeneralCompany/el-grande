@@ -378,7 +378,7 @@ def _has_custom_logo():
 def page_shell(content):
     html_top='''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#e09915"><title>El Grande</title>
+<meta name="theme-color" content="#000000"><title>El Grande</title>
 <style>'''+CSS+'''</style></head><body><div class="dashboard-layout">
 <aside class="sidebar">
 <a href="/#dashboard" class="sidebar-brand" aria-label="Tomey General Company LLC">

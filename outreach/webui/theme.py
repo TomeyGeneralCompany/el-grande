@@ -3,19 +3,19 @@
 Matches integrations/all_by_devoll/shop_ui.py + mavis_theme.py pixel-for-pixel:
 same two-column sidebar layout, red parent-company logo card (#c9031e with
 #00c4bf border), vertical teal sidebar links (#00beb6), gold page canvas
-(#e09915), giant EL GRANDE header with vertical white bar, and teal panels.
+(#000000), giant EL GRANDE header with vertical white bar, and teal panels.
 """
 from __future__ import annotations
 
 import html
 
-APP_VERSION = "0.18.26"
+APP_VERSION = "0.18.27"
 
 EL_GRANDE_CSS = r"""
 :root {
   color-scheme: dark;
-  --app-red: #e09915;
-  --app-red-deep: #cf870e;
+  --app-red: #000000;
+  --app-red-deep: #141414;
   --panel-teal: #00c4bf;
   --panel-teal-card: #00beb6;
   --panel-teal-deep: #009e9a;
@@ -31,7 +31,7 @@ EL_GRANDE_CSS = r"""
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
-  background: #e09915;
+  background: #000000;
   color: #fff;
   font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
   font-size: 16px;
@@ -452,7 +452,7 @@ details summary {
 }
 .disp-btn:hover { background: #008581; }
 .disp-btn.selected {
-  background: #e09915;
+  background: #000000;
   border: 2px solid #fff;
   color: #fff;
 }

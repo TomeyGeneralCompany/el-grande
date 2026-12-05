@@ -150,7 +150,7 @@ def dialer_page():
     focus_lead = str(request.args.get("lead") or "").strip()
     page = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#e09915">
+<meta name="theme-color" content="#000000">
 <title>Power Dialer &amp; Live Bridge | El Grande</title>
 <style>
 """ + EL_GRANDE_CSS + """

@@ -43,7 +43,7 @@ class DashboardGoldTests(unittest.TestCase):
         self.assertNotIn("All by Devoll, LLC",html)
     def test_house_gold_red_box_and_teal_cards(self):
         css=mavis_theme.CSS
-        for phrase in ("background:#e09915","background:#c9031e","border:3px solid #00c4bf",
+        for phrase in ("background:#000000","background:#c9031e","border:3px solid #00c4bf",
                        ".dashboard-overview",".sidebar-links"):
             self.assertIn(phrase,css)
     def test_real_job_data_and_no_fake_activity(self):
