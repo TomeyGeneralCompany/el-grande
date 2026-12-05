@@ -18,28 +18,34 @@ class ProposalTestRouteTests(unittest.TestCase):
         self.client = app.test_client()
 
     def test_preview_returns_all_three_rendered_emails_without_sending(self):
-        with patch("webui.prospects.harvest_site",
-                   return_value=SimpleNamespace(
-                       page_text="Verified public website text. " * 15,
-                       email="office@business.example.test",
-                       source="https://business.example.test/contact",
-                   )) as harvest, \
-             patch("webui.prospects.llm_writer.compose_emails",
-                   return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["snow_removal"]},{"service_ids":["cleanouts"]}],"gate_checklist":{"all_paragraphs_passed_sequential_gate":true}}') as compose, \
-             patch("webui.prospects.templates.render_email",
-                   return_value=("Email subject", "Finished proposal body", '<img src="cid:all-by-devoll-logo">')) as render, \
-             patch("webui.prospects.mailer.send_email",
-                   side_effect=AssertionError("preview must never send email")) as send:
-            response = self.client.post("/api/prospects/preview-proposal", json={
-                "website": "https://business.example.test",
-                "category": "jewelry store",
-                "name": "Example Jewelry",
-            })
-            repeated = self.client.post("/api/prospects/preview-proposal", json={
-                "website": "https://business.example.test",
-                "category": "jewelry store",
-                "name": "Example Jewelry",
-            })
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            user_logo = Path(tmp) / 'logo.png'
+            user_logo.write_bytes(b'\x89PNG\r\n\x1a\n' + b'\x00' * 32)
+            with patch.dict(os.environ, {'OUTREACH_LOGO_PATH': str(user_logo)}, clear=False), \
+                 patch("webui.prospects.harvest_site",
+                       return_value=SimpleNamespace(
+                           page_text="Verified public website text. " * 15,
+                           email="office@business.example.test",
+                           source="https://business.example.test/contact",
+                       )) as harvest, \
+                 patch("webui.prospects.llm_writer.compose_emails",
+                       return_value='{"version":5,"steps":[{"service_ids":["routine_trash"]},{"service_ids":["snow_removal"]},{"service_ids":["cleanouts"]}],"gate_checklist":{"all_paragraphs_passed_sequential_gate":true}}') as compose, \
+                 patch("webui.prospects.templates.render_email",
+                       return_value=("Email subject", "Finished proposal body", '<img src="cid:all-by-devoll-logo">')) as render, \
+                 patch("webui.prospects.mailer.send_email",
+                       side_effect=AssertionError("preview must never send email")) as send:
+                response = self.client.post("/api/prospects/preview-proposal", json={
+                    "website": "https://business.example.test",
+                    "category": "jewelry store",
+                    "name": "Example Jewelry",
+                })
+                repeated = self.client.post("/api/prospects/preview-proposal", json={
+                    "website": "https://business.example.test",
+                    "category": "jewelry store",
+                    "name": "Example Jewelry",
+                })
 
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertEqual(harvest.call_args.args[1], "https://business.example.test")
