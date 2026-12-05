@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 
-APP_VERSION = "0.18.27"
+APP_VERSION = "0.18.28"
 
 EL_GRANDE_CSS = r"""
 :root {

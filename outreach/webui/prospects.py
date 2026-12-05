@@ -673,6 +673,20 @@ def _page(rows, total, emails, phones, summary=None, recent_runs=None):
         '<button id="save-website-btn" onclick="saveBusinessWebsite()">Save website link</button>'
         '</div>'
         '<p id="website-status" class="hint" aria-live="polite">Every preview, test email, and autopilot email uses this exact link automatically.</p>'
+        '<hr style="border:0;border-top:1px solid rgba(255,255,255,.35);margin:14px 0">'
+        '<strong>Business email logo (optional PNG attached to outgoing emails)</strong>'
+        '<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:8px">'
+        '<img id="email-logo-preview" src="/brand/logo.png" alt="Business logo preview" '
+        'style="height:56px;width:auto;max-width:140px;object-fit:contain;background:#c9031e;border:2px solid #fff;border-radius:8px;padding:4px">'
+        '<div style="flex:1;min-width:220px">'
+        '<input id="email-logo-file" type="file" accept="image/png,.png">'
+        '<div class="actions" style="margin-top:8px">'
+        '<button id="upload-logo-btn" onclick="uploadBusinessLogo()">Upload logo (PNG)</button>'
+        '<button id="remove-logo-btn" onclick="removeBusinessLogo()">Remove logo</button>'
+        '</div>'
+        '</div>'
+        '</div>'
+        '<p id="logo-status" class="hint" aria-live="polite">Upload your company PNG logo (max 512 KB) to attach it to outgoing emails. Uses the Tomey General Company badge as placeholder until you upload your own.</p>'
         '</section>'
     )
     return """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -906,6 +920,43 @@ async function saveBusinessWebsite(){
     if(!r.ok)throw new Error(d.error||'Could not save website link.');
     if(d.website)input.value=d.website;
     st.textContent=d.message||'Saved website link.';
+  }catch(e){
+    st.textContent=e.message;
+  }finally{btn.disabled=false;}
+}
+async function uploadBusinessLogo(){
+  const btn=document.getElementById('upload-logo-btn');
+  const fileIn=document.getElementById('email-logo-file');
+  const st=document.getElementById('logo-status');
+  const img=document.getElementById('email-logo-preview');
+  if(!fileIn||!fileIn.files||!fileIn.files.length){st.textContent='Choose a PNG logo file first.';return}
+  btn.disabled=true;
+  st.textContent='Uploading logo…';
+  try{
+    const fd=new FormData();
+    fd.append('file',fileIn.files[0]);
+    const r=await fetch('/api/outreach/logo',{method:'POST',body:fd});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||'Logo upload failed.');
+    if(img&&d.preview_url)img.src=d.preview_url;
+    st.textContent=d.message||'Uploaded logo.';
+    fileIn.value='';
+  }catch(e){
+    st.textContent=e.message;
+  }finally{btn.disabled=false;}
+}
+async function removeBusinessLogo(){
+  const btn=document.getElementById('remove-logo-btn');
+  const st=document.getElementById('logo-status');
+  const img=document.getElementById('email-logo-preview');
+  btn.disabled=true;
+  st.textContent='Removing custom logo…';
+  try{
+    const r=await fetch('/api/outreach/logo/remove',{method:'POST'});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||'Could not remove logo.');
+    if(img&&d.preview_url)img.src=d.preview_url;
+    st.textContent=d.message||'Custom logo removed.';
   }catch(e){
     st.textContent=e.message;
   }finally{btn.disabled=false;}

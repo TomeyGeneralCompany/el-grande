@@ -378,6 +378,48 @@ def outreach_update_website():
     })
 
 
+@app.route("/api/outreach/logo", methods=["POST"])
+def outreach_upload_logo():
+    uploaded = request.files.get("file")
+    if uploaded is None:
+        return jsonify({"ok": False, "error": "Choose a PNG logo file first."}), 400
+    raw = uploaded.read(512 * 1024 + 1)
+    if len(raw) > 512 * 1024:
+        return jsonify({"ok": False, "error": "Logo PNG must be 512 KB or smaller."}), 400
+    try:
+        import office_settings
+        saved_path = office_settings.save_logo(raw)
+        os.environ["OUTREACH_LOGO_PATH"] = str(saved_path)
+    except ImportError:
+        return jsonify({"ok": False, "error": "Logo storage module is unavailable."}), 500
+    except (ValueError, OSError) as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({
+        "ok": True,
+        "has_custom_logo": True,
+        "preview_url": f"/brand/logo.png?t={int(time.time())}",
+        "message": "Uploaded business logo. Outgoing emails will now attach your logo at the bottom.",
+    })
+
+
+@app.route("/api/outreach/logo/remove", methods=["POST"])
+def outreach_remove_logo():
+    try:
+        import office_settings
+        office_settings.remove_logo()
+    except ImportError:
+        pass
+    except OSError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    os.environ["OUTREACH_LOGO_PATH"] = ""
+    return jsonify({
+        "ok": True,
+        "has_custom_logo": False,
+        "preview_url": f"/brand/logo.png?t={int(time.time())}",
+        "message": "Removed custom logo. Outgoing emails will use a clean text signature (Tomey General Company badge remains the placeholder).",
+    })
+
+
 @app.route("/api/outreach/start", methods=["POST"])
 def outreach_start():
     return _launch(

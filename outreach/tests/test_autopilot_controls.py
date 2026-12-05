@@ -142,6 +142,41 @@ class AutopilotControlTests(unittest.TestCase):
             self.assertIn("Stop Autopilot", body)
             self.assertIn("business-website-input", body)
             self.assertIn("Save website link", body)
+            self.assertIn("email-logo-file", body)
+            self.assertIn("Upload logo (PNG)", body)
+
+
+    def test_upload_and_remove_logo_in_prospects(self):
+        import io
+        import tempfile
+        import types
+
+        with tempfile.TemporaryDirectory() as tmp:
+            saved_path = Path(tmp) / "logo.png"
+            fake_mod = types.SimpleNamespace(
+                save_logo=lambda raw: (saved_path.write_bytes(raw), saved_path)[1],
+                remove_logo=lambda: saved_path.unlink(missing_ok=True),
+            )
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
+            with patch.dict(sys.modules, {"office_settings": fake_mod}):
+                bad = self.client.post("/api/outreach/logo")
+                self.assertEqual(bad.status_code, 400)
+
+                up = self.client.post(
+                    "/api/outreach/logo",
+                    data={"file": (io.BytesIO(png_bytes), "mylogo.png")},
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(up.status_code, 200)
+                self.assertTrue(up.get_json()["has_custom_logo"])
+                self.assertTrue(saved_path.is_file())
+                self.assertEqual(os.environ.get("OUTREACH_LOGO_PATH"), str(saved_path))
+
+                rm = self.client.post("/api/outreach/logo/remove")
+                self.assertEqual(rm.status_code, 200)
+                self.assertFalse(rm.get_json()["has_custom_logo"])
+                self.assertFalse(saved_path.exists())
+                self.assertEqual(os.environ.get("OUTREACH_LOGO_PATH"), "")
 
 
 if __name__ == "__main__":
