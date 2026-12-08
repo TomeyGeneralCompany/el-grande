@@ -96,6 +96,14 @@ SMTP = {
 }
 IMAP = {"host": SMTP["imap_host"], "port": SMTP["imap_port"]}
 
+def _outreach_contact_email() -> str:
+    """Use the configured public email, falling back to the sending mailbox."""
+    return (
+        str(os.environ.get("OUTREACH_CONTACT_EMAIL") or "").strip()
+        or str(os.environ.get("SMTP_EMAIL") or "").strip()
+    )
+
+
 OUTREACH_IDENTITY = {
     "from_name": os.environ.get("OUTREACH_FROM_NAME", "Matthew DeVall"),
     "title": os.environ.get("OUTREACH_TITLE", "Operator"),
@@ -103,7 +111,7 @@ OUTREACH_IDENTITY = {
     "tagline": os.environ.get("OUTREACH_TAGLINE", "").strip(),
     "location": os.environ.get("OUTREACH_LOCATION", "").strip(),
     "phone": os.environ.get("OUTREACH_PHONE", ""),
-    "email": os.environ.get("OUTREACH_CONTACT_EMAIL") or os.environ.get("SMTP_EMAIL", ""),
+    "email": _outreach_contact_email(),
     "website": (
         os.environ.get("OUTREACH_WEBSITE", "example.com")
         .strip().removeprefix("https://").removeprefix("http://").strip("/")
@@ -301,7 +309,7 @@ def reload_runtime_settings() -> None:
     OUTREACH_IDENTITY["tagline"] = os.environ.get("OUTREACH_TAGLINE", "").strip()
     OUTREACH_IDENTITY["location"] = os.environ.get("OUTREACH_LOCATION", "").strip()
     OUTREACH_IDENTITY["phone"] = os.environ.get("OUTREACH_PHONE", "")
-    OUTREACH_IDENTITY["email"] = os.environ.get("OUTREACH_CONTACT_EMAIL") or os.environ.get("SMTP_EMAIL", "")
+    OUTREACH_IDENTITY["email"] = _outreach_contact_email()
     OUTREACH_IDENTITY["website"] = (
         os.environ.get("OUTREACH_WEBSITE", "example.com")
         .strip().removeprefix("https://").removeprefix("http://").strip("/")
