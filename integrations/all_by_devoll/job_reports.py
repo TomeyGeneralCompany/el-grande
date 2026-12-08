@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from email.message import EmailMessage
 import os
-import re
 import smtplib
 import ssl
 from urllib.parse import urlencode
@@ -119,15 +118,10 @@ def report_text(ticket,record,settlement):
     return "\n".join(lines)
 
 def send_report(destination,subject,body):
-    candidates = (
-        (os.getenv("ABD_REPORT_SMTP_USER") or "").strip(),
-        (os.getenv("ABD_IMAP_USER") or "").strip(),
-    )
-    user = next((address for address in candidates
-                 if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address)), "")
+    user=(os.getenv("ABD_REPORT_SMTP_USER") or "").strip() or (os.getenv("ABD_IMAP_USER") or "").strip()
     password=(os.getenv("ABD_REPORT_SMTP_APP_PASSWORD") or "").strip() or (os.getenv("ABD_IMAP_APP_PASSWORD") or "").strip()
     if not user or not password:
-        raise RuntimeError("Configure a valid business Gmail sender address and app password for owner reports")
+        raise RuntimeError("Configure business Gmail credentials for owner reports")
     msg=EmailMessage()
     msg["From"]=user
     msg["To"]=destination
