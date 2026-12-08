@@ -36,7 +36,7 @@ log = get_logger(__name__)
 def _sender_contact_email() -> str:
     """Use the explicit public contact address, or the configured sending mailbox."""
     return (
-        _sender_contact_email()
+        str(OUTREACH_IDENTITY.get("email") or "").strip()
         or str(SMTP.get("email") or "").strip()
     )
 
