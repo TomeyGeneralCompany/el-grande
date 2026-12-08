@@ -7,7 +7,7 @@ on:
       - 'integrations/all_by_devoll/**'
       - '.github/workflows/android-apk.yml'
   push:
-    branches: [main]
+    branches: [main, feature/standalone-android-apk]
     tags: ['android-v*']
   workflow_dispatch:
 
