@@ -903,6 +903,14 @@ def validate_saved_draft(lead: dict, payload: dict, site_text: str) -> bool:
 
 def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) -> str | None:
     """Return a three-step sequence only after every controller gate passes."""
+    # Settings are stored in desk.env by the shop desk. Refresh that source of
+    # truth at the point of use so an already-running Android/local process
+    # cannot keep a stale empty sender email after the UI says it is saved.
+    try:
+        from config import reload_runtime_settings
+        reload_runtime_settings()
+    except (ImportError, OSError, ValueError):
+        pass
     if diagnostics is not None:
         diagnostics.clear()
     research = _make_research(lead, site_text)

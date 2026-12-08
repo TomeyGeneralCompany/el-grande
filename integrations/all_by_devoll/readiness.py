@@ -147,9 +147,27 @@ def render_html(settings, live=True):
             f'<div style="font-size:13px;color:#4f6462;margin-top:4px">{html.escape(item["detail"])}</div>'
             '</div>'
         )
+    android_ai_actions = ""
+    if os.environ.get("EL_GRANDE_EMBEDDED") == "1":
+        android_ai_actions = (
+            '<p class="hint" style="margin:12px 0 0">'
+            'On Android, install the community Ollama Server companion, open it, and pull '
+            '<code>qwen3:4b</code>. El Grande starts its own local Qwen controller; '
+            'the companion supplies the on-device Ollama engine.</p>'
+            '<p style="display:flex;flex-wrap:wrap;gap:10px;margin:10px 0 0">'
+            '<a href="https://github.com/sunshine0523/OllamaServer/releases/latest" '
+            'style="display:inline-block;padding:10px 14px;border-radius:8px;background:#176961;color:#fff;font-weight:700;text-decoration:none">'
+            'Download community Ollama Server for Android</a>'
+            '<a href="https://ollama.com/library/qwen3:4b" '
+            'style="display:inline-block;padding:10px 14px;border:1px solid #176961;border-radius:8px;color:#176961;font-weight:700;text-decoration:none">'
+            'Qwen3 4B model</a>'
+            '<a href="/settings#readiness-checklist" '
+            'style="display:inline-block;padding:10px 14px;border:1px solid #176961;border-radius:8px;color:#176961;font-weight:700;text-decoration:none">'
+            'Check Ollama + Qwen again</a></p>'
+        )
     return (
         '<section id="readiness-checklist"><h2>System readiness</h2>'
         '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">'
         + "".join(cards)
-        + '</div></section>'
+        + '</div>' + android_ai_actions + '</section>'
     )

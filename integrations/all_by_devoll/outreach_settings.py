@@ -29,9 +29,17 @@ def section(settings):
     """Return the email outreach configuration panel."""
     configured = bool(settings.get("SMTP_EMAIL") and settings.get("SMTP_APP_PASSWORD"))
     state = "Email account configured" if configured else "Email account needs setup"
-    identity = (settings.get("OUTREACH_FROM_NAME") and
-                settings.get("OUTREACH_BUSINESS_NAME") and
-                settings.get("OUTREACH_WEBSITE"))
+    sender_email = (settings.get("OUTREACH_CONTACT_EMAIL") or
+                    settings.get("SMTP_EMAIL") or "").strip()
+    identity_missing = [
+        label for label, value in (
+            ("sender name", settings.get("OUTREACH_FROM_NAME")),
+            ("business name", settings.get("OUTREACH_BUSINESS_NAME")),
+            ("business email", sender_email),
+            ("business website", settings.get("OUTREACH_WEBSITE")),
+        ) if not str(value or "").strip()
+    ]
+    identity = not identity_missing
     auto = settings.get("OUTREACH_AUTOSEND_ENABLED", "0") == "1"
     selected_on = " selected" if auto else ""
     selected_off = "" if auto else " selected"
@@ -53,7 +61,7 @@ def section(settings):
         '<option value="0"' + ("" if whisper_on else " selected") + '>Disabled</option>'
     )
     identity_state = (" · sender identity ready" if identity
-                      else " · finish the sender identity before sending")
+                      else " · missing " + ", ".join(identity_missing))
 
     return (
         '<section id="outreach-email"><h2>Email outreach</h2>'
@@ -155,6 +163,7 @@ def section(settings):
         '<p><a href="http://127.0.0.1:5050/dialer">Open Power Dialer &amp; Live Bridge</a></p>'
         '<p><a href="http://127.0.0.1:5050/email-drafts">View Qwen controller gate results</a></p>'
         '<p><a href="http://127.0.0.1:5050/outreach/sender">Review email sends and test delivery</a></p>'
+        '<p><a href="http://127.0.0.1:5050/prospects#proposal-preview" style="display:inline-block;padding:10px 14px;border-radius:8px;background:#176961;color:#fff;font-weight:700;text-decoration:none">Test email send and inbox</a></p>'
         '</details>'
         '<h3>Business logo (PNG)</h3>'
         '<p class="hint">Upload a PNG logo (max 512 KB) for your outgoing HTML emails. Leave empty to send clean text-only signatures.</p>'

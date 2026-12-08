@@ -60,6 +60,16 @@ def start(home, token):
     os.environ["OUTREACH_WEBUI_DIR"] = str(outreach_home / "webui")
     os.environ["EL_GRANDE_EMBEDDED"] = "1"
     os.environ["PORT"] = "5050"
+    # Restore the local Qwen controller on Android. OllamaServer for Android
+    # supplies the local Ollama API; El Grande owns the authenticated controller
+    # and its durable task database just as it does on desktop.
+    os.environ["EL_GRANDE_QWEN_MODEL"] = "qwen3:4b"
+    os.environ["EL_GRANDE_OLLAMA_URL"] = "http://127.0.0.1:11434/api/chat"
+    os.environ["EL_GRANDE_CONTROLLER_BIND"] = "127.0.0.1"
+    os.environ["EL_GRANDE_CONTROLLER_PORT"] = "8766"
+    os.environ["EL_GRANDE_CONTROLLER_URL"] = "http://127.0.0.1:8766"
+    os.environ["EL_GRANDE_CONTROLLER_TOKEN"] = token
+    os.environ["EL_GRANDE_CONTROLLER_DB"] = str(Path(home) / "data" / "qwen-controller.sqlite3")
     os.environ["ABD_DB"] = str(Path(home) / "data" / "tickets.sqlite3")
     os.environ["ABD_BIND"] = "127.0.0.1"
     os.environ["ABD_PORT"] = "8765"
@@ -83,6 +93,8 @@ def start(home, token):
 
     desk.Handler.auth = private_auth
     Thread(target=desk.main, name="el-grande-local-server", daemon=True).start()
+    import qwen_controller_server
+    Thread(target=qwen_controller_server.main, name="el-grande-qwen-controller", daemon=True).start()
     # Start the actual outreach app in the same Android process. Its inbox,
     # drafts, and email actions stay on-device and use SMTP/IMAP directly;
     # they must not be handed to an external browser.
