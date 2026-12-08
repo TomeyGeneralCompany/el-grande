@@ -13,7 +13,7 @@ import time
 from flask import Flask, Response, jsonify, request, send_file
 
 BASE = Path(__file__).resolve().parent.parent
-HERE = Path(__file__).resolve().parent
+HERE = Path(os.environ.get("OUTREACH_WEBUI_DIR") or Path(__file__).resolve().parent)
 # app.py is executed by path, which puts webui/ at sys.path[0]. Keep the
 # outreach project root ahead of it so `from dialer import bridge` resolves to
 # outreach/dialer/, not webui/dialer.py (this route module).

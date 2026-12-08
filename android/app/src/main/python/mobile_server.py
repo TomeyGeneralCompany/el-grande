@@ -50,6 +50,16 @@ def start(home, token):
         raise ValueError("Missing private app session")
     home = str(Path(home).resolve())
     os.environ["HOME"] = home
+    # The outreach inbox/campaign UI is a separate local Flask service. Keep
+    # its database and exports in the app's private storage, and make it read
+    # the same locally saved Gmail settings as the shop desk.
+    outreach_home = Path(home) / "outreach"
+    outreach_home.mkdir(parents=True, exist_ok=True)
+    os.environ["OUTLEAD_HOME"] = str(outreach_home)
+    os.environ["OUTLEAD_ENV_FILE"] = str(Path(home) / ".config" / "el-grande" / "desk.env")
+    os.environ["OUTREACH_WEBUI_DIR"] = str(outreach_home / "webui")
+    os.environ["EL_GRANDE_EMBEDDED"] = "1"
+    os.environ["PORT"] = "5050"
     os.environ["ABD_DB"] = str(Path(home) / "data" / "tickets.sqlite3")
     os.environ["ABD_BIND"] = "127.0.0.1"
     os.environ["ABD_PORT"] = "8765"
@@ -73,5 +83,17 @@ def start(home, token):
 
     desk.Handler.auth = private_auth
     Thread(target=desk.main, name="el-grande-local-server", daemon=True).start()
+    # Start the actual outreach app in the same Android process. Its inbox,
+    # drafts, and email actions stay on-device and use SMTP/IMAP directly;
+    # they must not be handed to an external browser.
+    from webui.app import app as outreach_app
+
+    Thread(
+        target=lambda: outreach_app.run(
+            host="127.0.0.1", port=5050, debug=False, use_reloader=False, threaded=True
+        ),
+        name="el-grande-outreach-server",
+        daemon=True,
+    ).start()
     _server_started = True
     return "started"

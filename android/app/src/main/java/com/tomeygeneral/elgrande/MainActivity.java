@@ -24,6 +24,7 @@ import com.chaquo.python.Python;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -70,8 +71,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri uri = req.getUrl();
-                if ("127.0.0.1".equals(uri.getHost()) && uri.getPort() == 8765
-                        && "http".equals(uri.getScheme())) return false;
+                if (isInternalAppUrl(uri)) return false;
                 try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
                 catch (Exception ex) { Toast.makeText(MainActivity.this, "No app available for link", Toast.LENGTH_LONG).show(); }
                 return true;
@@ -84,6 +84,15 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Only local invoice PDF downloads are supported", Toast.LENGTH_LONG).show();
             }
         });
+        try {
+            copyOutreachPages();
+        } catch (IOException error) {
+            new AlertDialog.Builder(this)
+                .setTitle("El Grande could not start")
+                .setMessage("The bundled inbox screens could not be opened: " + error.getMessage())
+                .setPositiveButton("Close", (d, w) -> finish()).show();
+            return;
+        }
         new Thread(() -> {
             try {
                 Python.getInstance().getModule("mobile_server")
@@ -106,19 +115,52 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(ROOT + "/ready").openConnection();
-            conn.setConnectTimeout(1000);
-            conn.setReadTimeout(1000);
-            conn.setRequestProperty("Cookie", "eg_session=" + session);
-            int code = conn.getResponseCode();
-            conn.disconnect();
-            if (code == 200) {
+            if (localServiceReady(8765, "/ready", true)
+                    && localServiceReady(5050, "/", false)) {
                 ui.post(() -> { loading.setVisibility(View.GONE); web.loadUrl(ROOT + "/"); });
                 return;
             }
         } catch (Exception ignored) { }
         try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
         pollReady(tries + 1, loading);
+    }
+
+    private boolean localServiceReady(int port, String path, boolean needsSession) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection();
+            conn.setConnectTimeout(1000);
+            conn.setReadTimeout(1000);
+            if (needsSession) conn.setRequestProperty("Cookie", "eg_session=" + session);
+            return conn.getResponseCode() == 200;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void copyOutreachPages() throws IOException {
+        File directory = new File(getFilesDir(), "outreach/webui");
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw new IOException("Cannot create private app files");
+        }
+        String[] pages = {"index.html", "outreach.html", "terminal.html"};
+        for (String page : pages) {
+            File target = new File(directory, page);
+            try (InputStream in = getAssets().open(page);
+                 FileOutputStream out = new FileOutputStream(target, false)) {
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+            }
+        }
+    }
+
+    private static boolean isInternalAppUrl(Uri uri) {
+        if (!"http".equals(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost())) return false;
+        int port = uri.getPort();
+        return port == 8765 || port == 5050;
     }
 
     private void shareInvoice(String url) {
