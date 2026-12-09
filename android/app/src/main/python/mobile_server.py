@@ -64,6 +64,15 @@ def start(home, token):
     # supplies the local Ollama API; El Grande owns the authenticated controller
     # and its durable task database just as it does on desktop.
     os.environ["EL_GRANDE_QWEN_MODEL"] = "qwen3:4b"
+    # Keep the operator's in-app model choice active after closing and reopening El Grande.
+    model_settings = Path(os.environ["OUTLEAD_ENV_FILE"])
+    if model_settings.is_file():
+        for setting_line in model_settings.read_text(encoding="utf-8").splitlines():
+            if setting_line.startswith("EL_GRANDE_QWEN_MODEL="):
+                saved_model = setting_line.partition("=")[2].strip()
+                if saved_model in {"qwen3:0.6b", "qwen3:1.7b", "qwen3:4b", "qwen3:8b"}:
+                    os.environ["EL_GRANDE_QWEN_MODEL"] = saved_model
+                break
     os.environ["EL_GRANDE_OLLAMA_URL"] = "http://127.0.0.1:11434/api/chat"
     os.environ["EL_GRANDE_CONTROLLER_BIND"] = "127.0.0.1"
     os.environ["EL_GRANDE_CONTROLLER_PORT"] = "8766"

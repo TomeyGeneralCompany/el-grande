@@ -35,6 +35,7 @@ EDITABLE=("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
           "OUTREACH_TEMPLATE_CLOSING","OUTREACH_TEMPLATE_SUBJECTS","OUTREACH_TEMPLATE_QWEN_PREFIX",
           "OUTREACH_MODEL_INSTRUCTIONS","OUTREACH_TAGLINE",
           "OUTREACH_LOCATION","OUTREACH_LOGO_PATH",
+          "EL_GRANDE_QWEN_MODEL",
           "EL_GRANDE_PARENT_NAME","EL_GRANDE_PARENT_SPLIT_PCT",
           "EL_GRANDE_TRADE_PRESET","EL_GRANDE_ITEM_LABEL",
           "EL_GRANDE_SUPPLIER_LINKS","EL_GRANDE_BACKUP_DIR","EL_GRANDE_PAYMENT_URL","EL_GRANDE_PAYMENT_LABEL",
@@ -295,6 +296,9 @@ def save(payload, *, _vault_authorized=False):
             import trade_config
             if v and v not in trade_config.TRADE_PRESETS:
                 raise ValueError("Choose a valid trade preset")
+        elif key=="EL_GRANDE_QWEN_MODEL":
+            if v not in ("qwen3:0.6b","qwen3:1.7b","qwen3:4b","qwen3:8b"):
+                raise ValueError("Choose a supported Qwen3 model")
         elif key=="EL_GRANDE_PAYMENT_URL":
             import trade_config
             v=trade_config.validate_payment_url(v)
@@ -382,7 +386,7 @@ def test_gmail(email=None,credential=None):
         except Exception:pass
     return True
 
-def page(settings,status):
+def page(settings,status,nonce=""):
     import bank_connect
     import owner_vault
     vault_sealed = owner_vault.is_sealed_from_default_db()
@@ -517,7 +521,26 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
         '<a href="/reports/accountant" style="display:inline-block;padding:11px 17px;border:1px solid #176961;border-radius:8px;font-weight:700;text-decoration:none">Year-end accountant export</a>'
         '</section>'
     )
-    page_html=page_html.replace("<section><h2>Business Gmail</h2>",readiness.render_html(settings)+"<section><h2>Business Gmail</h2>",1)
+    qwen_section=(
+        '<section id="qwen-models"><h2>Local Qwen model</h2>'
+        '<p class="muted">Ollama is built into El Grande. Choose a Qwen3 model and install it on this device. The selected model becomes active after Ollama finishes downloading it.</p>'
+        '<label for="qwen-model-choice">Qwen3 model</label><select id="qwen-model-choice">'
+        '<option value="qwen3:0.6b">Qwen3 0.6B — lightest (about 0.5 GB)</option>'
+        '<option value="qwen3:1.7b">Qwen3 1.7B — compact (about 1.4 GB)</option>'
+        '<option value="qwen3:4b">Qwen3 4B — balanced (about 2.5 GB)</option>'
+        '<option value="qwen3:8b">Qwen3 8B — largest (about 5.2 GB)</option>'
+        '</select><p id="qwen-model-state" class="hint" aria-live="polite">Checking Ollama…</p>'
+        '<button id="qwen-model-install" type="button">Install and use selected model</button>'
+        '<progress id="qwen-model-progress" max="100" value="0" style="display:none;width:100%;margin-top:14px"></progress>'
+        '<script nonce="'+html.escape(nonce,quote=True)+'">'
+        '(()=>{const state=document.getElementById("qwen-model-state"),choice=document.getElementById("qwen-model-choice"),button=document.getElementById("qwen-model-install"),bar=document.getElementById("qwen-model-progress");'
+        'async function refresh(){try{const r=await fetch("/qwen/models",{cache:"no-store"}),d=await r.json();if(!r.ok)throw Error(d.error||"Could not check models");'
+        'choice.value=d.selected;const installed=d.installed||[];state.textContent="Selected: "+d.selected+". Installed Qwen models: "+(installed.filter(x=>x.startsWith("qwen3:")).join(", ")||"none yet")+".";'
+        'if(d.ollama_error)state.textContent="Ollama is not responding yet: "+d.ollama_error;const j=d.job||{};if(j.state==="running"){button.disabled=true;state.textContent="Installing "+j.model+": "+(j.status||"working")+(j.total?" — "+Math.floor(j.completed*100/j.total)+"%":"");bar.style.display="block";bar.value=j.total?Math.floor(j.completed*100/j.total):0;setTimeout(refresh,1500)}else{button.disabled=false;if(j.state==="complete")state.textContent=j.model+" installed and selected.";if(j.state==="failed")state.textContent="Install failed: "+j.error;bar.style.display="none"}}catch(e){button.disabled=false;state.textContent="Could not reach the local Ollama service: "+e.message}}'
+        'button.addEventListener("click",async()=>{button.disabled=true;state.textContent="Starting download…";try{const r=await fetch("/qwen/models/pull",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:choice.value})}),d=await r.json();if(!r.ok)throw Error(d.error||"Could not start model download");refresh()}catch(e){state.textContent=e.message;button.disabled=false}});refresh();})();'
+        '</script></section>'
+    )
+    page_html=page_html.replace("<section><h2>Business Gmail</h2>",readiness.render_html(settings)+qwen_section+"<section><h2>Business Gmail</h2>",1)
     import pos_store
     pos_cfg=pos_store.current_pos_settings(settings)
     printer_opts="".join(

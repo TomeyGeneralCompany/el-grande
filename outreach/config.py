@@ -295,6 +295,7 @@ def reload_runtime_settings() -> None:
     env_file = Path(os.environ.get("OUTLEAD_ENV_FILE") or (Path.home() / ".config" / "el-grande" / "desk.env"))
     if env_file.exists():
         load_dotenv(env_file, override=True)
+    LLM["model"] = os.environ.get("EL_GRANDE_QWEN_MODEL", LLM.get("model", "qwen3:4b"))
     SMTP["host"] = os.environ.get("SMTP_HOST", "smtp.gmail.com")
     SMTP["port"] = _env_int("SMTP_PORT", 587, minimum=1, maximum=65535)
     SMTP["imap_host"] = os.environ.get("IMAP_HOST", "imap.gmail.com")

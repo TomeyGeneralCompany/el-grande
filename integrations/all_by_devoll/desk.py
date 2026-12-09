@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 32366)
+Total output lines: 2388
+
 #!/usr/bin/env python3
 """All by Devoll ticket and quote desk.
 Site -> FormSubmit -> business Gmail inbox -> IMAP importer -> durable SQLite desk.
@@ -1070,6 +1073,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
             return self.response_text(page_html, code)
         if not self.auth():return
+        if path=="/qwen/models":
+            import qwen_model_manager
+            payload=json.dumps(qwen_model_manager.status(),ensure_ascii=False)
+            return self.response_text(payload,typ="application/json; charset=utf-8")
         if path in ("/brand/tomey.png","/brand/devoll.png"):
             asset=Path(__file__).resolve().parent/"brand"/path.rsplit("/",1)[-1]
             if not asset.is_file():
@@ -1197,160 +1204,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             return self._json_response({"ok": True, "items": items})
         if path == "/work-orders":
-            try:
-                with closing(db()) as con:
-                    page = work_orders.page(con, parse_qs(urlsplit(self.path).query))
-                return self.response_text(page)
-            except ValueError as err:
-                return self.response_text(str(err),400,"text/plain")
-        if path == "/reports/purchases.csv":
-            with closing(db()) as con:
-                receipts = con.execute("""SELECT o.reference,o.id,l.line_no,l.sku,r.bin,r.id AS receipt_id,r.quantity,
-                    r.unit_cost_cents,r.reference AS packing_slip,r.received_at,r.reversed_at,r.reversal_reason
-                    FROM stock_receipts r JOIN purchase_lines l ON l.id=r.line_id
-                    JOIN purchase_orders o ON o.id=l.order_id ORDER BY r.id""")
-                self.response_headers(200, "text/csv; charset=utf-8")
-                output = io.StringIO()
-                writer = csv.writer(output)
-                writer.writerow(("order","line","sku","bin","receipt","quantity","unit_cost","amount",
-                                 "packing_slip","received_at","reversed_at","reversal_reason"))
-                self.wfile.write(output.getvalue().encode())
-                def sheet_text(value):
-                    return "'" + value if value.lstrip().startswith(("=","+","-","@")) else value
-                for row in receipts:
-                    output.seek(0)
-                    output.truncate(0)
-                    quantity = Decimal(row["quantity"]) / stock.QTY_SCALE
-                    unit_cost = Decimal(row["unit_cost_cents"]) / 100
-                    writer.writerow((sheet_text(row["reference"] or f'PO-{row["id"]}'),row["line_no"],
-                        sheet_text(row["sku"]),sheet_text(row["bin"]),row["receipt_id"],format(quantity,"f"),
-                        f"{unit_cost:.2f}",f"{(quantity*unit_cost).quantize(CENT,rounding=ROUND_HALF_UP):.2f}",
-                        sheet_text(row["packing_slip"]),row["received_at"],row["reversed_at"],
-                        sheet_text(row["reversal_reason"])))
-                    self.wfile.write(output.getvalue().encode())
-            return
-        if path == "/inventory/reorder":
-            with closing(db()) as con:
-                auto_reorder.init(con)
-                st_msg = parse_qs(urlsplit(self.path).query).get("status", [""])[0]
-                page = auto_reorder.render_reorder_page(con, status=st_msg, settings=office_settings.existing())
-            return self.response_text(page)
-        if path in stock_ui.MASTERS or path in ("/inventory/item", "/purchases") or re.fullmatch(r"/purchases/[0-9]+", path):
-            query = parse_qs(urlsplit(self.path).query)
-            try:
-                with closing(db()) as con:
-                    con.execute("BEGIN")
-                    if path in stock_ui.MASTERS:
-                        page = stock_ui.master_page(con, path, query)
-                    elif path == "/inventory/item":
-                        page = stock_ui.item_page(con, query)
-                    elif path == "/purchases":
-                        page = stock_ui.order_page(con, query)
-                    else:
-                        page = stock_ui.order_detail(con, stock.identifier(path.rsplit("/", 1)[1]))
-                return self.response_text(page)
-            except ValueError as err:
-                return self.response_text(str(err), 400, "text/plain")
-            except LookupError as err:
-                return self.response_text(str(err), 404, "text/plain")
-        if path=="/bank/export.csv":
-            with db() as con:
-                data=io.StringIO()
-                wr=csv.writer(data)
-                wr.writerow(["entry_id","account","date","direction","amount","category","memo","reference","source","created_at","reversal_of"])
-                rows=con.execute("""SELECT e.*,a.name account_name FROM money_entries e
-                    JOIN money_accounts a ON a.id=e.account_id ORDER BY e.entry_date,e.id""")
-                for row in rows:
-                    signed=int(row["amount_cents"])
-                    def safe(s):
-                        s=str(s or "")
-                        return "'"+s if s.lstrip().startswith(("=","+","-","@")) else s
-                    wr.writerow([row["id"],safe(row["account_name"]),row["entry_date"],
-                        "in" if signed>=0 else "out",bank_ledger.amount(abs(signed)),
-                        row["category"],safe(row["memo"]),safe(row["reference"]),
-                        row["source"],row["created_at"],row["reversal_of"] or ""])
-            return self.response_text(data.getvalue(),typ="text/csv; charset=utf-8")
-        if path=="/bank":
-            with db() as con:
-                bank_ledger.init(con)
-                page=bank_ui.page(con,bank_connect.ready()[0],parse_qs(urlsplit(self.path).query).get("status",[""])[0])
-            return self.response_text(page)
-        if path=="/bank/connect":
-            try:token=bank_connect.link_token()
-            except (ValueError,LookupError,KeyError):
-                return self.redirect("/settings?status=plaid-failed")
-            nonce=secrets.token_urlsafe(24)
-            page=bank_connect.connection_page(token,nonce)
-            csp=("default-src 'none'; style-src 'unsafe-inline'; "
-                 "script-src 'nonce-"+nonce+"' https://cdn.plaid.com https://*.plaid.com; "
-                 "connect-src 'self' https://*.plaid.com; frame-src https://*.plaid.com; "
-                 "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-            self.response_headers(csp=csp)
-            self.wfile.write(page.encode("utf-8"))
-            return
-        if path=="/settings":
-            return self.response_text(office_settings.page(office_settings.existing(),
-                                  parse_qs(urlsplit(self.path).query).get("status",[""])[0]))
-        if path=="/settings/templates":
-            q=parse_qs(urlsplit(self.path).query)
-            return self._render_templates(
-                office_settings.existing(),
-                edit_id=q.get("edit",[""])[0],
-                clone_id=q.get("clone",[""])[0],
-                status=q.get("status",[""])[0],
-                error=q.get("error",[""])[0],
-            )
-        if path=="/health":
-            return self.response_text(json.dumps({"ok":True,"database":str(DB),"connections":system_status()}),typ="application/json")
-        match=re.fullmatch(r"/ticket/(\d+)/invoice\.pdf",path)
-        if match:
-            ticket_id=int(match.group(1))
-            with db() as con:
-                ticket=con.execute("SELECT * FROM tickets WHERE id=?",(ticket_id,)).fetchone()
-                if ticket is None:return self.response_text("Invoice not found",404,"text/plain")
-                if not ticket["finalized_at"]:return self.response_text("Job is not complete",409,"text/plain")
-                completed=con.execute("SELECT * FROM job_completions WHERE ticket_id=?",(ticket_id,)).fetchone()
-            path_pdf=invoice_pdf.create(ticket,completed)
-            document=path_pdf.read_bytes()
-            self.response_headers(200,"application/pdf")
-            self.wfile.write(document)
-            return
-        if path=="/reports/accountant":
-            q=parse_qs(urlsplit(self.path).query)
-            year_arg=q.get("year",[""])[0]
-            try:
-                year_val=accountant_export.parse_year(year_arg) if year_arg else None
-            except ValueError as ex:
-                return self.response_text(str(ex),400,"text/plain")
-            with closing(db()) as con:
-                body=accountant_export.render_page(con,year=year_val)
-            return self.response_text(shop_ui.page_shell(body))
-        if path=="/staff":
-            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
-            with closing(db()) as con:
-                page=staff_auth.render_staff_page(con, current_user=getattr(self,"current_user",{}), status=st_msg)
-            return self.response_text(page)
-        if path=="/owner-vault":
-            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
-            with closing(db()) as con:
-                unlocked=owner_vault.verify_vault_session_from_cookie(con, self.headers.get("Cookie",""))
-                page=owner_vault.render_vault_page(
-                    con,
-                    unlocked=unlocked,
-                    status=st_msg,
-                    env_settings=office_settings.existing(),
-                )
-            return self.response_text(page)
-        if path=="/license":
-            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
-            with closing(db()) as con:
-                page=license_guard.render_license_page(con, status=st_msg)
-            return self.response_text(page)
-        if path=="/recurring":
-            st_msg=parse_qs(urlsplit(self.path).query).get("status",[""])[0]
-            with closing(db()) as con:
-                page=recurring_plans.render_page(con, status=st_msg, settings=office_settings.existing())
-            return self.response_text(page)
+            tr…2366 tokens truncated…eturn self.response_text(page)
         if path=="/reports/quickbooks.csv":
             q=parse_qs(urlsplit(self.path).query)
             try:
@@ -1578,6 +1432,21 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 return self.response_text(page_html, 400 if code == 200 else code)
         if not self.auth():return
+        if pre_path=="/qwen/models/pull":
+            origin=self.headers.get("Origin")
+            if origin and origin!=f"http://{self.headers.get('Host')}":
+                return self.response_text(json.dumps({"error":"Invalid origin"}),403,"application/json; charset=utf-8")
+            size=int(self.headers.get("Content-Length","0") or 0)
+            if size<=0 or size>4096:
+                return self.response_text(json.dumps({"error":"Invalid request"}),400,"application/json; charset=utf-8")
+            try:
+                payload=json.loads(self.rfile.read(size))
+                import qwen_model_manager
+                started,message=qwen_model_manager.start_pull(str(payload.get("model", "")))
+            except (ValueError,TypeError,json.JSONDecodeError):
+                started,message=False,"Invalid model request."
+            code=202 if started else 400
+            return self.response_text(json.dumps({"ok":started,"message":message,"error":"" if started else message}),code,"application/json; charset=utf-8")
         origin=self.headers.get("Origin")
         if urlsplit(self.path).path.startswith(("/bank/", "/inventory/", "/purchases/", "/work-orders/", "/pos/", "/payments/", "/staff/", "/owner-vault/", "/license/", "/recurring/", "/automation/")) and not origin:
             return self.response_text("Same-origin action required",403,"text/plain")
