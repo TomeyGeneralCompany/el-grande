@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -65,6 +66,7 @@ public class MainActivity extends Activity {
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setDomStorageEnabled(false);
         web.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        web.addJavascriptInterface(new OllamaBridge(), "ElGrandeNative");
         WebView.setWebContentsDebuggingEnabled(false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setCookie(ROOT, "eg_session=" + session +
@@ -72,10 +74,6 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri uri = req.getUrl();
-                if ("elgrande".equals(uri.getScheme()) && "start-ollama".equals(uri.getHost())) {
-                    startBundledOllama();
-                    return true;
-                }
                 if (isInternalAppUrl(uri)) return false;
                 try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
                 catch (Exception ex) { Toast.makeText(MainActivity.this, "No app available for link", Toast.LENGTH_LONG).show(); }
@@ -123,6 +121,12 @@ public class MainActivity extends Activity {
             if (announce) Toast.makeText(this, "Starting Ollama bundled with El Grande…", Toast.LENGTH_LONG).show();
         } catch (Exception error) {
             Toast.makeText(this, "Could not start bundled Ollama: " + error.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public final class OllamaBridge {
+        @JavascriptInterface public void startOllama() {
+            ui.post(() -> startBundledOllama(true));
         }
     }
 
