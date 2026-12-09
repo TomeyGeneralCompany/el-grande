@@ -43,6 +43,17 @@ jobs:
       - name: Build offline-capable APK
         working-directory: android
         run: gradle --no-daemon :app:assembleDebug
+      - name: Verify bundled Ollama native libraries and manifest flags
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/libollama\.so$'
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/libc\+\+_shared\.so$'
+          AAPT2="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/aapt2"
+          "$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml | grep -qE 'extractNativeLibs.*(true|0xffffffff)'
+          "$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml | grep -q 'foregroundServiceType'
+          echo "Verified: libollama.so, libc++_shared.so, extractNativeLibs=true, and foregroundServiceType are present."
       - name: Upload APK for website distribution
         uses: actions/upload-artifact@v4
         with:

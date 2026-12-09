@@ -6,16 +6,14 @@ plugins {
 android {
     namespace 'com.tomeygeneral.elgrande'
     compileSdk 35
-
     defaultConfig {
         applicationId 'com.tomeygeneral.elgrande'
         minSdk 24
-        targetSdk 28
-        versionCode 180298
-        versionName '0.18.29-android.8'
+        targetSdk 35
+        versionCode 180299
+        versionName '0.18.29-android.9'
         ndk { abiFilters 'arm64-v8a' }
     }
-
     signingConfigs {
         websiteRelease {
             def ks = System.getenv('EL_GRANDE_KEYSTORE')
@@ -27,19 +25,24 @@ android {
             }
         }
     }
-
     buildTypes {
         release {
             if (System.getenv('EL_GRANDE_KEYSTORE')) signingConfig signingConfigs.websiteRelease
             minifyEnabled false
         }
     }
-
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-
+    packaging {
+        jniLibs {
+            // Extract libollama.so and libc++_shared.so into nativeLibraryDir so
+            // Android's linker64 and SELinux allow executing libollama.so on Android 10-16.
+            useLegacyPackaging = true
+            keepDebugSymbols.add('**/libollama.so')
+        }
+    }
     sourceSets {
         main {
             assets.srcDirs = ['src/main/assets', '../../outreach/webui']

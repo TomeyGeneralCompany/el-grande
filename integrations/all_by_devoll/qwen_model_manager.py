@@ -1,4 +1,5 @@
 """In-app management of the Qwen models served by the bundled local Ollama."""
+
 from __future__ import annotations
 
 import json
@@ -7,7 +8,6 @@ import threading
 import urllib.error
 import urllib.request
 
-
 OLLAMA_BASE = os.environ.get("EL_GRANDE_OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 MODELS = {
     "qwen3:0.6b": {"label": "Qwen3 0.6B — lightest", "size": "about 0.5 GB"},
@@ -15,13 +15,17 @@ MODELS = {
     "qwen3:4b": {"label": "Qwen3 4B — balanced", "size": "about 2.5 GB"},
     "qwen3:8b": {"label": "Qwen3 8B — largest", "size": "about 5.2 GB"},
 }
+
 _lock = threading.Lock()
 _job = {"state": "idle", "model": "", "status": "", "completed": 0, "total": 0, "error": ""}
 
 
 def _request(path: str, *, data: bytes | None = None, timeout: int = 15):
-    req = urllib.request.Request(OLLAMA_BASE + path, data=data,
-                                 headers={"Content-Type": "application/json"} if data is not None else {})
+    req = urllib.request.Request(
+        OLLAMA_BASE + path,
+        data=data,
+        headers={"Content-Type": "application/json"} if data is not None else {},
+    )
     return urllib.request.urlopen(req, timeout=timeout)
 
 
@@ -38,8 +42,10 @@ def _runtime_status() -> dict:
     try:
         with open(path, encoding="utf-8") as status_file:
             lines = status_file.read().splitlines()
-        return {"runtime_state": lines[0] if lines else "",
-                "runtime_error": lines[1] if len(lines) > 1 else ""}
+        return {
+            "runtime_state": lines[0] if lines else "",
+            "runtime_error": lines[1] if len(lines) > 1 else "",
+        }
     except OSError:
         return {"runtime_state": "", "runtime_error": ""}
 
@@ -55,9 +61,19 @@ def status() -> dict:
         installed = []
     runtime = _runtime_status()
     from office_settings import existing
-    selected = (existing().get("EL_GRANDE_QWEN_MODEL") or os.environ.get("EL_GRANDE_QWEN_MODEL") or "qwen3:4b")
-    return {"models": MODELS, "installed": installed, "selected": selected, "job": job,
-            "ollama_error": error, **runtime}
+    selected = (
+        existing().get("EL_GRANDE_QWEN_MODEL")
+        or os.environ.get("EL_GRANDE_QWEN_MODEL")
+        or "qwen3:4b"
+    )
+    return {
+        "models": MODELS,
+        "installed": installed,
+        "selected": selected,
+        "job": job,
+        "ollama_error": error,
+        **runtime,
+    }
 
 
 def _activate_model(model: str) -> None:
@@ -105,15 +121,40 @@ def start_pull(model: str) -> tuple[bool, str]:
     if model not in MODELS:
         return False, "Choose one of the listed Qwen3 models."
     try:
-        _installed_models()
+        installed = _installed_models()
     except (OSError, ValueError, urllib.error.URLError):
         runtime = _runtime_status()
         detail = runtime.get("runtime_error", "")
-        return False, "El Grande's bundled Ollama runtime is not ready." + (" " + detail if detail else " Start it here, then check again.")
+        return (
+            False,
+            "El Grande's bundled Ollama runtime is not ready."
+            + (" " + detail if detail else " Start it here, then check again."),
+        )
+    if model in installed or f"{model}:latest" in installed:
+        from office_settings import save
+        save({"EL_GRANDE_QWEN_MODEL": model})
+        _activate_model(model)
+        with _lock:
+            _job = {
+                "state": "complete",
+                "model": model,
+                "status": "Model already installed and selected",
+                "completed": 1,
+                "total": 1,
+                "error": "",
+            }
+        return True, f"{model} is already installed and is now active."
     with _lock:
         if _job["state"] == "running":
             return False, "A model download is already running."
-        _job = {"state": "running", "model": model, "status": "Connecting to Ollama", "completed": 0, "total": 0, "error": ""}
+        _job = {
+            "state": "running",
+            "model": model,
+            "status": "Connecting to Ollama",
+            "completed": 0,
+            "total": 0,
+            "error": "",
+        }
     thread = threading.Thread(target=_pull_worker, args=(model,), name="qwen-model-pull", daemon=True)
     thread.start()
     return True, "Model download started."

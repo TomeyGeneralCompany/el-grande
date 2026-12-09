@@ -906,11 +906,12 @@ def compose_emails(lead: dict, site_text: str, diagnostics: dict | None = None) 
     # Settings are stored in desk.env by the shop desk. Refresh that source of
     # truth at the point of use so an already-running Android/local process
     # cannot keep a stale empty sender email after the UI says it is saved.
-    try:
-        from config import reload_runtime_settings
-        reload_runtime_settings()
-    except (ImportError, OSError, ValueError):
-        pass
+    if not str(OUTREACH_IDENTITY.get("email") or "").strip():
+        try:
+            from config import reload_runtime_settings
+            reload_runtime_settings()
+        except (ImportError, OSError, ValueError):
+            pass
     if diagnostics is not None:
         diagnostics.clear()
     research = _make_research(lead, site_text)

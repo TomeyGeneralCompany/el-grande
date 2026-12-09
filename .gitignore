@@ -11,3 +11,5 @@ integrations/all_by_devoll/.env
 integrations/all_by_devoll/desk.env
 integrations/all_by_devoll/__pycache__/
 integrations/all_by_devoll/*.pyc
+android/app/src/main/jniLibs/arm64-v8a/libollama.so
+android/app/src/main/assets/ollama/ollama-arm64-v8a

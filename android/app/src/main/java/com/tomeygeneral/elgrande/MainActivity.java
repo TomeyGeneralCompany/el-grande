@@ -1,24 +1,30 @@
 package com.tomeygeneral.elgrande;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
-import android.graphics.Color;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.webkit.CookieManager;
-import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import com.chaquo.python.Python;
@@ -30,15 +36,22 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
     private static final String ROOT = "http://127.0.0.1:8765";
+    private static final int FILE_CHOOSER_REQUEST = 4101;
+    private static final int NOTIF_PERM_REQUEST = 4102;
+
     private WebView web;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static String processSession;
     private String session;
+    private ValueCallback<Uri[]> filePathCallback;
 
-    @Override public void onCreate(Bundle state) {
+    @Override
+    public void onCreate(Bundle state) {
         super.onCreate(state);
         synchronized (MainActivity.class) {
             if (processSession == null) {
@@ -51,6 +64,12 @@ public class MainActivity extends Activity {
             session = processSession;
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIF_PERM_REQUEST);
+        }
+
         FrameLayout frame = new FrameLayout(this);
         web = new WebView(this);
         frame.addView(web);
@@ -61,22 +80,44 @@ public class MainActivity extends Activity {
         setContentView(frame);
         startBundledOllama(false);
 
-        web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setAllowFileAccess(false);
-        web.getSettings().setAllowContentAccess(false);
-        web.getSettings().setDomStorageEnabled(false);
-        web.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.addJavascriptInterface(new OllamaBridge(), "ElGrandeNative");
         WebView.setWebContentsDebuggingEnabled(false);
         CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setCookie(ROOT, "eg_session=" + session +
-                "; Path=/; HttpOnly; SameSite=Strict", ignored -> CookieManager.getInstance().flush());
+        CookieManager.getInstance().setCookie(ROOT, "eg_session=" + session
+                + "; Path=/; HttpOnly; SameSite=Strict", ignored -> CookieManager.getInstance().flush());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                try {
+                    startActivityForResult(params.createIntent(), FILE_CHOOSER_REQUEST);
+                    return true;
+                } catch (Exception ex) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri uri = req.getUrl();
                 if (isInternalAppUrl(uri)) return false;
-                try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
-                catch (Exception ex) { Toast.makeText(MainActivity.this, "No app available for link", Toast.LENGTH_LONG).show(); }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (Exception ex) {
+                    Toast.makeText(MainActivity.this, "No app available for link", Toast.LENGTH_LONG).show();
+                }
                 return true;
             }
         });
@@ -91,33 +132,55 @@ public class MainActivity extends Activity {
             copyOutreachPages();
         } catch (IOException error) {
             new AlertDialog.Builder(this)
-                .setTitle("El Grande could not start")
-                .setMessage("The bundled inbox screens could not be opened: " + error.getMessage())
-                .setPositiveButton("Close", (d, w) -> finish()).show();
+                    .setTitle("El Grande could not start")
+                    .setMessage("The bundled inbox screens could not be opened: " + error.getMessage())
+                    .setPositiveButton("Close", (d, w) -> finish()).show();
             return;
         }
         new Thread(() -> {
             try {
                 Python.getInstance().getModule("mobile_server")
-                    .callAttr("start", getFilesDir().getAbsolutePath(), session);
+                        .callAttr("start", getFilesDir().getAbsolutePath(), session);
                 pollReady(0, loading);
             } catch (Exception error) {
                 ui.post(() -> new AlertDialog.Builder(this)
-                    .setTitle("El Grande could not start")
-                    .setMessage(error.toString())
-                    .setPositiveButton("Close", (d, w) -> finish()).show());
+                        .setTitle("El Grande could not start")
+                        .setMessage(error.toString())
+                        .setPositiveButton("Close", (d, w) -> finish()).show());
             }
         }, "python-start").start();
     }
 
-    private void startBundledOllama() {
-        startBundledOllama(true);
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == FILE_CHOOSER_REQUEST) {
+            ValueCallback<Uri[]> cb = filePathCallback;
+            filePathCallback = null;
+            if (cb == null) return;
+            if (resultCode != RESULT_OK || data == null) {
+                cb.onReceiveValue(null);
+                return;
+            }
+            List<Uri> uris = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            cb.onReceiveValue(uris.isEmpty() ? null : uris.toArray(new Uri[0]));
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     private void startBundledOllama(boolean announce) {
         try {
             Intent intent = new Intent(this, OllamaRuntimeService.class);
-            androidx.core.content.ContextCompat.startForegroundService(this, intent);
+            ContextCompat.startForegroundService(this, intent);
             if (announce) Toast.makeText(this, "Starting Ollama bundled with El Grande…", Toast.LENGTH_LONG).show();
         } catch (Exception error) {
             Toast.makeText(this, "Could not start bundled Ollama: " + error.getMessage(), Toast.LENGTH_LONG).show();
@@ -125,12 +188,14 @@ public class MainActivity extends Activity {
     }
 
     public final class OllamaBridge {
-        @JavascriptInterface public void startOllama() {
+        @JavascriptInterface
+        public void startOllama() {
             ui.post(() -> startBundledOllama(true));
         }
     }
 
-    @Override protected void onResume() {
+    @Override
+    protected void onResume() {
         super.onResume();
         if (web != null) {
             web.postDelayed(() -> web.evaluateJavascript(
@@ -139,20 +204,25 @@ public class MainActivity extends Activity {
     }
 
     private void pollReady(int tries, ProgressBar loading) {
-        if (tries >= 80) {
-            ui.post(() -> new AlertDialog.Builder(this).setTitle("Startup failed")
-                .setMessage("Local job desk did not become ready. Check Android app logs.")
-                .setPositiveButton("Close", (d, w) -> finish()).show());
+        if (tries > 120) {
+            ui.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("El Grande could not start")
+                    .setMessage("The local El Grande services did not respond in time.")
+                    .setPositiveButton("Close", (d, w) -> finish()).show());
+            return;
+        }
+        if (localServiceReady(8765, "/health", true) && localServiceReady(5050, "/", false)) {
+            ui.post(() -> {
+                loading.setVisibility(View.GONE);
+                web.loadUrl(ROOT + "/");
+            });
             return;
         }
         try {
-            if (localServiceReady(8765, "/ready", true)
-                    && localServiceReady(5050, "/", false)) {
-                ui.post(() -> { loading.setVisibility(View.GONE); web.loadUrl(ROOT + "/"); });
-                return;
-            }
-        } catch (Exception ignored) { }
-        try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+            Thread.sleep(250);
+        } catch (InterruptedException ignored) {
+            return;
+        }
         pollReady(tries + 1, loading);
     }
 
@@ -209,7 +279,9 @@ public class MainActivity extends Activity {
                     byte[] buffer = new byte[8192];
                     int n;
                     while ((n = in.read(buffer)) != -1) target.write(buffer, 0, n);
-                } finally { conn.disconnect(); }
+                } finally {
+                    conn.disconnect();
+                }
                 Uri shareUri = FileProvider.getUriForFile(this, getPackageName() + ".files", out);
                 Intent send = new Intent(Intent.ACTION_SEND);
                 send.setType("application/pdf");
@@ -223,11 +295,14 @@ public class MainActivity extends Activity {
         }, "invoice-share").start();
     }
 
-    @Override public void onBackPressed() {
-        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+    @Override
+    public void onBackPressed() {
+        if (web.canGoBack()) web.goBack();
+        else super.onBackPressed();
     }
 
-    @Override protected void onDestroy() {
+    @Override
+    protected void onDestroy() {
         if (web != null) web.destroy();
         super.onDestroy();
     }
