@@ -10,11 +10,14 @@ import android.os.IBinder;
 import android.util.Log;
 
 import java.io.File;
+import java.io.BufferedReader;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -25,6 +28,8 @@ public class OllamaRuntimeService extends Service {
     private static final int NOTIFICATION_ID = 8401;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile Process process;
+    private volatile Thread outputDrainer;
+    private volatile String lastOutput = "";
 
     @Override public void onCreate() {
         super.onCreate();
@@ -39,31 +44,28 @@ public class OllamaRuntimeService extends Service {
 
     private void startOllama(int startId) {
         if (isProcessRunning()) return;
-        File runtimeDir = new File(getFilesDir(), "ollama/runtime");
-        writeRuntimeStatus(runtimeDir, "starting", "Preparing the bundled Ollama runtime.");
+        File statusDir = new File(getFilesDir(), "ollama/runtime");
+        File binaryDir = new File(getFilesDir(), "bin/arm64-v8a");
+        writeRuntimeStatus(statusDir, "starting", "Preparing the bundled Ollama runtime.");
         try {
             if (isLocalOllamaAlreadyRunning()) {
-                writeRuntimeStatus(runtimeDir, "ready", "A local Ollama API is already responding.");
+                writeRuntimeStatus(statusDir, "ready", "A local Ollama API is already responding.");
                 stopSelf(startId);
                 return;
             }
             if (!"arm64-v8a".equals(Build.SUPPORTED_ABIS[0])) {
                 throw new IOException("This bundled Ollama runtime requires a 64-bit ARM phone.");
             }
-            File homeDir = new File(getFilesDir(), "ollama/home");
-            File modelsDir = new File(getFilesDir(), "ollama/models");
-            File tempDir = new File(getCacheDir(), "ollama/tmp");
-            ensureDirectory(runtimeDir);
-            ensureDirectory(homeDir);
-            ensureDirectory(modelsDir);
-            ensureDirectory(tempDir);
+            File homeDir = getFilesDir();
+            ensureDirectory(binaryDir);
+            migrateLegacyModels();
 
             String bundledVersion = readAssetText("ollama/version.txt").trim();
-            File executable = new File(runtimeDir, "ollama");
-            File versionFile = new File(runtimeDir, "version.txt");
+            File executable = new File(binaryDir, "ollama");
+            File versionFile = new File(binaryDir, "version.txt");
             String installedVersion = versionFile.isFile() ? readFileText(versionFile).trim() : "";
             if (!executable.isFile() || !bundledVersion.equals(installedVersion)) {
-                File staged = new File(runtimeDir, "ollama.new");
+                File staged = new File(binaryDir, "ollama.new");
                 copyAsset("ollama/ollama-arm64-v8a", staged);
                 if (!staged.setExecutable(true, true)) {
                     staged.delete();
@@ -83,38 +85,45 @@ public class OllamaRuntimeService extends Service {
             }
 
             ProcessBuilder builder = new ProcessBuilder(executable.getAbsolutePath(), "serve");
-            builder.directory(runtimeDir);
+            builder.directory(getFilesDir());
             builder.environment().put("HOME", homeDir.getAbsolutePath());
-            builder.environment().put("OLLAMA_MODELS", modelsDir.getAbsolutePath());
             builder.environment().put("OLLAMA_HOST", "127.0.0.1:11434");
-            builder.environment().put("OLLAMA_NO_CLOUD", "1");
-            builder.environment().put("TMPDIR", tempDir.getAbsolutePath());
+            builder.environment().put("OLLAMA_DEBUG", "1");
             String nativeLibraries = getApplicationInfo().nativeLibraryDir;
             String oldLibraryPath = builder.environment().get("LD_LIBRARY_PATH");
             builder.environment().put("LD_LIBRARY_PATH", nativeLibraries
                     + (oldLibraryPath == null || oldLibraryPath.isEmpty() ? "" : ":" + oldLibraryPath));
+            builder.redirectErrorStream(true);
 
             Process started = builder.start();
             started.getOutputStream().close();
             process = started;
-            writeRuntimeStatus(runtimeDir, "starting", "Ollama process started; waiting for its local API.");
+            lastOutput = "";
+            writeRuntimeStatus(statusDir, "starting", "Ollama process started; waiting for its local API.");
             drainOutput(started);
             monitorExit(started, startId);
         } catch (Exception error) {
             Log.e(TAG, "Bundled Ollama failed to start", error);
-            writeRuntimeStatus(runtimeDir, "failed", error.getClass().getSimpleName() + ": " + error.getMessage());
+            writeRuntimeStatus(statusDir, "failed", error.getClass().getSimpleName() + ": " + error.getMessage());
             stopSelf(startId);
         }
     }
 
     private void drainOutput(Process child) {
         Thread drainer = new Thread(() -> {
-            byte[] buffer = new byte[8192];
-            try (InputStream stream = child.getInputStream()) {
-                while (stream.read(buffer) != -1) { /* Keep the server's output pipe drained. */ }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    child.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.trim().isEmpty()) {
+                        lastOutput = line.length() > 1200 ? line.substring(line.length() - 1200) : line;
+                        Log.i(TAG, lastOutput);
+                    }
+                }
             } catch (IOException ignored) { }
         }, "ollama-output-drain");
         drainer.setDaemon(true);
+        outputDrainer = drainer;
         drainer.start();
     }
 
@@ -122,9 +131,12 @@ public class OllamaRuntimeService extends Service {
         Thread monitor = new Thread(() -> {
             try {
                 int code = child.waitFor();
+                Thread drainer = outputDrainer;
+                if (drainer != null) drainer.join(1500);
                 Log.e(TAG, "Bundled Ollama exited with code " + code);
+                String detail = lastOutput.isEmpty() ? "No output was produced." : "Last output: " + lastOutput;
                 writeRuntimeStatus(new File(getFilesDir(), "ollama/runtime"), "failed",
-                        "Ollama exited with code " + code + ".");
+                        "Ollama exited with code " + code + ". " + detail);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -156,6 +168,17 @@ public class OllamaRuntimeService extends Service {
             return true;
         } catch (IOException unavailable) {
             return false;
+        }
+    }
+
+    private void migrateLegacyModels() {
+        File oldModels = new File(getFilesDir(), "ollama/models");
+        File newModels = new File(getFilesDir(), ".ollama/models");
+        if (!oldModels.isDirectory() || newModels.exists()) return;
+        File parent = newModels.getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        if (!oldModels.renameTo(newModels)) {
+            Log.w(TAG, "Could not move the existing Ollama model directory; leaving it intact.");
         }
     }
 
