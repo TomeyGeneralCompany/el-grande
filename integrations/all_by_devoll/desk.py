@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -81,6 +82,31 @@ estimate_lock = threading.Lock()
 estimate_ticket = None
 CENT = Decimal("0.01")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+def _reload_or_restart_outreach(autosend_enabled=False, try_only=False):
+    """Apply updated outreach settings in-process on Android/embedded or via systemd on Linux desktop."""
+    if os.environ.get("EL_GRANDE_EMBEDDED") == "1" or shutil.which("systemctl") is None:
+        try:
+            import config as _outreach_cfg
+            if hasattr(_outreach_cfg, "reload_runtime_settings"):
+                _outreach_cfg.reload_runtime_settings()
+        except Exception:
+            pass
+        return True
+    verb = "try-restart" if try_only else "restart"
+    try:
+        restarted = subprocess.run(
+            ["systemctl", "--user", verb, "el-grande-outreach.service"],
+            capture_output=True, text=True, timeout=15)
+        if not try_only and restarted.returncode:
+            return False
+        if autosend_enabled:
+            subprocess.run(
+                ["systemctl", "--user", "enable", "--now", "el-grande-outreach-send.timer"],
+                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return try_only
+    return True
+
 log = logging.getLogger("all-by-devoll")
 
 SCHEMA = """
@@ -1294,8 +1320,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path=="/settings":
             nonce=secrets.token_urlsafe(16)
+            q=parse_qs(urlsplit(self.path).query)
             page=office_settings.page(office_settings.existing(),
-                                      parse_qs(urlsplit(self.path).query).get("status",[""])[0],nonce=nonce)
+                                      q.get("status",[""])[0],nonce=nonce,
+                                      detail=q.get("detail",[""])[0])
             csp=("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
                  "script-src 'nonce-"+nonce+"'; connect-src 'self'; form-action 'self'; "
                  "base-uri 'none'; frame-ancestors 'none'")
@@ -2131,12 +2159,7 @@ class Handler(BaseHTTPRequestHandler):
                     safe_draft={**office_settings.existing(),
                                 **{k:v for k,v in data.items() if "PASSWORD" not in k}}
                     return self._render_setup(safe_draft,error=str(err),code=400)
-                try:
-                    subprocess.run(
-                        ["systemctl","--user","try-restart","el-grande-outreach.service"],
-                        capture_output=True,text=True,timeout=15)
-                except (OSError,subprocess.SubprocessError):
-                    pass
+                _reload_or_restart_outreach(try_only=True)
                 return self.redirect("/?status=setup-complete")
             if path=="/setup/test-email":
                 safe_draft={**office_settings.existing(),
@@ -2178,12 +2201,7 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("activate_now")=="1":
                         email_templates.activate_template(saved_tpl["id"])
                         status_flag="saved-activated"
-                        try:
-                            subprocess.run(
-                                ["systemctl","--user","restart","el-grande-outreach.service"],
-                                capture_output=True,text=True,timeout=15)
-                        except (OSError,subprocess.SubprocessError):
-                            pass
+                        _reload_or_restart_outreach(try_only=True)
                 except PermissionError:
                     raise
                 except (ValueError,OSError) as ex:
@@ -2200,12 +2218,7 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("activate_now")=="1":
                         email_templates.activate_template(saved_tpl["id"])
                         status_flag="saved-activated"
-                        try:
-                            subprocess.run(
-                                ["systemctl","--user","restart","el-grande-outreach.service"],
-                                capture_output=True,text=True,timeout=15)
-                        except (OSError,subprocess.SubprocessError):
-                            pass
+                        _reload_or_restart_outreach(try_only=True)
                 except PermissionError:
                     raise
                 except (ValueError,OSError) as ex:
@@ -2219,12 +2232,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/settings/templates/activate":
                 try:
                     email_templates.activate_template(data.get("id",""))
-                    try:
-                        subprocess.run(
-                            ["systemctl","--user","restart","el-grande-outreach.service"],
-                            capture_output=True,text=True,timeout=15)
-                    except (OSError,subprocess.SubprocessError):
-                        pass
+                    _reload_or_restart_outreach(try_only=True)
                 except PermissionError:
                     raise
                 except (ValueError,OSError) as ex:
@@ -2245,18 +2253,11 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/settings/save-outreach":
                 try:
                     saved=office_settings.save(data)
-                    restarted=subprocess.run(
-                        ["systemctl","--user","restart","el-grande-outreach.service"],
-                        capture_output=True,text=True,timeout=15)
-                    if restarted.returncode:
-                        return self.redirect("/settings?status=outreach-failed")
-                    if saved.get("OUTREACH_AUTOSEND_ENABLED")=="1":
-                        subprocess.run(
-                            ["systemctl","--user","enable","--now","el-grande-outreach-send.timer"],
-                            capture_output=True,text=True,timeout=15)
                 except PermissionError:
                     raise
-                except (ValueError,OSError,subprocess.SubprocessError):
+                except (ValueError,OSError) as err:
+                    return self.redirect("/settings?"+urlencode({"status":"outreach-failed","detail":str(err)[:180]}))
+                if not _reload_or_restart_outreach(autosend_enabled=saved.get("OUTREACH_AUTOSEND_ENABLED")=="1"):
                     return self.redirect("/settings?status=outreach-failed")
                 return self.redirect("/settings?status=outreach-saved")
             if path=="/settings/save-bank":

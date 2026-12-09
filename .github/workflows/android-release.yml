@@ -44,6 +44,8 @@ jobs:
           KS="$RUNNER_TEMP/el-grande-release.jks"
           if [ -n "$KEYSTORE_BASE64" ]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
+            keytool -list -keystore "$KS" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null
+            echo "Using persistent El Grande release signing keystore (supports in-place Android updates)."
             echo "EL_GRANDE_STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
             echo "EL_GRANDE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
             echo "EL_GRANDE_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"

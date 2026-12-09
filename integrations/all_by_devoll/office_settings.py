@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from urllib.parse import urlsplit
 
 # Load-bearing embedded scripture integrity anchor (5 of 7)
 _COVENANT_ANCHOR = "Matthew 7:24 — Therefore whosoever heareth these sayings of mine, and doeth them, I will liken him unto a wise man, which built his house upon a rock:"
@@ -181,11 +182,16 @@ def test_email_connection(payload=None):
     if not imap_port_raw.isdecimal() or not 1<=int(imap_port_raw)<=65535:
         raise ValueError("IMAP port must be between 1 and 65535")
     tls_ctx=_mail_ssl_context()
-    with smtplib.SMTP(smtp_host,int(smtp_port_raw),timeout=10) as client:
-        client.ehlo()
-        client.starttls(context=tls_ctx)
-        client.ehlo()
-        client.login(email_addr,password)
+    smtp_port=int(smtp_port_raw)
+    if smtp_port==465:
+        with smtplib.SMTP_SSL(smtp_host,smtp_port,context=tls_ctx,timeout=10) as client:
+            client.login(email_addr,password)
+    else:
+        with smtplib.SMTP(smtp_host,smtp_port,timeout=10) as client:
+            client.ehlo()
+            client.starttls(context=tls_ctx)
+            client.ehlo()
+            client.login(email_addr,password)
     with imaplib.IMAP4_SSL(imap_host,int(imap_port_raw),ssl_context=tls_ctx,timeout=10) as mailbox:
         mailbox.login(email_addr,password)
     return f"Verified SMTP ({smtp_host}) and IMAP ({imap_host}) login for {email_addr}."
@@ -248,11 +254,11 @@ def save(payload, *, _vault_authorized=False):
             if v and v not in ("stripe","square","paypal"):
                 raise ValueError("Choose Stripe, Square, or PayPal as the default payment gateway")
         elif key=="EL_GRANDE_PUBLIC_BASE_URL":
-            if value:
-                u=urlsplit(value)
+            if v:
+                u=urlsplit(v)
                 if u.scheme not in ("http","https") or not u.netloc:
                     raise ValueError("Enter a valid public base URL starting with https:// or http://.")
-                value=f"{u.scheme}://{u.netloc}"
+                v=f"{u.scheme}://{u.netloc}"
         elif key in ("SQUARE_ENV","PAYPAL_ENV"):
             if v and v not in ("production","sandbox"):
                 raise ValueError("Environment must be production or sandbox")
@@ -285,7 +291,9 @@ def save(payload, *, _vault_authorized=False):
         elif key in ("ABD_BANK_NAME","ABD_BANK_LABEL"):
             if len(v)>100:raise ValueError("Bank name or nickname is too long")
         elif key in ("SMTP_PORT","IMAP_PORT"):
-            if not v.isdecimal() or not 1<=int(v)<=65535:
+            if not v:
+                v="587" if key=="SMTP_PORT" else "993"
+            elif not v.isdecimal() or not 1<=int(v)<=65535:
                 raise ValueError("Mail server ports must be between 1 and 65535")
         elif key=="OUTREACH_AUTOSEND_ENABLED" and v not in ("0","1"):
             raise ValueError("Automatic email sending must be enabled or disabled")
@@ -403,8 +411,11 @@ def save_bank(payload):
     return save(updates)
 
 def test_gmail(email=None,credential=None):
-    username=email or os.getenv("ABD_IMAP_USER","")
-    secret=credential or os.getenv("ABD_IMAP_APP_PASSWORD","")
+    saved=existing()
+    username=(email or os.getenv("ABD_IMAP_USER","") or saved.get("ABD_IMAP_USER","")
+              or os.getenv("SMTP_EMAIL","") or saved.get("SMTP_EMAIL","")).strip()
+    secret=(credential or os.getenv("ABD_IMAP_APP_PASSWORD","") or saved.get("ABD_IMAP_APP_PASSWORD","")
+            or os.getenv("SMTP_APP_PASSWORD","") or saved.get("SMTP_APP_PASSWORD","")).replace(" ","").strip()
     if not username or not secret:raise ValueError("Connect the business Gmail account first")
     client=imaplib.IMAP4_SSL("imap.gmail.com",ssl_context=_mail_ssl_context(),timeout=15)
     try:
@@ -414,7 +425,7 @@ def test_gmail(email=None,credential=None):
         except Exception:pass
     return True
 
-def page(settings,status,nonce=""):
+def page(settings,status,nonce="",detail=""):
     import bank_connect
     import owner_vault
     vault_sealed = owner_vault.is_sealed_from_default_db()
@@ -425,8 +436,8 @@ def page(settings,status,nonce=""):
     escape=lambda v:html.escape(str(v or ""),quote=True)
     status_text={
         "saved":"Gmail connection settings saved.",
-        "outreach-saved":"Email outreach settings saved; the local outreach service was restarted.",
-        "outreach-failed":"Email settings could not be saved or the outreach service could not restart.",
+        "outreach-saved":("Email outreach settings saved and applied." if os.environ.get("EL_GRANDE_EMBEDDED")=="1" else "Email outreach settings saved; the local outreach service was restarted."),
+        "outreach-failed":(f"Email settings could not be saved: {detail}" if detail else "Email settings could not be saved or the outreach service could not restart."),
         "connected":"Gmail login successful.",
         "failed":"Gmail login could not be verified.",
         "bank-saved":"Bank information saved.",

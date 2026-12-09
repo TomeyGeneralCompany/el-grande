@@ -145,12 +145,18 @@ def send_email(to_email: str, subject: str, body: str, *,
     last_err = ""
     for attempt in range(1, max(1, int(attempts)) + 1):
         try:
-            with smtplib.SMTP(host, port, timeout=float(SMTP.get("timeout_s", 20.0))) as client:
-                client.ehlo()
-                client.starttls(context=_ssl_context())
-                client.ehlo()
-                client.login(from_email, password)
-                client.sendmail(from_email, [to_email], msg.as_string())
+            timeout_s = float(SMTP.get("timeout_s", 20.0))
+            if port == 465:
+                with smtplib.SMTP_SSL(host, port, context=_ssl_context(), timeout=timeout_s) as client:
+                    client.login(from_email, password)
+                    client.sendmail(from_email, [to_email], msg.as_string())
+            else:
+                with smtplib.SMTP(host, port, timeout=timeout_s) as client:
+                    client.ehlo()
+                    client.starttls(context=_ssl_context())
+                    client.ehlo()
+                    client.login(from_email, password)
+                    client.sendmail(from_email, [to_email], msg.as_string())
             return SendResult(status="sent")
         except _PERMANENT_ERRORS as exc:
             return SendResult(status="failed", error=f"Recipient refused: {exc}")
