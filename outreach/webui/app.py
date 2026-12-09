@@ -94,6 +94,7 @@ def _run_embedded_job_in_thread(cmd: list[str], label: str):
         script_idx = next((i for i, a in enumerate(cmd) if str(a).endswith(".py")), -1)
         if script_idx < 0:
             raise RuntimeError(f"Unsupported command: {cmd}")
+        _refresh_embedded_config()
         script_name = Path(cmd[script_idx]).stem
         script_args = list(cmd[script_idx + 1:])
         mod = importlib.import_module(script_name)
@@ -456,8 +457,9 @@ def outreach_autopilot_stop():
         return jsonify({"ok": False, "error": str(exc)}), 400
 
     os.environ["OUTREACH_AUTOSEND_ENABLED"] = "0"
-    _systemctl_user("disable", "--now", "el-grande-outreach-send.timer")
-    _systemctl_user("stop", "el-grande-outreach-send.service")
+    if os.environ.get("EL_GRANDE_EMBEDDED") != "1":
+        _systemctl_user("disable", "--now", "el-grande-outreach-send.timer")
+        _systemctl_user("stop", "el-grande-outreach-send.service")
 
     stopped_proc = False
     with _run["lock"]:

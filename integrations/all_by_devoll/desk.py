@@ -290,12 +290,14 @@ def parse_request(msg):
     return fields,(plain or markup)[:15000]
 
 def import_mailbox_once():
-    mailbox_user=os.getenv("ABD_IMAP_USER","")
-    mailbox_secret=os.getenv("ABD_IMAP_APP_PASSWORD","")
+    saved=office_settings.existing()
+    mailbox_user=(os.getenv("ABD_IMAP_USER","") or saved.get("ABD_IMAP_USER","") or os.getenv("SMTP_EMAIL","") or saved.get("SMTP_EMAIL","")).strip()
+    mailbox_secret=(os.getenv("ABD_IMAP_APP_PASSWORD","") or saved.get("ABD_IMAP_APP_PASSWORD","") or os.getenv("SMTP_APP_PASSWORD","") or saved.get("SMTP_APP_PASSWORD","")).replace(" ","").strip()
     if not (mailbox_user and mailbox_secret):
         return 0
     count=0
-    conn=imaplib.IMAP4_SSL(IMAP_HOST)
+    host=(os.getenv("ABD_IMAP_HOST","") or saved.get("IMAP_HOST","") or IMAP_HOST or "imap.gmail.com").strip()
+    conn=imaplib.IMAP4_SSL(host,ssl_context=office_settings._mail_ssl_context(),timeout=20)
     try:
         conn.login(mailbox_user, mailbox_secret)
         result,_=conn.select(IMAP_FOLDER,readonly=True)

@@ -10,8 +10,8 @@ android {
         applicationId 'com.tomeygeneral.elgrande'
         minSdk 24
         targetSdk 35
-        versionCode 180302
-        versionName '0.18.29-android.12'
+        versionCode 180303
+        versionName '0.18.30-android.13'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {
