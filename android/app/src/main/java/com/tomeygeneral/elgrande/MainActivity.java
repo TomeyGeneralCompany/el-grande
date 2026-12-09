@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
                 android.view.Gravity.CENTER);
         frame.addView(loading, lp);
         setContentView(frame);
+        startBundledOllama(false);
 
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -72,7 +73,7 @@ public class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri uri = req.getUrl();
                 if ("elgrande".equals(uri.getScheme()) && "start-ollama".equals(uri.getHost())) {
-                    openOllamaCompanion();
+                    startBundledOllama();
                     return true;
                 }
                 if (isInternalAppUrl(uri)) return false;
@@ -111,15 +112,17 @@ public class MainActivity extends Activity {
         }, "python-start").start();
     }
 
-    private void openOllamaCompanion() {
-        Intent intent = getPackageManager().getLaunchIntentForPackage("io.kindbrave.ollamaserver");
-        if (intent == null) {
-            Toast.makeText(this, "Ollama Server is not installed on this phone", Toast.LENGTH_LONG).show();
-            return;
-        }
-        try { startActivity(intent); }
-        catch (Exception error) {
-            Toast.makeText(this, "Could not open Ollama Server: " + error.getMessage(), Toast.LENGTH_LONG).show();
+    private void startBundledOllama() {
+        startBundledOllama(true);
+    }
+
+    private void startBundledOllama(boolean announce) {
+        try {
+            Intent intent = new Intent(this, OllamaRuntimeService.class);
+            androidx.core.content.ContextCompat.startForegroundService(this, intent);
+            if (announce) Toast.makeText(this, "Starting Ollama bundled with El Grande…", Toast.LENGTH_LONG).show();
+        } catch (Exception error) {
+            Toast.makeText(this, "Could not start bundled Ollama: " + error.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 

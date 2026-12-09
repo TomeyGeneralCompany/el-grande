@@ -60,9 +60,9 @@ def start(home, token):
     os.environ["OUTREACH_WEBUI_DIR"] = str(outreach_home / "webui")
     os.environ["EL_GRANDE_EMBEDDED"] = "1"
     os.environ["PORT"] = "5050"
-    # Restore the local Qwen controller on Android. OllamaServer for Android
-    # supplies the local Ollama API; El Grande owns the authenticated controller
-    # and its durable task database just as it does on desktop.
+    # Restore the local Qwen controller on Android. The Android activity starts
+    # El Grande's bundled Ollama foreground service; El Grande owns the
+    # authenticated controller and its durable task database just as on desktop.
     os.environ["EL_GRANDE_QWEN_MODEL"] = "qwen3:4b"
     # Keep the operator's in-app model choice active after closing and reopening El Grande.
     model_settings = Path(os.environ["OUTLEAD_ENV_FILE"])

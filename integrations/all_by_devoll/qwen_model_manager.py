@@ -93,7 +93,7 @@ def start_pull(model: str) -> tuple[bool, str]:
     try:
         _installed_models()
     except (OSError, ValueError, urllib.error.URLError):
-        return False, "Ollama Server is not running. Open it and start the local service, then check again."
+        return False, "El Grande's bundled Ollama runtime is starting or stopped. Start it here, then check again."
     with _lock:
         if _job["state"] == "running":
             return False, "A model download is already running."
