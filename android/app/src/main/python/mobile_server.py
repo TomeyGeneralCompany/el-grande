@@ -135,6 +135,9 @@ def start(home, token):
     os.environ["EL_GRANDE_OLLAMA_URL"] = "http://127.0.0.1:11434/api/chat"
     os.environ["EL_GRANDE_OLLAMA_RUNTIME_STATUS"] = str(Path(home) / "ollama" / "runtime" / "status.txt")
     os.environ["EL_GRANDE_OLLAMA_MODELS"] = str(Path(home) / ".ollama" / "models")
+    # Match mobile RAM budget (4096 ctx + half-core threads) without touching controller stage gates
+    os.environ.setdefault("EL_GRANDE_QWEN_NUM_CTX", "4096")
+    os.environ.setdefault("EL_GRANDE_QWEN_NUM_THREADS", str(min(4, max(2, (os.cpu_count() or 4) // 2))))
     os.environ["EL_GRANDE_CONTROLLER_BIND"] = "127.0.0.1"
     os.environ["EL_GRANDE_CONTROLLER_PORT"] = "8766"
     os.environ["EL_GRANDE_CONTROLLER_URL"] = "http://127.0.0.1:8766"

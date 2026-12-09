@@ -174,9 +174,10 @@ public class OllamaRuntimeService extends Service {
             env.put("OLLAMA_HOST", "127.0.0.1:11434");
             env.put("OLLAMA_MAX_LOADED_MODELS", "1");
             env.put("OLLAMA_NUM_PARALLEL", "1");
-            env.put("OLLAMA_KEEP_ALIVE", "10m");
+            env.put("OLLAMA_CONTEXT_LENGTH", "4096");
+            env.put("OLLAMA_KEEP_ALIVE", "3m");
             env.put("OLLAMA_FLASH_ATTENTION", "0");
-            env.put("OLLAMA_DEBUG", "1");
+            env.put("OLLAMA_DEBUG", "0");
             env.put("HTTP_PROXY", proxyUrl);
             env.put("HTTPS_PROXY", proxyUrl);
             env.put("http_proxy", proxyUrl);
