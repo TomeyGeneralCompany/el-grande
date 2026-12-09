@@ -13,7 +13,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.concurrent.ExecutorService;
@@ -176,7 +175,7 @@ public class OllamaRuntimeService extends Service {
 
     private void copyAsset(String asset, File destination) throws IOException {
         try (InputStream input = getAssets().open(asset);
-             OutputStream output = new FileOutputStream(destination, false)) {
+             FileOutputStream output = new FileOutputStream(destination, false)) {
             byte[] buffer = new byte[1024 * 1024];
             int count;
             while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
