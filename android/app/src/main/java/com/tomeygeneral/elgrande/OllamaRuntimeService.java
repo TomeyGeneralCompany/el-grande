@@ -39,15 +39,17 @@ public class OllamaRuntimeService extends Service {
 
     private void startOllama(int startId) {
         if (isProcessRunning()) return;
+        File runtimeDir = new File(getFilesDir(), "ollama/runtime");
+        writeRuntimeStatus(runtimeDir, "starting", "Preparing the bundled Ollama runtime.");
         try {
             if (isLocalOllamaAlreadyRunning()) {
+                writeRuntimeStatus(runtimeDir, "ready", "A local Ollama API is already responding.");
                 stopSelf(startId);
                 return;
             }
             if (!"arm64-v8a".equals(Build.SUPPORTED_ABIS[0])) {
                 throw new IOException("This bundled Ollama runtime requires a 64-bit ARM phone.");
             }
-            File runtimeDir = new File(getFilesDir(), "ollama/runtime");
             File homeDir = new File(getFilesDir(), "ollama/home");
             File modelsDir = new File(getFilesDir(), "ollama/models");
             File tempDir = new File(getCacheDir(), "ollama/tmp");
@@ -95,10 +97,12 @@ public class OllamaRuntimeService extends Service {
             Process started = builder.start();
             started.getOutputStream().close();
             process = started;
+            writeRuntimeStatus(runtimeDir, "starting", "Ollama process started; waiting for its local API.");
             drainOutput(started);
             monitorExit(started, startId);
         } catch (Exception error) {
             Log.e(TAG, "Bundled Ollama failed to start", error);
+            writeRuntimeStatus(runtimeDir, "failed", error.getClass().getSimpleName() + ": " + error.getMessage());
             stopSelf(startId);
         }
     }
@@ -119,6 +123,8 @@ public class OllamaRuntimeService extends Service {
             try {
                 int code = child.waitFor();
                 Log.e(TAG, "Bundled Ollama exited with code " + code);
+                writeRuntimeStatus(new File(getFilesDir(), "ollama/runtime"), "failed",
+                        "Ollama exited with code " + code + ".");
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -190,6 +196,20 @@ public class OllamaRuntimeService extends Service {
         }
     }
 
+    private void writeRuntimeStatus(File directory, String state, String message) {
+        try {
+            ensureDirectory(directory);
+            File temporary = new File(directory, "status.txt.new");
+            File target = new File(directory, "status.txt");
+            String cleanMessage = message == null ? "" : message.replace('\n', ' ').replace('\r', ' ');
+            writeText(temporary, state + "\n" + cleanMessage + "\n");
+            if (target.exists() && !target.delete()) throw new IOException("Cannot replace Ollama status file.");
+            if (!temporary.renameTo(target)) throw new IOException("Cannot save Ollama status file.");
+        } catch (Exception error) {
+            Log.w(TAG, "Could not save Ollama runtime status", error);
+        }
+    }
+
     private void ensureDirectory(File directory) throws IOException {
         if (!directory.isDirectory() && !directory.mkdirs()) {
             throw new IOException("Could not create app storage for Ollama.");
@@ -223,7 +243,11 @@ public class OllamaRuntimeService extends Service {
         worker.shutdownNow();
         Process current = process;
         process = null;
-        if (current != null) current.destroy();
+        if (current != null) {
+            current.destroy();
+            writeRuntimeStatus(new File(getFilesDir(), "ollama/runtime"), "stopped",
+                    "The bundled Ollama service stopped.");
+        }
         super.onDestroy();
     }
 }

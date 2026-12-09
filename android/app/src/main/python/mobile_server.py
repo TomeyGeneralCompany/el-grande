@@ -74,6 +74,7 @@ def start(home, token):
                     os.environ["EL_GRANDE_QWEN_MODEL"] = saved_model
                 break
     os.environ["EL_GRANDE_OLLAMA_URL"] = "http://127.0.0.1:11434/api/chat"
+    os.environ["EL_GRANDE_OLLAMA_RUNTIME_STATUS"] = str(Path(home) / "ollama" / "runtime" / "status.txt")
     os.environ["EL_GRANDE_CONTROLLER_BIND"] = "127.0.0.1"
     os.environ["EL_GRANDE_CONTROLLER_PORT"] = "8766"
     os.environ["EL_GRANDE_CONTROLLER_URL"] = "http://127.0.0.1:8766"

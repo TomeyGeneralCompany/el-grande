@@ -31,6 +31,19 @@ def _installed_models() -> list[str]:
     return [item.get("name", "") for item in payload.get("models", []) if item.get("name")]
 
 
+def _runtime_status() -> dict:
+    path = os.environ.get("EL_GRANDE_OLLAMA_RUNTIME_STATUS")
+    if not path:
+        return {"runtime_state": "", "runtime_error": ""}
+    try:
+        with open(path, encoding="utf-8") as status_file:
+            lines = status_file.read().splitlines()
+        return {"runtime_state": lines[0] if lines else "",
+                "runtime_error": lines[1] if len(lines) > 1 else ""}
+    except OSError:
+        return {"runtime_state": "", "runtime_error": ""}
+
+
 def status() -> dict:
     with _lock:
         job = dict(_job)
@@ -40,10 +53,11 @@ def status() -> dict:
     except (OSError, ValueError, urllib.error.URLError) as exc:
         error = str(exc)[:240] or "Ollama did not respond"
         installed = []
+    runtime = _runtime_status()
     from office_settings import existing
     selected = (existing().get("EL_GRANDE_QWEN_MODEL") or os.environ.get("EL_GRANDE_QWEN_MODEL") or "qwen3:4b")
     return {"models": MODELS, "installed": installed, "selected": selected, "job": job,
-            "ollama_error": error}
+            "ollama_error": error, **runtime}
 
 
 def _activate_model(model: str) -> None:
@@ -93,7 +107,9 @@ def start_pull(model: str) -> tuple[bool, str]:
     try:
         _installed_models()
     except (OSError, ValueError, urllib.error.URLError):
-        return False, "El Grande's bundled Ollama runtime is starting or stopped. Start it here, then check again."
+        runtime = _runtime_status()
+        detail = runtime.get("runtime_error", "")
+        return False, "El Grande's bundled Ollama runtime is not ready." + (" " + detail if detail else " Start it here, then check again.")
     with _lock:
         if _job["state"] == "running":
             return False, "A model download is already running."
