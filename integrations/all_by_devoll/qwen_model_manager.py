@@ -25,17 +25,21 @@ def _request(path: str, *, data: bytes | None = None, timeout: int = 15):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+def _installed_models() -> list[str]:
+    with _request("/api/tags", timeout=5) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    return [item.get("name", "") for item in payload.get("models", []) if item.get("name")]
+
+
 def status() -> dict:
     with _lock:
         job = dict(_job)
-    installed = []
     error = ""
     try:
-        with _request("/api/tags") as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        installed = [item.get("name", "") for item in payload.get("models", []) if item.get("name")]
+        installed = _installed_models()
     except (OSError, ValueError, urllib.error.URLError) as exc:
         error = str(exc)[:240] or "Ollama did not respond"
+        installed = []
     from office_settings import existing
     selected = (existing().get("EL_GRANDE_QWEN_MODEL") or os.environ.get("EL_GRANDE_QWEN_MODEL") or "qwen3:4b")
     return {"models": MODELS, "installed": installed, "selected": selected, "job": job,
@@ -86,6 +90,10 @@ def start_pull(model: str) -> tuple[bool, str]:
     global _job
     if model not in MODELS:
         return False, "Choose one of the listed Qwen3 models."
+    try:
+        _installed_models()
+    except (OSError, ValueError, urllib.error.URLError):
+        return False, "Ollama Server is not running. Open it and start the local service, then check again."
     with _lock:
         if _job["state"] == "running":
             return False, "A model download is already running."

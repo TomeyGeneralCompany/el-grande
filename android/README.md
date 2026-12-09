@@ -2,7 +2,7 @@
 
 This Android app runs the current El Grande shop desk, outreach/inbox service, and authenticated Qwen controller from the repository's current source in local Python servers and SQLite databases. The APK includes the current inbox, email drafts, campaigns, email send/receive flows, and the Qwen controller. It is not the older 0.14.0 gold dashboard branch.
 
-The Android project uses Chaquopy and an embedded WebView for the existing app screens. The shop desk binds to phone loopback on port 8765, outreach/inbox binds to 5050, and the authenticated Qwen controller binds to 8766. Links between the local app screens stay in El Grande. Email actions use the configured Gmail SMTP/IMAP connection from the app's private settings. The Android build bundles `tzdata` so `America/Detroit` is available when the dashboard renders.
+The Android project uses Chaquopy and an embedded WebView for the existing app screens. The shop desk binds to phone loopback on port 8765, outreach/inbox binds to 5050, and the authenticated Qwen controller binds to 8766. Qwen model selection and downloads use the Ollama Server service on the phone's local API; the Settings card can open the installed companion to start that service, then refreshes when El Grande resumes. No model website is opened. Email actions use the configured Gmail SMTP/IMAP connection from the app's private settings. The Android build bundles `tzdata` so `America/Detroit` is available when the dashboard renders.
 
 ## Build
 

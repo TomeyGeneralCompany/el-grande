@@ -523,21 +523,24 @@ border-radius:9px;color:white;font-weight:700;list-style:none;display:inline-blo
     )
     qwen_section=(
         '<section id="qwen-models"><h2>Local Qwen model</h2>'
-        '<p class="muted">Ollama is built into El Grande. Choose a Qwen3 model and install it on this device. The selected model becomes active after Ollama finishes downloading it.</p>'
+        '<p class="muted">Choose and install a Qwen3 model through the Ollama Server already on this phone. The selected model becomes active after the download finishes.</p>'
         '<label for="qwen-model-choice">Qwen3 model</label><select id="qwen-model-choice">'
         '<option value="qwen3:0.6b">Qwen3 0.6B — lightest (about 0.5 GB)</option>'
         '<option value="qwen3:1.7b">Qwen3 1.7B — compact (about 1.4 GB)</option>'
         '<option value="qwen3:4b">Qwen3 4B — balanced (about 2.5 GB)</option>'
         '<option value="qwen3:8b">Qwen3 8B — largest (about 5.2 GB)</option>'
         '</select><p id="qwen-model-state" class="hint" aria-live="polite">Checking Ollama…</p>'
+        '<p style="display:flex;flex-wrap:wrap;gap:10px"><a id="qwen-start-ollama" href="elgrande://start-ollama" style="display:none;padding:10px 14px;border-radius:8px;background:#176961;color:white;font-weight:700;text-decoration:none">Open Ollama Server to start its local service</a>'
+        '<button id="qwen-check-ollama" type="button" style="margin-top:0">Check Ollama again</button></p>'
         '<button id="qwen-model-install" type="button">Install and use selected model</button>'
         '<progress id="qwen-model-progress" max="100" value="0" style="display:none;width:100%;margin-top:14px"></progress>'
         '<script nonce="'+html.escape(nonce,quote=True)+'">'
-        '(()=>{const state=document.getElementById("qwen-model-state"),choice=document.getElementById("qwen-model-choice"),button=document.getElementById("qwen-model-install"),bar=document.getElementById("qwen-model-progress");'
+        '(()=>{const state=document.getElementById("qwen-model-state"),choice=document.getElementById("qwen-model-choice"),button=document.getElementById("qwen-model-install"),bar=document.getElementById("qwen-model-progress"),start=document.getElementById("qwen-start-ollama");'
         'async function refresh(){try{const r=await fetch("/qwen/models",{cache:"no-store"}),d=await r.json();if(!r.ok)throw Error(d.error||"Could not check models");'
         'choice.value=d.selected;const installed=d.installed||[];state.textContent="Selected: "+d.selected+". Installed Qwen models: "+(installed.filter(x=>x.startsWith("qwen3:")).join(", ")||"none yet")+".";'
-        'if(d.ollama_error)state.textContent="Ollama is not responding yet: "+d.ollama_error;const j=d.job||{};if(j.state==="running"){button.disabled=true;state.textContent="Installing "+j.model+": "+(j.status||"working")+(j.total?" — "+Math.floor(j.completed*100/j.total)+"%":"");bar.style.display="block";bar.value=j.total?Math.floor(j.completed*100/j.total):0;setTimeout(refresh,1500)}else{button.disabled=false;if(j.state==="complete")state.textContent=j.model+" installed and selected.";if(j.state==="failed")state.textContent="Install failed: "+j.error;bar.style.display="none"}}catch(e){button.disabled=false;state.textContent="Could not reach the local Ollama service: "+e.message}}'
-        'button.addEventListener("click",async()=>{button.disabled=true;state.textContent="Starting download…";try{const r=await fetch("/qwen/models/pull",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:choice.value})}),d=await r.json();if(!r.ok)throw Error(d.error||"Could not start model download");refresh()}catch(e){state.textContent=e.message;button.disabled=false}});refresh();})();'
+        'start.style.display=d.ollama_error?"inline-block":"none";if(d.ollama_error)state.textContent="Ollama Server is not running. Open it, start its local service, then return here.";const j=d.job||{};if(j.state==="running"){button.disabled=true;state.textContent="Installing "+j.model+": "+(j.status||"working")+(j.total?" — "+Math.floor(j.completed*100/j.total)+"%":"");bar.style.display="block";bar.value=j.total?Math.floor(j.completed*100/j.total):0;setTimeout(refresh,1500)}else{button.disabled=false;if(j.state==="complete")state.textContent=j.model+" installed and selected.";if(j.state==="failed"){state.textContent=j.error;start.style.display="inline-block"}bar.style.display="none"}}catch(e){button.disabled=false;state.textContent="Could not reach the local Ollama service: "+e.message}}'
+        'window.refreshOllamaModels=refresh;document.getElementById("qwen-check-ollama").addEventListener("click",refresh);'
+        'button.addEventListener("click",async()=>{button.disabled=true;state.textContent="Starting download…";try{const r=await fetch("/qwen/models/pull",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:choice.value})}),d=await r.json();if(!r.ok)throw Error(d.error||"Could not start model download");refresh()}catch(e){state.textContent=e.message;button.disabled=false;refresh()}});refresh();})();'
         '</script></section>'
     )
     page_html=page_html.replace("<section><h2>Business Gmail</h2>",readiness.render_html(settings)+qwen_section+"<section><h2>Business Gmail</h2>",1)

@@ -71,6 +71,10 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri uri = req.getUrl();
+                if ("elgrande".equals(uri.getScheme()) && "start-ollama".equals(uri.getHost())) {
+                    openOllamaCompanion();
+                    return true;
+                }
                 if (isInternalAppUrl(uri)) return false;
                 try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
                 catch (Exception ex) { Toast.makeText(MainActivity.this, "No app available for link", Toast.LENGTH_LONG).show(); }
@@ -105,6 +109,26 @@ public class MainActivity extends Activity {
                     .setPositiveButton("Close", (d, w) -> finish()).show());
             }
         }, "python-start").start();
+    }
+
+    private void openOllamaCompanion() {
+        Intent intent = getPackageManager().getLaunchIntentForPackage("io.kindbrave.ollamaserver");
+        if (intent == null) {
+            Toast.makeText(this, "Ollama Server is not installed on this phone", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try { startActivity(intent); }
+        catch (Exception error) {
+            Toast.makeText(this, "Could not open Ollama Server: " + error.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) {
+            web.postDelayed(() -> web.evaluateJavascript(
+                    "window.refreshOllamaModels && window.refreshOllamaModels()", null), 400);
+        }
     }
 
     private void pollReady(int tries, ProgressBar loading) {
