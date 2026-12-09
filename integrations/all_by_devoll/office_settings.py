@@ -5,6 +5,7 @@ Gmail credentials and bank display details stay on the workstation.
 import html
 import imaplib
 import smtplib
+import ssl
 import os
 from pathlib import Path
 import re
@@ -150,6 +151,17 @@ def remove_logo():
     os.environ.pop("OUTREACH_LOGO_PATH",None)
 
 
+def _mail_ssl_context():
+    for path in (os.environ.get("EL_GRANDE_CA_BUNDLE",""),os.environ.get("SSL_CERT_FILE","")):
+        if path and os.path.isfile(path) and os.path.getsize(path)>1000:
+            return ssl.create_default_context(cafile=path)
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def test_email_connection(payload=None):
     """Verify SMTP STARTTLS and IMAP SSL login using submitted or saved credentials."""
     saved=existing()
@@ -168,12 +180,13 @@ def test_email_connection(payload=None):
         raise ValueError("SMTP port must be between 1 and 65535")
     if not imap_port_raw.isdecimal() or not 1<=int(imap_port_raw)<=65535:
         raise ValueError("IMAP port must be between 1 and 65535")
+    tls_ctx=_mail_ssl_context()
     with smtplib.SMTP(smtp_host,int(smtp_port_raw),timeout=10) as client:
         client.ehlo()
-        client.starttls()
+        client.starttls(context=tls_ctx)
         client.ehlo()
         client.login(email_addr,password)
-    with imaplib.IMAP4_SSL(imap_host,int(imap_port_raw),timeout=10) as mailbox:
+    with imaplib.IMAP4_SSL(imap_host,int(imap_port_raw),ssl_context=tls_ctx,timeout=10) as mailbox:
         mailbox.login(email_addr,password)
     return f"Verified SMTP ({smtp_host}) and IMAP ({imap_host}) login for {email_addr}."
 
@@ -347,6 +360,10 @@ def save(payload, *, _vault_authorized=False):
     # The same authorized business Gmail credential is used for incoming
     # service requests and outgoing completed-job notifications.
     old["ABD_REPORT_SMTP_APP_PASSWORD"]=old.get("ABD_IMAP_APP_PASSWORD","")
+    if not str(old.get("SMTP_EMAIL") or "").strip() and business and business != DEFAULT_BUSINESS:
+        old["SMTP_EMAIL"]=business
+    if not str(old.get("SMTP_APP_PASSWORD") or "").strip() and str(old.get("ABD_IMAP_APP_PASSWORD") or "").strip():
+        old["SMTP_APP_PASSWORD"]=old.get("ABD_IMAP_APP_PASSWORD","")
     HOME_CONFIG.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
     os.chmod(HOME_CONFIG.parent,0o700)
     # Atomic replacement with restrictive permissions to avoid truncated settings
@@ -363,10 +380,21 @@ def save(payload, *, _vault_authorized=False):
         os.replace(tmp,HOME_CONFIG)
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
+    if not str(old.get("SMTP_EMAIL") or "").strip() and business and business != DEFAULT_BUSINESS:
+        old["SMTP_EMAIL"]=business
+    if not str(old.get("SMTP_APP_PASSWORD") or "").strip() and str(old.get("ABD_IMAP_APP_PASSWORD") or "").strip():
+        old["SMTP_APP_PASSWORD"]=old.get("ABD_IMAP_APP_PASSWORD","")
     for key in ("ABD_OWNER_REPORT_TO","ABD_IMAP_USER","ABD_IMAP_APP_PASSWORD",
                 "ABD_REPORT_SMTP_USER","ABD_REPORT_SMTP_APP_PASSWORD",
                 "ABD_BANK_NAME","ABD_BANK_LABEL","ABD_BANK_LAST4",*EDITABLE):
         os.environ[key]=old.get(key,"")
+    if os.environ.get("EL_GRANDE_EMBEDDED") == "1":
+        try:
+            import config as _outreach_cfg
+            if hasattr(_outreach_cfg, "reload_runtime_settings"):
+                _outreach_cfg.reload_runtime_settings()
+        except Exception:
+            pass
     return old
 
 def save_bank(payload):
@@ -378,7 +406,7 @@ def test_gmail(email=None,credential=None):
     username=email or os.getenv("ABD_IMAP_USER","")
     secret=credential or os.getenv("ABD_IMAP_APP_PASSWORD","")
     if not username or not secret:raise ValueError("Connect the business Gmail account first")
-    client=imaplib.IMAP4_SSL("imap.gmail.com",timeout=15)
+    client=imaplib.IMAP4_SSL("imap.gmail.com",ssl_context=_mail_ssl_context(),timeout=15)
     try:
         client.login(username,secret.replace(" ",""))
     finally:

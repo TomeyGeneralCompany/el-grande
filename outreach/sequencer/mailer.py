@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import smtplib
 import socket
+import ssl
 import time
 
 from config import OUTREACH_IDENTITY, SMTP
@@ -32,9 +33,32 @@ class SendResult:
     error: str | None = None
 
 
+def _ssl_context() -> ssl.SSLContext:
+    for path in (os.environ.get("EL_GRANDE_CA_BUNDLE", ""), os.environ.get("SSL_CERT_FILE", "")):
+        if path and os.path.isfile(path) and os.path.getsize(path) > 1000:
+            return ssl.create_default_context(cafile=path)
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def _credentials() -> tuple[str, str]:
-    email_addr = str(os.environ.get("SMTP_EMAIL") or SMTP.get("email") or "").strip()
-    password = str(os.environ.get("SMTP_APP_PASSWORD") or SMTP.get("password") or "").strip()
+    email_addr = str(
+        os.environ.get("SMTP_EMAIL")
+        or SMTP.get("email")
+        or os.environ.get("ABD_REPORT_SMTP_USER")
+        or os.environ.get("ABD_IMAP_USER")
+        or ""
+    ).strip()
+    password = str(
+        os.environ.get("SMTP_APP_PASSWORD")
+        or SMTP.get("password")
+        or os.environ.get("ABD_REPORT_SMTP_APP_PASSWORD")
+        or os.environ.get("ABD_IMAP_APP_PASSWORD")
+        or ""
+    ).replace(" ", "").strip()
     return email_addr, password
 
 
@@ -123,7 +147,7 @@ def send_email(to_email: str, subject: str, body: str, *,
         try:
             with smtplib.SMTP(host, port, timeout=float(SMTP.get("timeout_s", 20.0))) as client:
                 client.ehlo()
-                client.starttls()
+                client.starttls(context=_ssl_context())
                 client.ehlo()
                 client.login(from_email, password)
                 client.sendmail(from_email, [to_email], msg.as_string())

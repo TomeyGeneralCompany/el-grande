@@ -1,19 +1,79 @@
 """Run the existing El Grande Python desk inside a private Android process."""
+import logging
 import os
 import secrets
 import sys
+import time
 import types
 from decimal import Decimal
 from pathlib import Path
 from threading import Thread
 
 _server_started = False
+log = logging.getLogger("el-grande.mobile")
+
+
+def _configure_android_ca_bundle(ca_bundle: Path) -> None:
+    """Point Python OpenSSL (smtplib, imaplib, urllib, httpx) at Android's exported CA roots."""
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        if ca_bundle.is_file() and ca_bundle.stat().st_size > 1000:
+            os.environ["SSL_CERT_FILE"] = str(ca_bundle)
+            return
+        time.sleep(0.1)
+    if ca_bundle.is_file() and ca_bundle.stat().st_size > 1000:
+        os.environ["SSL_CERT_FILE"] = str(ca_bundle)
+        return
+    try:
+        import certifi
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    except Exception:
+        pass
+
+
+def _load_saved_desk_env(env_path: Path) -> None:
+    """Hydrate saved Gmail, Outreach, and Qwen settings before booting local servers."""
+    if not env_path.is_file():
+        return
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(env_path, override=False)
+    except Exception:
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if "=" in line and not line.lstrip().startswith("#"):
+                    key, _, val = line.partition("=")
+                    key = key.strip()
+                    if key:
+                        os.environ.setdefault(key, val.strip())
+        except OSError:
+            pass
+
+
+def _android_autopilot_loop() -> None:
+    """Run Outreach autopilot every 15 minutes on Android when enabled in Settings."""
+    time.sleep(45)
+    while True:
+        try:
+            import office_settings
+            saved = office_settings.existing()
+            enabled = str(
+                saved.get("OUTREACH_AUTOSEND_ENABLED")
+                or os.environ.get("OUTREACH_AUTOSEND_ENABLED")
+                or "0"
+            ).strip() == "1"
+            if enabled:
+                os.environ["OUTREACH_AUTOSEND_ENABLED"] = "1"
+                import automatic_sender
+                automatic_sender.main()
+        except Exception:
+            log.exception("Android autopilot background pass failed")
+        time.sleep(900)
 
 
 def _android_invoice_adapter(home):
     """Use the Android PDF engine without depending on native ReportLab wheels."""
     from java import jclass
-
     module = types.ModuleType("invoice_pdf")
     directory = Path(home) / "invoices"
 
@@ -36,7 +96,6 @@ def _android_invoice_adapter(home):
                 str(ticket["problem"] or ""), str(description or ""), format(total, ".2f"),
                 str(ticket["finalized_at"]))
         return target
-
     module.ROOT = directory
     module.create = create
     sys.modules["invoice_pdf"] = module
@@ -55,28 +114,27 @@ def start(home, token):
     # the same locally saved Gmail settings as the shop desk.
     outreach_home = Path(home) / "outreach"
     outreach_home.mkdir(parents=True, exist_ok=True)
+    env_file = Path(home) / ".config" / "el-grande" / "desk.env"
     os.environ["OUTLEAD_HOME"] = str(outreach_home)
-    os.environ["OUTLEAD_ENV_FILE"] = str(Path(home) / ".config" / "el-grande" / "desk.env")
+    os.environ["OUTLEAD_ENV_FILE"] = str(env_file)
     os.environ["OUTREACH_WEBUI_DIR"] = str(outreach_home / "webui")
     os.environ["EL_GRANDE_EMBEDDED"] = "1"
     os.environ["PORT"] = "5050"
+
+    ca_bundle = Path(home) / "ollama" / "cacerts.pem"
+    os.environ["EL_GRANDE_CA_BUNDLE"] = str(ca_bundle)
+    _configure_android_ca_bundle(ca_bundle)
+    _load_saved_desk_env(env_file)
+
     # Restore the local Qwen controller on Android. The Android activity starts
     # El Grande's bundled Ollama foreground service; El Grande owns the
     # authenticated controller and its durable task database just as on desktop.
-    os.environ["EL_GRANDE_QWEN_MODEL"] = "qwen3:4b"
-    # Keep the operator's in-app model choice active after closing and reopening El Grande.
-    model_settings = Path(os.environ["OUTLEAD_ENV_FILE"])
-    if model_settings.is_file():
-        for setting_line in model_settings.read_text(encoding="utf-8").splitlines():
-            if setting_line.startswith("EL_GRANDE_QWEN_MODEL="):
-                saved_model = setting_line.partition("=")[2].strip()
-                if saved_model in {"qwen3:0.6b", "qwen3:1.7b", "qwen3:4b", "qwen3:8b"}:
-                    os.environ["EL_GRANDE_QWEN_MODEL"] = saved_model
-                break
+    saved_model = os.environ.get("EL_GRANDE_QWEN_MODEL", "").strip()
+    if saved_model not in {"qwen3:0.6b", "qwen3:1.7b", "qwen3:4b", "qwen3:8b"}:
+        os.environ["EL_GRANDE_QWEN_MODEL"] = "qwen3:4b"
     os.environ["EL_GRANDE_OLLAMA_URL"] = "http://127.0.0.1:11434/api/chat"
     os.environ["EL_GRANDE_OLLAMA_RUNTIME_STATUS"] = str(Path(home) / "ollama" / "runtime" / "status.txt")
     os.environ["EL_GRANDE_OLLAMA_MODELS"] = str(Path(home) / ".ollama" / "models")
-    os.environ["EL_GRANDE_CA_BUNDLE"] = str(Path(home) / "ollama" / "cacerts.pem")
     os.environ["EL_GRANDE_CONTROLLER_BIND"] = "127.0.0.1"
     os.environ["EL_GRANDE_CONTROLLER_PORT"] = "8766"
     os.environ["EL_GRANDE_CONTROLLER_URL"] = "http://127.0.0.1:8766"
@@ -86,11 +144,11 @@ def start(home, token):
     os.environ["ABD_BIND"] = "127.0.0.1"
     os.environ["ABD_PORT"] = "8765"
     os.environ.pop("ABD_DASHBOARD_PASSWORD", None)
-
     _android_invoice_adapter(home)
-    import desk
 
+    import desk
     original_auth = desk.Handler.auth
+
     def private_auth(handler):
         # Other local Android apps can reach loopback. Require a per-launch
         # random browser session for every page and every mutation.
@@ -111,12 +169,16 @@ def start(home, token):
     # drafts, and email actions stay on-device and use SMTP/IMAP directly;
     # they must not be handed to an external browser.
     from webui.app import app as outreach_app
-
     Thread(
         target=lambda: outreach_app.run(
             host="127.0.0.1", port=5050, debug=False, use_reloader=False, threaded=True
         ),
         name="el-grande-outreach-server",
+        daemon=True,
+    ).start()
+    Thread(
+        target=_android_autopilot_loop,
+        name="el-grande-android-autopilot",
         daemon=True,
     ).start()
     _server_started = True

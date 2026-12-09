@@ -291,7 +291,8 @@ DIALER = {
 
 
 def reload_runtime_settings() -> None:
-    """Reload desk.env into live config dicts for shared-process Windows/macOS/ChromeOS builds."""
+    """Reload desk.env into live config dicts for shared-process Windows/macOS/ChromeOS/Android builds."""
+    global IDENTITY_IS_PLACEHOLDER, TEST_SEND_ADDRESS
     env_file = Path(os.environ.get("OUTLEAD_ENV_FILE") or (Path.home() / ".config" / "el-grande" / "desk.env"))
     if env_file.exists():
         load_dotenv(env_file, override=True)
@@ -300,8 +301,18 @@ def reload_runtime_settings() -> None:
     SMTP["port"] = _env_int("SMTP_PORT", 587, minimum=1, maximum=65535)
     SMTP["imap_host"] = os.environ.get("IMAP_HOST", "imap.gmail.com")
     SMTP["imap_port"] = _env_int("IMAP_PORT", 993, minimum=1, maximum=65535)
-    SMTP["email"] = os.environ.get("SMTP_EMAIL", "")
-    SMTP["password"] = os.environ.get("SMTP_APP_PASSWORD", "")
+    SMTP["email"] = (
+        os.environ.get("SMTP_EMAIL")
+        or os.environ.get("ABD_REPORT_SMTP_USER")
+        or os.environ.get("ABD_IMAP_USER")
+        or ""
+    ).strip()
+    SMTP["password"] = (
+        os.environ.get("SMTP_APP_PASSWORD")
+        or os.environ.get("ABD_REPORT_SMTP_APP_PASSWORD")
+        or os.environ.get("ABD_IMAP_APP_PASSWORD")
+        or ""
+    ).replace(" ", "").strip()
     IMAP["host"] = SMTP["imap_host"]
     IMAP["port"] = SMTP["imap_port"]
     OUTREACH_IDENTITY["from_name"] = os.environ.get("OUTREACH_FROM_NAME", "Matthew DeVall")
@@ -338,6 +349,13 @@ def reload_runtime_settings() -> None:
     SEQUENCE["daily_send_cap"] = _env_int("OUTREACH_DAILY_SEND_CAP", 20, minimum=1, maximum=500)
     SEQUENCE["autodraft_batch"] = _env_int("OUTREACH_AUTODRAFT_BATCH", 3, minimum=1, maximum=50)
     DISCOVERY["enabled"] = os.environ.get("OUTREACH_DISCOVERY_ENABLED", "1").strip() != "0"
+    TEST_SEND_ADDRESS = (
+        os.environ.get("TEST_SEND_ADDRESS") or SMTP["email"] or ""
+    ).strip()
+    IDENTITY_IS_PLACEHOLDER = (
+        OUTREACH_IDENTITY["from_name"] == "Your Name"
+        or OUTREACH_IDENTITY["business_name"] == "Your Company"
+    )
     DISCOVERY["interval_hours"] = _env_int("OUTREACH_DISCOVERY_INTERVAL_HOURS", 24, minimum=1, maximum=168)
     DISCOVERY["custom_queries"] = [
         part.strip() for part in re.split(r"[;\n]+", os.environ.get("OUTREACH_DISCOVERY_QUERIES", "")) if part.strip()
